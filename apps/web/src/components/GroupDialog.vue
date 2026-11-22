@@ -26,9 +26,10 @@ const emit = defineEmits<{ done: [channelId: string] }>();
 
 const queryClient = useQueryClient();
 const agents = useAgents();
-const candidates = computed(() =>
-  (agents.data.value?.agents ?? []).filter((a) => !props.channel?.memberIds.includes(a.id)),
-);
+const candidates = computed(() => {
+  const existing = new Set(props.channel?.members.map(({ participant }) => participant.id));
+  return (agents.data.value?.agents ?? []).filter((agent) => !existing.has(agent.id));
+});
 
 const name = ref('');
 const selected = ref<string[]>([]);

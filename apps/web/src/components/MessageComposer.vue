@@ -5,7 +5,7 @@ import { computed, nextTick, onMounted, ref, useId, watch } from 'vue';
 import ParticipantAvatar from './ParticipantAvatar.vue';
 import { Button } from '@/components/ui/button';
 import type { DraftImage } from '@/composables/useDraft';
-import { agentStatusLabels, agentStatusTone } from '@/lib/format';
+import { agentDisplayStatus, agentStatusLabels, agentStatusTone } from '@/lib/format';
 import { mentionBoundary, mentionQuery } from '@/lib/mentions';
 import { cn } from '@/lib/utils';
 
@@ -185,9 +185,9 @@ function onKeydown(event: KeyboardEvent) {
           <span class="block truncate font-mono text-[11px] text-ink-3">{{ member.model }}</span>
         </span>
         <span class="flex shrink-0 items-center gap-1.5 text-xs text-ink-3">
-          <span :class="cn('size-1.5 rounded-full', agentStatusTone[member.status])" />{{
-            agentStatusLabels[member.status]
-          }}
+          <span
+            :class="cn('size-1.5 rounded-full', agentStatusTone[agentDisplayStatus(member)])"
+          />{{ agentStatusLabels[agentDisplayStatus(member)] }}
         </span>
       </li>
     </ul>

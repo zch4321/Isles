@@ -146,7 +146,7 @@ export function claudeBrowserAdapter(
                   }
                 for (const channel of channels.values()) {
                   const latest = channel.messages
-                    .filter((message) => message.sender.type === 'user')
+                    .filter((message) => message.sender.type === 'admin')
                     .at(-1);
                   if (!latest || closed) continue;
                   const response = await fetch(url, {

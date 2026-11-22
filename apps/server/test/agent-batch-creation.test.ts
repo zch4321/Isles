@@ -85,7 +85,7 @@ describe('Agent batch creation', () => {
         steerEnabled: true,
         dangerFullAccess: true,
       });
-      await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+      await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
       expect(harness.latest(agent.id).calls[0]!.method).toBe('thread/start');
     }
     expect(new Set(agents.map((agent) => app.isles.store.getAgent(agent.id).nativeHome)).size).toBe(

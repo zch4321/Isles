@@ -1,18 +1,25 @@
 import fastifyStatic from '@fastify/static';
 import { ConfigurationError, isCliHarness, type ConfigManager } from '@isles/config';
 import {
+  ADMIN_PARTICIPANT_ID,
   addMembersSchema,
   answerQuestionSchema,
+  attentionInputSchema,
+  createAccountSchema,
+  createAdminLinkCodeSchema,
   createAgentSchema,
   createAgentsSchema,
   cliConfigurationUpdateSchema,
   createGroupSchema,
   MAX_IMAGE_BYTES,
+  platformIdSchema,
   sendMessageSchema,
+  updateAccountSchema,
   updateAgentSchema,
   updateChannelSchema,
   workspaceSettingsUpdateSchema,
   type HealthResponse,
+  type PendingResponse,
 } from '@isles/contracts';
 import { sql } from 'drizzle-orm';
 import Fastify, { LogController } from 'fastify';
@@ -22,11 +29,14 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { HttpError, Redactor } from './errors.js';
 import { chatExportFormatter } from './chat/markdown.js';
+import { AccountConflictError } from './core/account-service.js';
 import { defaultAdapters } from './harness/defaults.js';
 import { HarnessRegistry } from './harness/registry.js';
 import type { HarnessAdapter } from './harness/types.js';
 import type { LogStream } from './logging.js';
 import { registerMcp } from './mcp/server.js';
+import { PlatformRegistry } from './platforms/registry.js';
+import type { PlatformAdapter } from './platforms/types.js';
 import { Runtime } from './runtime/runtime.js';
 import { AgentWorkspace } from './runtime/workspace.js';
 import { openDatabase } from './storage/database.js';
@@ -39,6 +49,7 @@ export interface AppOptions {
   /** Receives JSON log lines at the configured level; logging is off without it. */
   logStream?: LogStream;
   adapterFactory?: (workspace: AgentWorkspace, config: ConfigManager) => HarnessAdapter[];
+  platformAdapters?: readonly PlatformAdapter[];
   runtimeUrl?: string;
 }
 
@@ -61,27 +72,32 @@ export async function buildApp(options: AppOptions) {
   });
   let database;
   try {
-    database = openDatabase(dataDir);
+    database = openDatabase(dataDir, releaseDataLock);
   } catch (error) {
     releaseDataLock();
     throw error;
   }
   const workspace = new AgentWorkspace(options.config, app.log, redactor);
-  const store = new Store(database, workspaceDir);
   let runtime: Runtime;
   try {
     const harnesses = new HarnessRegistry(
       options.adapterFactory?.(workspace, options.config) ??
         defaultAdapters(options.config, workspace),
     );
-    runtime = new Runtime(store, harnesses, workspace);
+    runtime = new Runtime(
+      new Store(database, workspaceDir),
+      harnesses,
+      workspace,
+      new PlatformRegistry(options.platformAdapters),
+    );
   } catch (error) {
     database.sqlite.close();
     releaseDataLock();
     throw error;
   }
   if (options.runtimeUrl) runtime.start(options.runtimeUrl);
-  app.decorate('isles', { runtime, store });
+  const { store, messages, accounts, outbound, platforms } = runtime;
+  app.decorate('isles', { runtime, store, messages, accounts, outbound, platforms });
 
   app.addHook('onListen', async () => {
     const address = app.server.address();
@@ -96,6 +112,13 @@ export async function buildApp(options: AppOptions) {
         error: '请求参数无效',
         details: error.issues.map((i) => ({ path: i.path, message: i.message })),
       });
+    if (error instanceof AccountConflictError) {
+      const { accountId, agentId, message } = error;
+      return reply
+        .code(error.statusCode)
+        .header('Location', `/api/agents/${agentId}/accounts/${accountId}`)
+        .send({ error: message, accountId, agentId });
+    }
     if (error instanceof HttpError)
       return reply.code(error.statusCode).send({ error: error.message });
     const status =
@@ -142,6 +165,8 @@ export async function buildApp(options: AppOptions) {
   });
 
   app.get('/api/harnesses', () => ({ harnesses: runtime.harnesses.list() }));
+  app.get('/api/platforms', () => ({ platforms: platforms.list() }));
+  app.get<{ Reply: PendingResponse }>('/api/pending', () => ({ items: store.listPending() }));
   app.get('/api/workspaces', () => workspace.workspaceSettings());
   app.put('/api/workspaces', (request) =>
     runtime.configureSharedWorkspaces(
@@ -199,17 +224,57 @@ export async function buildApp(options: AppOptions) {
   app.delete<{ Params: { id: string } }>('/api/agents/:id', (request) =>
     runtime.deleteAgent(request.params.id),
   );
-  app.post<{ Params: { id: string } }>('/api/agents/:id/stop', async (request) => {
-    await runtime.stop(request.params.id);
-    return store.publicAgent(request.params.id);
-  });
-  app.post<{ Params: { id: string } }>('/api/agents/:id/resume', async (request) => {
-    await runtime.resume(request.params.id);
-    return store.publicAgent(request.params.id);
-  });
+  app.post<{ Params: { id: string } }>('/api/agents/:id/stop', ({ params }) =>
+    runtime.setAgentControl(params.id, 'stopped'),
+  );
+  app.post<{ Params: { id: string } }>('/api/agents/:id/resume', ({ params }) =>
+    runtime.setAgentControl(params.id, 'running'),
+  );
   app.post<{ Params: { id: string } }>('/api/agents/:id/new-session', (request) =>
     runtime.newSession(request.params.id),
   );
+  type AccountParams = { id: string; accountId: string };
+  const agentAccount = ({ id, accountId }: AccountParams) => {
+    const account = accounts.get(accountId);
+    if (account.agentId !== id) throw new HttpError(404, '请在该 Agent 的账号列表中选择账号');
+    return account;
+  };
+  app.get<{ Params: { id: string } }>('/api/agents/:id/accounts', (request) => ({
+    accounts: accounts.list(request.params.id),
+  }));
+  app.post<{ Params: { id: string } }>('/api/agents/:id/accounts', async (request, reply) =>
+    reply
+      .code(201)
+      .send(await accounts.create(request.params.id, createAccountSchema.parse(request.body))),
+  );
+  app.get<{ Params: AccountParams }>('/api/agents/:id/accounts/:accountId', (request) =>
+    agentAccount(request.params),
+  );
+  app.patch<{ Params: AccountParams }>('/api/agents/:id/accounts/:accountId', (request) =>
+    accounts.update(agentAccount(request.params).id, updateAccountSchema.parse(request.body)),
+  );
+  app.delete<{ Params: AccountParams }>(
+    '/api/agents/:id/accounts/:accountId',
+    async (request, reply) => {
+      await accounts.delete(agentAccount(request.params).id);
+      return reply.code(204).send();
+    },
+  );
+  app.post<{ Params: AccountParams }>('/api/agents/:id/accounts/:accountId/enable', (request) =>
+    accounts.enable(agentAccount(request.params).id),
+  );
+  app.post<{ Params: AccountParams }>('/api/agents/:id/accounts/:accountId/disable', (request) =>
+    accounts.disable(agentAccount(request.params).id),
+  );
+  app.post('/api/admin/link-codes', (request, reply) => {
+    const { platform } = createAdminLinkCodeSchema.parse(request.body ?? {});
+    return reply.code(201).send(accounts.createLinkCode(platform));
+  });
+  app.get('/api/admin/identities', () => ({ identities: accounts.listAdminIdentities() }));
+  app.delete<{ Params: { id: string } }>('/api/admin/identities/:id', (request, reply) => {
+    accounts.unlinkAdminIdentity(request.params.id);
+    return reply.code(204).send();
+  });
   app.post<{ Params: { id: string; questionId: string } }>(
     '/api/agents/:id/questions/:questionId/answer',
     (request) => {
@@ -222,14 +287,27 @@ export async function buildApp(options: AppOptions) {
     },
   );
   app.get('/api/channels', (request) => {
-    const { includeDeleted } = z
-      .object({ includeDeleted: z.enum(['true', 'false']).optional() })
-      .strict()
+    const { includeDeleted, platform, agentId } = z
+      .object({
+        includeDeleted: z.enum(['true', 'false']).optional(),
+        platform: platformIdSchema.optional(),
+        agentId: z.uuid().optional(),
+      })
       .parse(request.query);
-    return { channels: store.listChannels(includeDeleted === 'true'), cursor: store.cursor() };
+    const channels = store
+      .listChannels(includeDeleted === 'true')
+      .filter(
+        (channel) =>
+          (platform === undefined || channel.platform === platform) &&
+          (agentId === undefined ||
+            channel.members.some(({ participant }) => participant.id === agentId)),
+      );
+    return { channels, cursor: store.cursor() };
   });
   app.post('/api/channels', (request, reply) =>
-    reply.code(201).send(runtime.createGroup('user', createGroupSchema.parse(request.body))),
+    reply
+      .code(201)
+      .send(runtime.createGroup(ADMIN_PARTICIPANT_ID, createGroupSchema.parse(request.body))),
   );
   app.get<{ Params: { id: string } }>('/api/channels/:id', (request) =>
     store.channelDetail(request.params.id),
@@ -252,9 +330,7 @@ export async function buildApp(options: AppOptions) {
           throw new HttpError(415, '请上传图片文件');
         const { name } = z.strictObject({ name: z.string() }).parse(request.query);
         if (!Buffer.isBuffer(request.body)) throw new HttpError(400, '请上传图片文件');
-        return reply
-          .code(201)
-          .send(await runtime.images.upload(request.params.id, request.body, name));
+        return reply.code(201).send(await messages.upload(request.params.id, request.body, name));
       },
     );
     images.get<{ Params: { id: string; imageId: string } }>(
@@ -300,11 +376,30 @@ export async function buildApp(options: AppOptions) {
     runtime.deleteGroup(request.params.id),
   );
   app.post<{ Params: { id: string } }>('/api/channels/:id/members', (request) =>
-    runtime.addMembers(request.params.id, 'user', addMembersSchema.parse(request.body).agentIds),
+    runtime.addMembers(
+      request.params.id,
+      ADMIN_PARTICIPANT_ID,
+      addMembersSchema.parse(request.body).agentIds,
+    ),
   );
   app.delete<{ Params: { id: string; agentId: string } }>(
     '/api/channels/:id/members/:agentId',
     (request) => runtime.removeMember(request.params.id, request.params.agentId),
+  );
+  type AttentionParams = { id: string; agentId: string };
+  app.get<{ Params: AttentionParams }>('/api/channels/:id/attention/:agentId', ({ params }) =>
+    runtime.getAttention(params.agentId, params.id),
+  );
+  app.put<{ Params: AttentionParams }>('/api/channels/:id/attention/:agentId', (request) =>
+    runtime.setAttention(
+      request.params.agentId,
+      request.params.id,
+      attentionInputSchema.parse(request.body),
+      'admin',
+    ),
+  );
+  app.delete<{ Params: AttentionParams }>('/api/channels/:id/attention/:agentId', ({ params }) =>
+    runtime.setAttention(params.agentId, params.id, { level: 'all' }, 'admin'),
   );
   const pageSchema = z
     .object({
@@ -326,6 +421,10 @@ export async function buildApp(options: AppOptions) {
   });
   app.post<{ Params: { id: string } }>('/api/channels/:id/messages', (request, reply) =>
     reply.code(201).send(runtime.send(request.params.id, sendMessageSchema.parse(request.body))),
+  );
+  app.post<{ Params: { id: string; seq: string } }>(
+    '/api/channels/:id/messages/:seq/retry',
+    ({ params }) => outbound.retry(params.id, z.coerce.number().int().positive().parse(params.seq)),
   );
 
   const sseConnections = new Set<() => void>();
@@ -417,6 +516,9 @@ export async function buildApp(options: AppOptions) {
 
 declare module 'fastify' {
   interface FastifyInstance {
-    isles: { runtime: Runtime; store: Store };
+    isles: Pick<Runtime, 'messages' | 'accounts' | 'outbound' | 'platforms'> & {
+      runtime: Runtime;
+      store: Store;
+    };
   }
 }

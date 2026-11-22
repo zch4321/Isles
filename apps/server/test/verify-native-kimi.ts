@@ -50,10 +50,10 @@ async function ready(id: string) {
   return waitFor(
     () => {
       const agent = app.isles.store.publicAgent(id);
-      if (agent.status === 'error') throw new Error(agent.error ?? 'Native Agent failed');
+      if (agent.health === 'error') throw new Error(agent.error ?? 'Native Agent failed');
       return agent;
     },
-    (agent) => agent.status === 'ready',
+    (agent) => agent.onlineStatus === 'idle',
     `Agent ${id} ready`,
   );
 }
@@ -146,8 +146,8 @@ try {
     '请先运行 shell 命令 `sleep 20`，完成后通过 Isles send_message 向 private 发送 KIMI_FIRST_OK。',
   );
   await waitFor(
-    () => app.isles.store.publicAgent(kimi.id).status,
-    (status) => status === 'running',
+    () => app.isles.store.publicAgent(kimi.id).onlineStatus,
+    (status) => status === 'busy',
     'Kimi busy turn',
   );
   await send(kimi.channelId, '通过 Isles send_message 向 private 发送 KIMI_QUEUED_OK。');
@@ -165,7 +165,7 @@ try {
   await app.inject({ method: 'POST', url: `/api/agents/${kimi.id}/stop`, payload: {} });
   await send(kimi.channelId, '恢复后请通过 Isles send_message 向 private 发送 KIMI_RESUME_OK。');
   requireCheck(
-    app.isles.store.publicAgent(kimi.id).status === 'stopped',
+    app.isles.store.publicAgent(kimi.id).onlineStatus === 'stopped',
     'Stopped Agent processed input',
   );
   await app.inject({ method: 'POST', url: `/api/agents/${kimi.id}/resume`, payload: {} });
@@ -263,7 +263,7 @@ try {
   console.log('Native Kimi same-session service restart passed');
   const deleted = await app.inject({ method: 'DELETE', url: `/api/agents/${kimi.id}` });
   requireCheck(
-    deleted.statusCode === 200 && app.isles.store.publicAgent(kimi.id).status === 'deleted',
+    deleted.statusCode === 200 && app.isles.store.publicAgent(kimi.id).lifecycle === 'deleted',
     'Kimi deletion failed',
   );
   requireCheck(

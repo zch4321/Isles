@@ -69,9 +69,10 @@ async function createAgent(page: Page, name: string, stop = true) {
   await expect
     .poll(
       async () =>
-        ((await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent as Agent).status,
+        ((await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent as Agent)
+          .onlineStatus,
     )
-    .toBe('ready');
+    .toBe('idle');
   if (stop)
     expect((await page.request.post(`/api/agents/${agent.id}/stop`, { data: {} })).ok()).toBe(true);
   return agent;
@@ -279,7 +280,7 @@ test('shows Agent images sent through MCP and retains the captured bytes in hist
   });
   await expect(channel(page, 'Agent 图片回复')).toContainText('[图片]');
   const detail = await (await page.request.get(`/api/channels/${agent.channelId}`)).json();
-  const message = (detail.messages as Message[]).find((item) => item.sender === 'agent')!;
+  const message = (detail.messages as Message[]).find((item) => item.senderKind === 'agent')!;
   expect(message.body).toBe('');
   expect(message.images).toHaveLength(1);
   const url = `/api/channels/${agent.channelId}/images/${message.images[0]!.id}`;

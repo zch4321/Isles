@@ -18,7 +18,7 @@ import ConnectionStatus from './ConnectionStatus.vue';
 import IslesMark from './IslesMark.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { byActivity, channelTitle } from '@/lib/channels';
+import { byActivity, directAgent, isIslesDirect, isIslesGroup } from '@/lib/channels';
 
 defineProps<{ selectedId: string }>();
 defineEmits<{
@@ -36,48 +36,58 @@ const directory = useDirectory();
 const search = ref('');
 function matches(channel: Channel, query: string) {
   if (!query) return true;
-  const people = channel.memberIds.map((id) => {
-    const agent = directory.value.get(id);
-    return agent ? `${agent.name} ${agent.model}` : '';
+  const people = channel.members.map(({ participant }) => {
+    const model = directory.value.get(participant.id)?.model;
+    return model ? `${participant.displayName} ${model}` : participant.displayName;
   });
-  return [channelTitle(channel, directory.value), ...people]
-    .join(' ')
-    .toLowerCase()
-    .includes(query);
+  return [channel.name, ...people].join(' ').toLowerCase().includes(query);
 }
 const sections = computed(() => {
   const query = search.value.trim().toLowerCase();
   const all = (channels.data.value?.channels ?? []).toSorted(byActivity);
-  const visible = all.filter((channel) => matches(channel, query));
   const deleted = (channel: Channel) =>
-    channel.kind === 'group'
-      ? Boolean(channel.deletedAt)
-      : directory.value.get(channel.agentId ?? '')?.status === 'deleted';
+    channel.deletedAt !== null || directAgent(channel, directory.value)?.lifecycle === 'deleted';
+  const active = all.filter((channel) => !deleted(channel));
+  const groups = active.filter(isIslesGroup);
+  const directs = active.filter(isIslesDirect);
+  const external = active.filter((channel) => channel.platform !== 'isles');
   const history = all.filter(deleted);
   return [
     {
       id: 'groups',
       title: '群聊',
-      total: all.filter((c) => c.kind === 'group' && !deleted(c)).length,
-      items: visible.filter((c) => c.kind === 'group' && !deleted(c)),
+      total: groups.length,
+      items: groups.filter((channel) => matches(channel, query)),
       create: { label: '新建群聊', kind: 'group' as const },
       empty: '把多个 Agent 拉进群，一起讨论。',
     },
     {
       id: 'agents',
       title: 'Agents',
-      total: all.filter((c) => c.kind === 'private' && !deleted(c)).length,
-      items: visible.filter((c) => c.kind === 'private' && !deleted(c)),
+      total: directs.length,
+      items: directs.filter((channel) => matches(channel, query)),
       create: { label: '新建 Agent', kind: 'agent' as const },
       empty: '新建一个 Agent，开始私聊。',
     },
+    ...(external.length
+      ? [
+          {
+            id: 'external',
+            title: '外部频道',
+            total: external.length,
+            items: external.filter((channel) => matches(channel, query)),
+            create: undefined,
+            empty: '',
+          },
+        ]
+      : []),
     ...(history.length
       ? [
           {
             id: 'history',
             title: '历史对话',
             total: history.length,
-            items: visible.filter(deleted),
+            items: history.filter((channel) => matches(channel, query)),
             create: undefined,
             empty: '',
           },

@@ -1,9 +1,200 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "bf679dcb-552f-4ece-8697-af14ad52d927",
+  "id": "c73025a0-23aa-4aeb-9121-1ec4c0cf194a",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
+    "accounts": {
+      "name": "accounts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "agent_id": {
+          "name": "agent_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "platform": {
+          "name": "platform",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "username": {
+          "name": "username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "avatar_url": {
+          "name": "avatar_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "accounts_external": {
+          "name": "accounts_external",
+          "columns": ["platform", "external_id"],
+          "isUnique": true,
+          "where": "\"accounts\".\"deleted_at\" is null"
+        },
+        "accounts_isles_agent": {
+          "name": "accounts_isles_agent",
+          "columns": ["agent_id"],
+          "isUnique": true,
+          "where": "\"accounts\".\"platform\" = 'isles'"
+        },
+        "accounts_agent": {
+          "name": "accounts_agent",
+          "columns": ["agent_id"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "accounts_agent_id_agents_id_fk": {
+          "name": "accounts_agent_id_agents_id_fk",
+          "tableFrom": "accounts",
+          "tableTo": "agents",
+          "columnsFrom": ["agent_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "admin_link_codes": {
+      "name": "admin_link_codes",
+      "columns": {
+        "code_hash": {
+          "name": "code_hash",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "platform": {
+          "name": "platform",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "consumed_at": {
+          "name": "consumed_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "consumed_account_id": {
+          "name": "consumed_account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "consumed_dedupe_key": {
+          "name": "consumed_dedupe_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "admin_link_codes_consumed_account_id_accounts_id_fk": {
+          "name": "admin_link_codes_consumed_account_id_accounts_id_fk",
+          "tableFrom": "admin_link_codes",
+          "tableTo": "accounts",
+          "columnsFrom": ["consumed_account_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "agents": {
       "name": "agents",
       "columns": {
@@ -95,20 +286,36 @@
           "autoincrement": false,
           "default": false
         },
-        "desired_state": {
-          "name": "desired_state",
+        "danger_full_access": {
+          "name": "danger_full_access",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "lifecycle": {
+          "name": "lifecycle",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "control": {
+          "name": "control",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false,
           "default": "'running'"
         },
-        "status": {
-          "name": "status",
+        "health": {
+          "name": "health",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
+          "autoincrement": false,
+          "default": "'ok'"
         },
         "error": {
           "name": "error",
@@ -139,13 +346,23 @@
           "isUnique": true
         }
       },
-      "foreignKeys": {},
+      "foreignKeys": {
+        "agents_id_participants_id_fk": {
+          "name": "agents_id_participants_id_fk",
+          "tableFrom": "agents",
+          "tableTo": "participants",
+          "columnsFrom": ["id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "channel_members": {
-      "name": "channel_members",
+    "attention": {
+      "name": "attention",
       "columns": {
         "channel_id": {
           "name": "channel_id",
@@ -159,6 +376,168 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "level": {
+          "name": "level",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "until": {
+          "name": "until",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "updated_by": {
+          "name": "updated_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "restored_at": {
+          "name": "restored_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "attention_agent": {
+          "name": "attention_agent",
+          "columns": ["agent_id"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "attention_channel_id_channels_id_fk": {
+          "name": "attention_channel_id_channels_id_fk",
+          "tableFrom": "attention",
+          "tableTo": "channels",
+          "columnsFrom": ["channel_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "attention_agent_id_agents_id_fk": {
+          "name": "attention_agent_id_agents_id_fk",
+          "tableFrom": "attention",
+          "tableTo": "agents",
+          "columnsFrom": ["agent_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "attention_channel_id_agent_id_pk": {
+          "columns": ["channel_id", "agent_id"],
+          "name": "attention_channel_id_agent_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "attention_until_shape": {
+          "name": "attention_until_shape",
+          "value": "(\"attention\".\"level\" = 'mentions') = (\"attention\".\"until\" is not null)"
+        }
+      }
+    },
+    "channel_account_memberships": {
+      "name": "channel_account_memberships",
+      "columns": {
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "joined_at": {
+          "name": "joined_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "channel_account_memberships_account": {
+          "name": "channel_account_memberships_account",
+          "columns": ["account_id"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "channel_account_memberships_channel_id_channels_id_fk": {
+          "name": "channel_account_memberships_channel_id_channels_id_fk",
+          "tableFrom": "channel_account_memberships",
+          "tableTo": "channels",
+          "columnsFrom": ["channel_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "channel_account_memberships_account_id_accounts_id_fk": {
+          "name": "channel_account_memberships_account_id_accounts_id_fk",
+          "tableFrom": "channel_account_memberships",
+          "tableTo": "accounts",
+          "columnsFrom": ["account_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "channel_account_memberships_channel_id_account_id_pk": {
+          "columns": ["channel_id", "account_id"],
+          "name": "channel_account_memberships_channel_id_account_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "channel_members": {
+      "name": "channel_members",
+      "columns": {
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         },
         "added_by": {
@@ -177,9 +556,9 @@
         }
       },
       "indexes": {
-        "channel_members_agent": {
-          "name": "channel_members_agent",
-          "columns": ["agent_id"],
+        "channel_members_participant": {
+          "name": "channel_members_participant",
+          "columns": ["participant_id"],
           "isUnique": false
         }
       },
@@ -193,20 +572,38 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "channel_members_agent_id_agents_id_fk": {
-          "name": "channel_members_agent_id_agents_id_fk",
+        "channel_members_participant_id_participants_id_fk": {
+          "name": "channel_members_participant_id_participants_id_fk",
           "tableFrom": "channel_members",
-          "tableTo": "agents",
-          "columnsFrom": ["agent_id"],
+          "tableTo": "participants",
+          "columnsFrom": ["participant_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "channel_members_account_id_accounts_id_fk": {
+          "name": "channel_members_account_id_accounts_id_fk",
+          "tableFrom": "channel_members",
+          "tableTo": "accounts",
+          "columnsFrom": ["account_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "channel_members_added_by_participants_id_fk": {
+          "name": "channel_members_added_by_participants_id_fk",
+          "tableFrom": "channel_members",
+          "tableTo": "participants",
+          "columnsFrom": ["added_by"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
-        "channel_members_channel_id_agent_id_pk": {
-          "columns": ["channel_id", "agent_id"],
-          "name": "channel_members_channel_id_agent_id_pk"
+        "channel_members_channel_id_participant_id_pk": {
+          "columns": ["channel_id", "participant_id"],
+          "name": "channel_members_channel_id_participant_id_pk"
         }
       },
       "uniqueConstraints": {},
@@ -222,6 +619,13 @@
           "notNull": true,
           "autoincrement": false
         },
+        "platform": {
+          "name": "platform",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
         "kind": {
           "name": "kind",
           "type": "text",
@@ -231,6 +635,20 @@
         },
         "name": {
           "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "external_id": {
+          "name": "external_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -290,18 +708,47 @@
         }
       },
       "indexes": {
-        "channels_private_agent": {
-          "name": "channels_private_agent",
+        "channels_isles_direct": {
+          "name": "channels_isles_direct",
           "columns": ["agent_id"],
+          "isUnique": true
+        },
+        "channels_external_platform": {
+          "name": "channels_external_platform",
+          "columns": ["platform", "external_id"],
+          "isUnique": true,
+          "where": "\"channels\".\"account_id\" is null"
+        },
+        "channels_external_account": {
+          "name": "channels_external_account",
+          "columns": ["platform", "account_id", "external_id"],
           "isUnique": true
         }
       },
       "foreignKeys": {
+        "channels_account_id_accounts_id_fk": {
+          "name": "channels_account_id_accounts_id_fk",
+          "tableFrom": "channels",
+          "tableTo": "accounts",
+          "columnsFrom": ["account_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "channels_agent_id_agents_id_fk": {
           "name": "channels_agent_id_agents_id_fk",
           "tableFrom": "channels",
           "tableTo": "agents",
           "columnsFrom": ["agent_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "channels_created_by_participants_id_fk": {
+          "name": "channels_created_by_participants_id_fk",
+          "tableFrom": "channels",
+          "tableTo": "participants",
+          "columnsFrom": ["created_by"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -312,7 +759,7 @@
       "checkConstraints": {
         "channels_kind_shape": {
           "name": "channels_kind_shape",
-          "value": "(\"channels\".\"kind\" = 'private' and \"channels\".\"agent_id\" is not null and \"channels\".\"name\" is null) or (\"channels\".\"kind\" = 'group' and \"channels\".\"agent_id\" is null and \"channels\".\"name\" is not null)"
+          "value": "(\"channels\".\"platform\" = 'isles' and \"channels\".\"account_id\" is null and \"channels\".\"external_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"agent_id\" is not null) or (\"channels\".\"kind\" = 'group' and \"channels\".\"agent_id\" is null)))\n        or (\"channels\".\"platform\" <> 'isles' and \"channels\".\"external_id\" is not null and \"channels\".\"agent_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"account_id\" is not null) or \"channels\".\"kind\" = 'group'))"
         }
       }
     },
@@ -345,6 +792,20 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
+          "autoincrement": false
+        },
+        "mode": {
+          "name": "mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
           "autoincrement": false
         },
         "run_id": {
@@ -412,6 +873,15 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
+        "deliveries_run_id_runs_id_fk": {
+          "name": "deliveries_run_id_runs_id_fk",
+          "tableFrom": "deliveries",
+          "tableTo": "runs",
+          "columnsFrom": ["run_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "deliveries_steer_id_steer_batches_id_fk": {
           "name": "deliveries_steer_id_steer_batches_id_fk",
           "tableFrom": "deliveries",
@@ -438,7 +908,12 @@
         }
       },
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "deliveries_mode_shape": {
+          "name": "deliveries_mode_shape",
+          "value": "(\"deliveries\".\"status\" <> 'in_flight' or (\"deliveries\".\"mode\" is not null and \"deliveries\".\"mode\" in ('turn', 'steer')))\n        and (\"deliveries\".\"status\" <> 'seen' or (\"deliveries\".\"mode\" is not null and \"deliveries\".\"mode\" in ('accepted', 'mcp')))"
+        }
+      }
     },
     "events": {
       "name": "events",
@@ -508,6 +983,112 @@
         }
       },
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "external_identities": {
+      "name": "external_identities",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "platform": {
+          "name": "platform",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "scope_id": {
+          "name": "scope_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "username": {
+          "name": "username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "admin_linked_at": {
+          "name": "admin_linked_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "external_identities_id_unique": {
+          "name": "external_identities_id_unique",
+          "columns": ["id"],
+          "isUnique": true
+        },
+        "external_identities_participant": {
+          "name": "external_identities_participant",
+          "columns": ["participant_id"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "external_identities_participant_id_participants_id_fk": {
+          "name": "external_identities_participant_id_participants_id_fk",
+          "tableFrom": "external_identities",
+          "tableTo": "participants",
+          "columnsFrom": ["participant_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "external_identities_platform_scope_id_external_id_pk": {
+          "columns": ["platform", "scope_id", "external_id"],
+          "name": "external_identities_platform_scope_id_external_id_pk"
+        }
+      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -600,8 +1181,8 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "messages": {
-      "name": "messages",
+    "message_refs": {
+      "name": "message_refs",
       "columns": {
         "channel_id": {
           "name": "channel_id",
@@ -617,9 +1198,73 @@
           "notNull": true,
           "autoincrement": false
         },
-        "sender": {
-          "name": "sender",
+        "external_message_id": {
+          "name": "external_message_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "dedupe_key": {
+          "name": "dedupe_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "platform_ref": {
+          "name": "platform_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "message_refs_dedupe": {
+          "name": "message_refs_dedupe",
+          "columns": ["channel_id", "dedupe_key"],
+          "isUnique": true
+        },
+        "message_refs_message": {
+          "name": "message_refs_message",
+          "columns": ["channel_id", "seq"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "message_refs_channel_id_seq_messages_channel_id_seq_fk": {
+          "name": "message_refs_channel_id_seq_messages_channel_id_seq_fk",
+          "tableFrom": "message_refs",
+          "tableTo": "messages",
+          "columnsFrom": ["channel_id", "seq"],
+          "columnsTo": ["channel_id", "seq"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "message_refs_channel_id_external_message_id_pk": {
+          "columns": ["channel_id", "external_message_id"],
+          "name": "message_refs_channel_id_external_message_id_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "messages": {
+      "name": "messages",
+      "columns": {
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "seq": {
+          "name": "seq",
+          "type": "integer",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
@@ -679,7 +1324,7 @@
       "indexes": {
         "messages_dedupe": {
           "name": "messages_dedupe",
-          "columns": ["channel_id", "sender", "sender_id", "client_id"],
+          "columns": ["channel_id", "sender_id", "client_id"],
           "isUnique": true
         }
       },
@@ -689,6 +1334,15 @@
           "tableFrom": "messages",
           "tableTo": "channels",
           "columnsFrom": ["channel_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "messages_sender_id_participants_id_fk": {
+          "name": "messages_sender_id_participants_id_fk",
+          "tableFrom": "messages",
+          "tableTo": "participants",
+          "columnsFrom": ["sender_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -716,6 +1370,168 @@
           "value": "\"messages\".\"seq\" > 0"
         }
       }
+    },
+    "outbound_messages": {
+      "name": "outbound_messages",
+      "columns": {
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "seq": {
+          "name": "seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "external_message_ids": {
+          "name": "external_message_ids",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'[]'"
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "outbound_messages_queue": {
+          "name": "outbound_messages_queue",
+          "columns": ["status", "next_attempt_at"],
+          "isUnique": false
+        },
+        "outbound_messages_account": {
+          "name": "outbound_messages_account",
+          "columns": ["account_id"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "outbound_messages_account_id_accounts_id_fk": {
+          "name": "outbound_messages_account_id_accounts_id_fk",
+          "tableFrom": "outbound_messages",
+          "tableTo": "accounts",
+          "columnsFrom": ["account_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "outbound_messages_channel_id_seq_messages_channel_id_seq_fk": {
+          "name": "outbound_messages_channel_id_seq_messages_channel_id_seq_fk",
+          "tableFrom": "outbound_messages",
+          "tableTo": "messages",
+          "columnsFrom": ["channel_id", "seq"],
+          "columnsTo": ["channel_id", "seq"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "outbound_messages_channel_id_seq_pk": {
+          "columns": ["channel_id", "seq"],
+          "name": "outbound_messages_channel_id_seq_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "participants": {
+      "name": "participants",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
     },
     "questions": {
       "name": "questions",
@@ -917,8 +1733,22 @@
           "notNull": true,
           "autoincrement": false
         },
+        "phase": {
+          "name": "phase",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "error": {
           "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "rejected_image_model": {
+          "name": "rejected_image_model",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -944,6 +1774,11 @@
           "name": "runs_agent",
           "columns": ["agent_id", "created_at"],
           "isUnique": false
+        },
+        "runs_native_turn": {
+          "name": "runs_native_turn",
+          "columns": ["agent_id", "thread_id", "turn_id"],
+          "isUnique": true
         }
       },
       "foreignKeys": {
@@ -959,7 +1794,12 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "checkConstraints": {}
+      "checkConstraints": {
+        "runs_phase_shape": {
+          "name": "runs_phase_shape",
+          "value": "(\"runs\".\"status\" = 'active') = (\"runs\".\"phase\" is not null)"
+        }
+      }
     },
     "steer_batches": {
       "name": "steer_batches",

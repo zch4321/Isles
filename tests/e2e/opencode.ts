@@ -39,7 +39,7 @@ export function opencodeBrowserAdapter(
         channels: database.listChannels(),
       });
       for (const channel of envelope.channels) {
-        const message = channel.messages.filter((entry) => entry.sender.type === 'user').at(-1);
+        const message = channel.messages.filter((entry) => entry.sender.type === 'admin').at(-1);
         if (!message || native.closed) continue;
         const response = await fetch(mcp!.url, {
           method: 'POST',

@@ -1,5 +1,10 @@
 <script setup lang="ts">
-import type { Channel } from '@isles/contracts';
+import {
+  ADMIN_PARTICIPANT_ID,
+  SYSTEM_PARTICIPANT_ID,
+  type Channel,
+  type ParticipantKind,
+} from '@isles/contracts';
 import { useMutation, useQueryClient } from '@tanstack/vue-query';
 import { LoaderCircle, Trash2, UserMinus, UserPlus } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
@@ -11,26 +16,43 @@ import ParticipantAvatar from './ParticipantAvatar.vue';
 import WorkspacePathEditor from './WorkspacePathEditor.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { Directory } from '@/lib/channels';
-import { agentStatusLabels, formatDateTime } from '@/lib/format';
+import { canManageGroup, type Directory } from '@/lib/channels';
+import { agentDisplayStatus, agentStatusLabels, formatDateTime } from '@/lib/format';
 
 const props = defineProps<{ channel: Channel; directory: Directory }>();
 defineEmits<{ inspect: [agentId: string] }>();
 
 const queryClient = useQueryClient();
+const editable = computed(() => canManageGroup(props.channel));
 const members = computed(() =>
-  props.channel.memberIds.flatMap((id) => props.directory.get(id) ?? []),
+  props.channel.members.map(({ participant }) => ({
+    participant,
+    agent: participant.kind === 'agent' ? props.directory.get(participant.id) : undefined,
+  })),
 );
-const creator = computed(() =>
-  props.channel.createdBy === 'user'
-    ? '你'
-    : (props.directory.get(props.channel.createdBy)?.name ?? 'Agent'),
-);
+const participantLabels: Record<ParticipantKind, string> = {
+  admin: '管理员',
+  agent: 'Agent',
+  person: '用户',
+  bot: 'Bot',
+  system: '系统',
+};
+const creator = computed(() => {
+  const { createdBy, platform } = props.channel;
+  if (createdBy === ADMIN_PARTICIPANT_ID) return platform === 'isles' ? '你' : 'Admin';
+  if (createdBy === SYSTEM_PARTICIPANT_ID) return 'Isles';
+  return (
+    members.value.find(({ participant }) => participant.id === createdBy)?.participant
+      .displayName ??
+    props.directory.get(createdBy)?.name ??
+    '频道成员'
+  );
+});
 
-const name = ref(props.channel.name ?? '');
+const name = ref(props.channel.name);
 watch(
   () => props.channel.name,
-  (value) => (name.value = value ?? ''),
+  (value) => (name.value = value),
 );
 const rename = useMutation({
   mutationFn: () => updateChannel(props.channel.id, { name: name.value.trim() }),
@@ -90,8 +112,10 @@ const error = computed(() => rename.error.value?.message ?? remove.error.value?.
       <p v-if="channel.deletedAt" class="info-box">
         此群聊已删除，对话以只读方式保留。聊天历史和工作文件已保留，成员 Agent 保持各自运行状态。
       </p>
-      <div v-if="channel.deletedAt" class="grid gap-2">
-        <span class="text-sm font-medium">群名</span>
+      <div v-if="!editable" class="grid gap-2">
+        <span class="text-sm font-medium">{{
+          channel.kind === 'group' ? '群名' : '频道名称'
+        }}</span>
         <p class="text-sm break-words">{{ channel.name }}</p>
       </div>
       <form v-else class="grid gap-2" @submit.prevent="rename.mutate()">
@@ -129,7 +153,7 @@ const error = computed(() => rename.error.value?.message ?? remove.error.value?.
       <p v-if="error" role="alert" class="text-xs text-destructive">{{ error }}</p>
     </section>
 
-    <section v-if="!channel.deletedAt" class="grid gap-3 border-b border-line p-4">
+    <section v-if="editable" class="grid gap-3 border-b border-line p-4">
       <form class="grid gap-3" @submit.prevent="submitWorkspaces">
         <WorkspacePathEditor
           id="group-details-workspaces"
@@ -165,54 +189,66 @@ const error = computed(() => rename.error.value?.message ?? remove.error.value?.
       <h3 class="flex items-center gap-2 text-sm font-semibold">
         成员
         <span class="font-normal text-ink-3 tabular-nums">{{ members.length }}</span>
-        <Button variant="outline" size="xs" class="ml-auto" @click="adding = true">
+        <Button v-if="editable" variant="outline" size="xs" class="ml-auto" @click="adding = true">
           <UserPlus />添加成员
         </Button>
       </h3>
-      <p class="mt-1 text-xs leading-relaxed text-ink-3">
+      <p v-if="editable" class="mt-1 text-xs leading-relaxed text-ink-3">
         移出成员时，会取消它在本群的待处理投递。
       </p>
-      <ul class="mt-3 grid gap-0.5" aria-label="群成员">
+      <ul class="mt-3 grid gap-0.5" :aria-label="channel.kind === 'group' ? '群成员' : '频道成员'">
         <li
-          v-for="member in members"
-          :key="member.id"
+          v-for="{ participant, agent } in members"
+          :key="participant.id"
           class="group flex items-center rounded-md transition-colors hover:bg-surface-hover focus-within:bg-surface-hover"
         >
-          <button
-            type="button"
+          <component
+            :is="agent ? 'button' : 'div'"
+            :type="agent ? 'button' : undefined"
             class="flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-1.5 text-left"
-            :aria-label="`查看 ${member.name} 的详情`"
-            @click="$emit('inspect', member.id)"
+            :aria-label="agent ? `查看 ${participant.displayName} 的详情` : undefined"
+            @click="agent && $emit('inspect', agent.id)"
           >
-            <ParticipantAvatar :name="member.name" :identity="member.id" :status="member.status" />
+            <ParticipantAvatar
+              :name="participant.displayName"
+              :identity="participant.kind === 'admin' ? undefined : participant.id"
+              :status="agent && agentDisplayStatus(agent)"
+            />
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-[13px] font-medium">{{ member.name }}</span>
-              <span class="block truncate text-xs text-ink-3"
-                >{{ agentStatusLabels[member.status] }} · {{ member.model }}</span
-              >
+              <span class="block truncate text-[13px] font-medium">{{
+                participant.displayName
+              }}</span>
+              <span class="block truncate text-xs text-ink-3">
+                {{
+                  agent
+                    ? `${agentStatusLabels[agentDisplayStatus(agent)]} · ${agent.model}`
+                    : participantLabels[participant.kind]
+                }}
+              </span>
             </span>
-          </button>
+          </component>
           <Button
+            v-if="editable && agent"
             variant="ghost"
             size="icon-sm"
             class="mr-1 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-destructive focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-            :aria-label="`将 ${member.name} 移出群聊`"
-            :title="`将 ${member.name} 移出群聊`"
+            :aria-label="`将 ${participant.displayName} 移出群聊`"
+            :title="`将 ${participant.displayName} 移出群聊`"
             :disabled="remove.isPending.value"
-            @click="remove.mutate(member.id)"
+            @click="remove.mutate(agent.id)"
           >
             <UserMinus />
           </Button>
         </li>
       </ul>
       <p
-        v-if="!members.length"
+        v-if="editable && !members.some(({ participant }) => participant.kind === 'agent')"
         class="mt-3 rounded-lg border border-dashed border-line px-4 py-6 text-center text-xs text-ink-3"
       >
         添加 Agent，一起开始讨论。
       </p>
     </section>
-    <section v-if="!channel.deletedAt" class="p-4">
+    <section v-if="editable" class="p-4">
       <Button
         type="button"
         variant="outline"
@@ -222,7 +258,9 @@ const error = computed(() => rename.error.value?.message ?? remove.error.value?.
         <Trash2 />删除群聊
       </Button>
     </section>
-    <GroupDialog v-if="!channel.deletedAt" v-model:open="adding" :channel="channel" />
-    <DeleteGroupDialog v-model:open="deleteOpen" :channel="channel" />
+    <template v-if="editable">
+      <GroupDialog v-model:open="adding" :channel="channel" />
+      <DeleteGroupDialog v-model:open="deleteOpen" :channel="channel" />
+    </template>
   </div>
 </template>

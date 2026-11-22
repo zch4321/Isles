@@ -20,9 +20,10 @@ import AgentContextDialog from './AgentContextDialog.vue';
 import ExecutionAccessSetting from './ExecutionAccessSetting.vue';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { channelTitle, type Directory } from '@/lib/channels';
+import { channelLabel } from '@/lib/channels';
+import { agentDisplayStatus } from '@/lib/format';
 
-const props = defineProps<{ agent: Agent; runs: Run[] | undefined; directory: Directory }>();
+const props = defineProps<{ agent: Agent; runs: Run[] | undefined }>();
 defineEmits<{ deleted: [] }>();
 
 const queryClient = useQueryClient();
@@ -33,6 +34,8 @@ const supportsSteer = useHarnessCapability(() => props.agent.harness, 'steer');
 const editOpen = ref(false);
 const deleteOpen = ref(false);
 const contextOpen = ref(false);
+const status = computed(() => agentDisplayStatus(props.agent));
+const activeChannels = computed(() => props.agent.activeChannels.map(channelLabel).join('、'));
 
 const copied = ref('');
 const copyError = ref('');
@@ -84,11 +87,7 @@ function inputs(run: Run) {
   return run.inputs
     .map((input) => {
       const channel = byId.get(input.channelId);
-      const name = !channel
-        ? '频道'
-        : channel.kind === 'private'
-          ? '私聊'
-          : channelTitle(channel, props.directory);
+      const name = channel ? channelLabel(channel) : '频道';
       return `${name} ${input.messageSeqs.length} 条`;
     })
     .join(' · ');
@@ -103,16 +102,20 @@ function inputs(run: Run) {
       <ParticipantAvatar
         :name="agent.name"
         :identity="agent.id"
-        :status="agent.status"
+        :status="status"
         size="lg"
         class="[--avatar-ring:var(--background)]"
       />
       <p class="mt-1 text-lg font-semibold break-words">{{ agent.name }}</p>
-      <StatusBadge :status="agent.status" />
+      <StatusBadge :status="status" />
+      <p v-if="activeChannels" class="text-xs break-words text-ink-3">
+        正在处理 {{ activeChannels }}
+      </p>
+      <p v-if="agent.error" class="text-xs break-words text-st-error">{{ agent.error }}</p>
       <p class="text-xs break-words text-ink-3">
         {{ harnessName }} · {{ agent.model }} · {{ agent.reasoningEffort }}
       </p>
-      <div v-if="agent.status !== 'deleted'" class="mt-1 flex gap-2">
+      <div v-if="agent.lifecycle !== 'deleted'" class="mt-1 flex gap-2">
         <Button variant="outline" size="sm" @click="editOpen = true"> <Pencil />编辑 Agent </Button>
         <Button variant="outline" size="sm" class="text-st-error" @click="deleteOpen = true">
           <Trash2 />删除 Agent
@@ -194,11 +197,11 @@ function inputs(run: Run) {
         </li>
       </ul>
       <p v-else class="text-xs text-ink-3">额外目录为空。</p>
-      <p v-if="agent.status !== 'deleted'" class="text-xs leading-relaxed text-ink-3">
+      <p v-if="agent.lifecycle !== 'deleted'" class="text-xs leading-relaxed text-ink-3">
         编辑 Agent 可增删这些目录。当前原生活动结束后应用修改。
       </p>
     </section>
-    <section v-if="agent.status !== 'deleted'" class="border-b border-line p-4">
+    <section v-if="agent.lifecycle !== 'deleted'" class="border-b border-line p-4">
       <h3 class="text-[13px] font-semibold">执行与协作</h3>
       <ExecutionAccessSetting
         :id="`full-access-${agent.id}`"
@@ -276,7 +279,7 @@ function inputs(run: Run) {
         <li v-for="run in runs" :key="run.id"><RunCard :run="run" :inputs="inputs(run)" /></li>
       </ol>
     </section>
-    <EditAgentDialog v-if="agent.status !== 'deleted'" v-model:open="editOpen" :agent="agent" />
+    <EditAgentDialog v-if="agent.lifecycle !== 'deleted'" v-model:open="editOpen" :agent="agent" />
     <DeleteAgentDialog v-model:open="deleteOpen" :agent="agent" @deleted="$emit('deleted')" />
     <AgentContextDialog v-if="contextOpen" v-model:open="contextOpen" :agent="agent" />
   </div>

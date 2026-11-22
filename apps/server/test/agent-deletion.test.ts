@@ -1,4 +1,4 @@
-import type { DeliveryStatus } from '@isles/contracts';
+import type { Delivery } from '@isles/contracts';
 import { and, eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -36,14 +36,15 @@ function fixture() {
       nativeHome: join(dir, 'native'),
     });
     store.updateAgent(agent.id, {
-      status: 'ready',
+      lifecycle: 'active',
+      health: 'ok',
       threadId: `thread-${agent.id}`,
       threadCreationAttempted: true,
     });
     return store.getAgent(agent.id);
   };
   const say = (channelId: string, body: string) =>
-    store.saveMessage(channelId, { type: 'user' }, { body, clientId: randomUUID() });
+    store.saveMessage(channelId, { type: 'admin' }, { body, clientId: randomUUID() });
   return { dir, store, open, create, say };
 }
 
@@ -52,8 +53,8 @@ describe('Agent logical deletion', () => {
     const { store, create, say } = fixture();
     const a = create('历史成员');
     const b = create('保留成员');
-    const group = store.createGroup('user', '讨论', [a.id, b.id]);
-    const outside = store.createGroup('user', '未加入', [b.id]);
+    const group = store.createGroup('admin', '讨论', [a.id, b.id]);
+    const outside = store.createGroup('admin', '未加入', [b.id]);
     const privateMessage = say(a.channelId, '待执行的私聊');
     const run = store.startRun(a.id, a.threadId!)!.run;
     store.acceptRun(run.id, 'turn-1');
@@ -81,22 +82,22 @@ describe('Agent logical deletion', () => {
       { type: 'agent', id: a.id },
       { body: '历史发言', clientId: 'authored' },
     );
-    const statuses: DeliveryStatus[] = [
-      'queued',
-      'skipped',
-      'submitting',
-      'steering',
-      'accepted',
-      'received',
-      'failed',
-      'uncertain',
-      'cancelled',
+    const states: Pick<Delivery, 'status' | 'mode'>[] = [
+      { status: 'pending' },
+      { status: 'folded' },
+      { status: 'in_flight', mode: 'turn' },
+      { status: 'in_flight', mode: 'steer' },
+      { status: 'seen', mode: 'accepted' },
+      { status: 'seen', mode: 'mcp' },
+      { status: 'rejected' },
+      { status: 'unknown' },
+      { status: 'dropped' },
     ];
-    const seeded = statuses.map((status) => {
-      const message = say(group.id, status);
+    const seeded = states.map((delivery) => {
+      const message = say(group.id, delivery.status);
       store.database.db
         .update(deliveries)
-        .set({ status })
+        .set(delivery)
         .where(
           and(
             eq(deliveries.agentId, a.id),
@@ -112,46 +113,60 @@ describe('Agent logical deletion', () => {
     writeFileSync(file, 'keep this workspace');
     const outsideBefore = store.listMessages(outside.id);
     const cursor = store.cursor();
+    const observations: unknown[] = [];
     const unsubscribe = store.subscribe(() => {
       // Observers see the complete deletion after the transaction commits.
-      expect(store.getAgent(a.id).status).toBe('deleted');
-      expect(store.channelsOf(a.id)).toEqual([]);
-      expect(store.getQuestion(question).status).toBe('expired');
+      observations.push({
+        lifecycle: store.getAgent(a.id).lifecycle,
+        channels: store.channelsOf(a.id),
+        questionStatus: store.getQuestion(question).status,
+      });
     });
 
     expect(store.deleteAgent(a.id)).toMatchObject({
       id: a.id,
       name: a.name,
-      status: 'deleted',
-      desiredState: 'stopped',
+      lifecycle: 'deleted',
+      control: 'stopped',
       canCreateGroups: false,
       error: null,
       threadId: a.threadId,
       workspace: a.workspace,
     });
     unsubscribe();
+    expect(observations.length).toBeGreaterThan(0);
+    for (const observation of observations)
+      expect(observation).toEqual({
+        lifecycle: 'deleted',
+        channels: [],
+        questionStatus: 'expired',
+      });
     expect(store.listAgents().map((agent) => agent.id)).toEqual([b.id]);
     expect(store.listAgents(true).map((agent) => agent.id)).toEqual([a.id, b.id]);
     expect(store.memberIds(a.channelId)).toEqual([]);
     expect(store.memberIds(group.id)).toEqual([b.id]);
     expect(store.listMessages(a.channelId)).toMatchObject([
-      { ...privateMessage, deliveries: [{ agentId: a.id, status: 'accepted' }] },
+      {
+        seq: privateMessage.seq,
+        body: privateMessage.body,
+        deliveries: [{ agentId: a.id, status: 'seen', mode: 'accepted' }],
+      },
     ]);
     expect(store.listMessages(group.id).find((m) => m.seq === authored.seq)).toEqual(authored);
     for (const [index, message] of seeded.entries()) {
-      const expected = index < 4 ? 'cancelled' : statuses[index];
+      const expected = index < 4 ? 'dropped' : states[index]!.status;
       expect(
         store.listMessages(group.id).find((m) => m.seq === message.seq)!.deliveries,
-      ).toContainEqual({ agentId: a.id, status: expected });
+      ).toContainEqual(expect.objectContaining({ agentId: a.id, status: expected }));
     }
     expect(store.listMessages(group.id).at(-1)).toMatchObject({
-      sender: 'system',
-      body: '用户删除了 历史成员，该 Agent 已退出群聊。',
-      deliveries: [{ agentId: b.id, status: 'queued' }],
+      senderKind: 'system',
+      body: 'Admin 删除了 历史成员，该 Agent 已退出群聊。',
+      deliveries: [{ agentId: b.id, status: 'pending' }],
     });
     expect(store.listMessages(outside.id)).toEqual(outsideBefore);
     expect(store.agentDetail(a.id)).toMatchObject({
-      agent: { status: 'deleted' },
+      agent: { lifecycle: 'deleted' },
       runs: [{ id: run.id, status: 'interrupted', items: [{ id: 'item-1', text: '记录' }] }],
       questions: [],
     });
@@ -163,16 +178,26 @@ describe('Agent logical deletion', () => {
         expect.objectContaining({
           type: 'agent',
           agentId: a.id,
-          data: { status: 'deleted', desiredState: 'stopped', canCreateGroups: false, error: null },
+          data: {
+            lifecycle: 'deleted',
+            control: 'stopped',
+            health: 'ok',
+            canCreateGroups: false,
+            error: null,
+          },
         }),
         expect.objectContaining({ type: 'channel', agentId: a.id, channelId: group.id }),
         expect.objectContaining({
           type: 'delivery',
           agentId: a.id,
           channelId: group.id,
-          data: { status: 'cancelled' },
+          data: expect.objectContaining({ status: 'dropped' }),
         }),
-        expect.objectContaining({ type: 'question', agentId: a.id, data: { status: 'expired' } }),
+        expect.objectContaining({
+          type: 'question',
+          agentId: a.id,
+          data: expect.objectContaining({ status: 'expired' }),
+        }),
       ]),
     );
   });
@@ -181,7 +206,7 @@ describe('Agent logical deletion', () => {
     const { store, create } = fixture();
     const a = create('A');
     const b = create('B');
-    const group = store.createGroup('user', '群', [a.id, b.id]);
+    const group = store.createGroup('admin', '群', [a.id, b.id]);
     store.deleteAgent(a.id);
     expect(store.hasPendingMessages(a.id)).toBe(false);
     expect(store.hasPendingMessages(b.id)).toBe(false);
@@ -189,7 +214,7 @@ describe('Agent logical deletion', () => {
       store.receiveMessages(b.id, { channelId: group.id, limit: 10 }).input[0]!.messages,
     ).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ body: '用户删除了 A，该 Agent 已退出群聊。' }),
+        expect.objectContaining({ body: 'Admin 删除了 A，该 Agent 已退出群聊。' }),
       ]),
     );
     expect(store.startRun(a.id, a.threadId!)).toBeUndefined();
@@ -200,18 +225,18 @@ describe('Agent logical deletion', () => {
     const a = create('A');
     const b = create('B');
     const before = say(a.channelId, '保留历史');
-    const group = store.createGroup('user', '群', [b.id]);
+    const group = store.createGroup('admin', '群', [b.id]);
     store.deleteAgent(a.id);
-    for (const sender of [{ type: 'user' as const }, { type: 'agent' as const, id: a.id }])
+    for (const sender of [{ type: 'admin' as const }, { type: 'agent' as const, id: a.id }])
       expect(() =>
         store.saveMessage(a.channelId, sender, { body: '拒绝', clientId: 'after' }),
       ).toThrow('私聊历史只读');
-    expect(() => store.createGroup('user', '拒绝', [a.id])).toThrow('只能添加已有的 Agent');
+    expect(() => store.createGroup('admin', '拒绝', [a.id])).toThrow('只能添加已有的 Agent');
     expect(() => store.createGroup(a.id, '拒绝', [b.id])).toThrow('只能添加已有的 Agent');
-    expect(() => store.addMembers(group.id, 'user', [a.id])).toThrow('只能添加已有的 Agent');
-    expect(() => store.updateAgent(a.id, { status: 'ready', desiredState: 'running' })).toThrow(
-      '该 Agent 已删除',
-    );
+    expect(() => store.addMembers(group.id, 'admin', [a.id])).toThrow('只能添加已有的 Agent');
+    expect(() =>
+      store.updateAgent(a.id, { lifecycle: 'active', health: 'ok', control: 'running' }),
+    ).toThrow('该 Agent 已删除');
     expect(() =>
       store.saveMessage(group.id, { type: 'agent', id: a.id }, { body: '拒绝', clientId: 'group' }),
     ).toThrow('只能在自己所在的频道发言');
@@ -231,7 +256,7 @@ describe('Agent logical deletion', () => {
     // Simulate a stale active run from an interrupted callback; boot must not resurrect identity.
     store.database.db
       .update(runs)
-      .set({ status: 'running', finishedAt: null })
+      .set({ status: 'active', phase: 'running', finishedAt: null })
       .where(eq(runs.id, run.id))
       .run();
     store.database.sqlite.close();
@@ -243,29 +268,29 @@ describe('Agent logical deletion', () => {
     expect(reopened.listAgents()).toEqual([]);
     expect(reopened.memberIds(a.channelId)).toEqual([]);
     expect(reopened.hasPendingMessages(a.id)).toBe(false);
-    expect(reopened.listMessages(a.channelId)[0]!.deliveries).toEqual([
-      { agentId: a.id, status: 'cancelled' },
+    expect(reopened.listMessages(a.channelId)[0]!.deliveries).toMatchObject([
+      { agentId: a.id, status: 'dropped' },
     ]);
   });
 
   it('rolls the entire deletion back when an event cannot be stored', () => {
     const { store, create, say } = fixture();
     const a = create('A');
-    const group = store.createGroup('user', '群', [a.id]);
+    const group = store.createGroup('admin', '群', [a.id]);
     say(a.channelId, '待处理');
     const before = store.publicAgent(a.id);
     const cursor = store.cursor();
     store.database.sqlite.exec(`
       CREATE TRIGGER reject_deletion_event BEFORE INSERT ON events
-      WHEN NEW.type = 'agent' AND json_extract(NEW.data, '$.status') = 'deleted'
+      WHEN NEW.type = 'agent' AND json_extract(NEW.data, '$.lifecycle') = 'deleted'
       BEGIN SELECT RAISE(ABORT, 'test event failure'); END;
     `);
     expect(() => store.deleteAgent(a.id)).toThrow('test event failure');
     expect(store.publicAgent(a.id)).toEqual(before);
     expect(store.memberIds(a.channelId)).toEqual([a.id]);
     expect(store.memberIds(group.id)).toEqual([a.id]);
-    expect(store.listMessages(a.channelId)[0]!.deliveries).toEqual([
-      { agentId: a.id, status: 'queued' },
+    expect(store.listMessages(a.channelId)[0]!.deliveries).toMatchObject([
+      { agentId: a.id, status: 'pending' },
     ]);
     expect(store.listMessages(group.id)).toHaveLength(1);
     expect(store.cursor()).toBe(cursor);

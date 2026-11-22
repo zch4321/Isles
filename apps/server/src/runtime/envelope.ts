@@ -1,50 +1,77 @@
-import type { Agent, Channel, Message, MessageImage } from '@isles/contracts';
-import type { ChannelRecord, ClaimedChannel } from '../storage/store.js';
+import type { Channel, Message, MessageImage } from '@isles/contracts';
+import type { AttentionNotice, ChannelRecord, ClaimedChannel, Store } from '../storage/store.js';
 import { nameLabels } from './names.js';
 
-export type Directory = ReadonlyMap<string, Pick<Agent, 'name' | 'harness' | 'model'>>;
-export const directoryOf = (agents: Agent[]): Directory =>
-  new Map(agents.map((agent) => [agent.id, agent]));
 export const channelView = (channel: ChannelRecord | Channel) => ({
   channel_id: channel.id,
+  platform: channel.platform,
+  account_id: channel.accountId,
   kind: channel.kind,
   name: channel.name,
 });
 
-type Named = { id: string; name: string };
-type NamedChannel = Pick<Channel, 'id' | 'kind' | 'name' | 'agentId'>;
+type NamedParticipant = { id: string; displayName: string };
+type NamedChannel = Pick<Channel, 'id' | 'platform' | 'kind' | 'name' | 'agentId'>;
 const quote = (name: string) =>
   JSON.stringify(name).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 
+export function messageLabelsFor(store: Store, agentId: string) {
+  return new MessageLabels(
+    agentId,
+    store.listLabelParticipants(),
+    store.listLabelChannels(agentId),
+  );
+}
+
 /** One fresh directory snapshot is shared by all headers and paging markers in a result. */
 export class MessageLabels {
-  private readonly agentLabels: Map<string, string>;
-  private readonly groupLabels: Map<string, string>;
+  private readonly participantLabels: Map<string, string>;
+  private readonly channelLabels: Map<string, string>;
+
   constructor(
     private readonly recipientId: string,
-    agents: Named[],
-    channels: NamedChannel[],
+    participants: readonly NamedParticipant[],
+    channels: readonly NamedChannel[],
   ) {
-    this.agentLabels = nameLabels(agents, quote);
-    this.groupLabels = nameLabels(
-      channels
-        .filter((channel) => channel.kind === 'group')
-        .map((channel) => ({
-          id: channel.id,
-          name: channel.name ?? '群聊',
-        })),
+    this.participantLabels = nameLabels(
+      participants.map(({ id, displayName }) => ({ id, name: displayName })),
       quote,
     );
+    this.channelLabels = nameLabels(
+      channels
+        .filter((channel) => !this.isPrivate(channel))
+        .map(({ id, name, platform }) => ({ id, name, scope: platform })),
+      quote,
+    );
+    for (const channel of channels) {
+      if (this.isPrivate(channel)) this.channelLabels.set(channel.id, 'private');
+      else if (channel.platform !== 'isles')
+        this.channelLabels.set(
+          channel.id,
+          `${channel.platform}:${this.channelLabels.get(channel.id)!}`,
+        );
+    }
   }
-  agent(id: string) {
-    const label = this.agentLabels.get(id);
-    if (label === undefined) throw new Error(`消息目录缺少 Agent: ${id}`);
+
+  private isPrivate(channel: NamedChannel) {
+    return (
+      channel.platform === 'isles' &&
+      channel.kind === 'direct' &&
+      channel.agentId === this.recipientId
+    );
+  }
+
+  participant(id: string) {
+    const label = this.participantLabels.get(id);
+    if (label === undefined) throw new Error(`消息目录缺少参与者：${id}`);
     return label;
   }
-  channel(channel: NamedChannel) {
-    if (channel.kind === 'private' && channel.agentId === this.recipientId) return 'private';
-    const label = this.groupLabels.get(channel.id);
-    if (label === undefined) throw new Error(`消息目录缺少群聊: ${channel.id}`);
+
+  channel(channel: NamedChannel | string) {
+    if (typeof channel !== 'string' && this.isPrivate(channel)) return 'private';
+    const id = typeof channel === 'string' ? channel : channel.id;
+    const label = this.channelLabels.get(id);
+    if (label === undefined) throw new Error(`消息目录缺少频道：${id}`);
     return label;
   }
 }
@@ -58,12 +85,17 @@ export function escapeMessageBody(body: string): string {
     .join('\n');
 }
 
+interface ChannelFormatOptions {
+  skipped?: number;
+  imagePaths?: ReadonlyMap<string, string> | undefined;
+  showOutbound?: boolean;
+}
+
 export function formatChannelMessages(
   labels: MessageLabels,
   channel: ChannelRecord | Channel,
   messages: Message[],
-  skipped = 0,
-  imagePaths?: ReadonlyMap<string, string>,
+  { skipped = 0, imagePaths, showOutbound = false }: ChannelFormatOptions = {},
 ) {
   const label = labels.channel(channel);
   const blocks: string[] = [];
@@ -73,16 +105,23 @@ export function formatChannelMessages(
     );
   if (skipped) blocks.push(`[channel: ${label}, skipped_unread: ${skipped}]`);
   for (const message of messages) {
+    const { senderKind, senderId } = message;
     const sender =
-      message.sender === 'agent' ? `agent:${labels.agent(message.senderId)}` : message.sender;
+      senderKind === 'admin' || senderKind === 'system'
+        ? senderKind
+        : `${senderKind}:${labels.participant(senderId)}`;
     const fields = [`channel: ${label}`, `seq: ${message.seq}`, `from: ${sender}`];
     if (message.replyTo !== null) fields.push(`reply_to: ${message.replyTo}`);
     if (message.mentions.length)
-      fields.push(`mentions: ${message.mentions.map((id) => labels.agent(id)).join('|')}`);
+      fields.push(`mentions: ${message.mentions.map((id) => labels.participant(id)).join('|')}`);
     if (message.images.length)
       fields.push(
         `${imagePaths ? 'image_paths' : 'images'}: ${message.images.map((image) => quote(imagePaths ? imagePaths.get(image.id)! : image.id)).join('|')}`,
       );
+    if (showOutbound && message.outbound) {
+      fields.push(`outbound: ${message.outbound.status}`);
+      if (message.outbound.error) fields.push(`outbound_error: ${quote(message.outbound.error)}`);
+    }
     blocks.push(`[${fields.join(', ')}]\n${escapeMessageBody(message.body)}`);
   }
   return blocks.join('\n\n');
@@ -92,14 +131,21 @@ export function formatChannelMessages(
 export function formatMessages(
   labels: MessageLabels,
   input: ClaimedChannel[],
-  imagePaths?: ReadonlyMap<string, string>,
+  options: {
+    imagePaths?: ReadonlyMap<string, string>;
+    attention?: readonly AttentionNotice[];
+  } = {},
 ) {
-  return input
-    .map(({ channel, messages, skipped }) =>
-      formatChannelMessages(labels, channel, messages, skipped, imagePaths),
-    )
-    .filter(Boolean)
-    .join('\n\n');
+  const attention = (options.attention ?? []).map((notice) => {
+    const channel = labels.channel(notice.channelId);
+    return notice.level === 'all'
+      ? `[attention: ${channel}, restored: all]`
+      : `[attention: ${channel}, level: mentions, until: ${quote(notice.until)}, unread: ${notice.unread}]`;
+  });
+  const channels = input.map(({ channel, messages, skipped }) =>
+    formatChannelMessages(labels, channel, messages, { skipped, imagePaths: options.imagePaths }),
+  );
+  return [...attention, ...channels].filter(Boolean).join('\n\n');
 }
 
 export function formatImageLabel(

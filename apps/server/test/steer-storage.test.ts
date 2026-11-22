@@ -22,7 +22,7 @@ async function fixture(steerEnabled?: boolean) {
     if (database.sqlite.open) database.sqlite.close();
   });
   let store = new Store(database, join(root, 'workspace'));
-  const agent = store.createAgent({
+  const settings = {
     harness: 'codex',
     name: 'Steer agent',
     model: 'test-model',
@@ -30,12 +30,13 @@ async function fixture(steerEnabled?: boolean) {
     canCreateGroups: false,
     nativeHome: 'test-native-home',
     ...(steerEnabled === undefined ? {} : { steerEnabled }),
-  });
-  store.updateAgent(agent.id, { status: 'running', threadId: 'native-thread' });
+  };
+  const agent = store.createAgent(settings);
+  store.updateAgent(agent.id, { lifecycle: 'active', health: 'ok', threadId: 'native-thread' });
   const send = (channelId = agent.channelId, body = 'new input', mentions?: string[]) =>
     store.saveMessage(
       channelId,
-      { type: 'user' },
+      { type: 'admin' },
       { body, clientId: randomUUID(), ...(mentions ? { mentions } : {}) },
     );
   send();
@@ -58,6 +59,20 @@ async function fixture(steerEnabled?: boolean) {
     run,
     send,
     claim,
+    groupWithPeer(name: string) {
+      const peer = store.createAgent({ ...settings, name: 'Peer' });
+      const group = store.createGroup('admin', name, [agent.id, peer.id]);
+      return {
+        ...group,
+        send(body = 'new input', mentions?: string[]) {
+          return store.saveMessage(
+            group.id,
+            { type: 'agent', id: peer.id },
+            { body, clientId: randomUUID(), mentions },
+          );
+        },
+      };
+    },
     status,
     delivery,
     reopen: () => {
@@ -70,7 +85,7 @@ async function fixture(steerEnabled?: boolean) {
 }
 
 describe('steer delivery storage', () => {
-  it.each(['completed', 'interrupted', 'failed', 'uncertain'] as const)(
+  it.each(['completed', 'interrupted', 'failed', 'unknown'] as const)(
     'preserves a %s native activity when its question answer is persisted after completion',
     async (status) => {
       const f = await fixture(true);
@@ -91,12 +106,12 @@ describe('steer delivery storage', () => {
           },
         ],
       );
-      expect(f.store.getRun(f.run.id).status).toBe('waiting');
+      expect(f.store.getRun(f.run.id).phase).toBe('waiting');
       // The native answer callback can end the turn before Runtime persists the answer.
       f.store.finishRun(
         f.run.id,
         status,
-        status === 'interrupted' ? 'cancelled' : 'uncertain',
+        status === 'interrupted' ? 'dropped' : 'unknown',
         'native end',
       );
       const terminal = f.store.getRun(f.run.id);
@@ -124,17 +139,22 @@ describe('steer delivery storage', () => {
       },
     ]);
     f.store.answerQuestion(questionId, { answers: { choice: { answers: ['result'] } } });
-    expect(f.store.getRun(f.run.id)).toMatchObject({ status: 'running', finishedAt: null });
+    expect(f.store.getRun(f.run.id)).toMatchObject({
+      status: 'active',
+      phase: 'running',
+      finishedAt: null,
+    });
   });
 
   it('observes autonomous activity once without claiming queued messages or changing Agent state', async () => {
     const f = await fixture(true);
     const queued = f.send();
-    f.store.updateAgent(f.agent.id, { desiredState: 'stopped', status: 'stopped' });
+    f.store.updateAgent(f.agent.id, { control: 'stopped' });
     const cursor = f.store.cursor();
     const observed = f.store.observeRun(f.agent.id, 'native-thread', 'automatic-turn');
     expect(observed).toMatchObject({
-      status: 'running',
+      status: 'active',
+      phase: 'running',
       turnId: 'automatic-turn',
       inputs: [],
       items: [],
@@ -144,43 +164,42 @@ describe('steer delivery storage', () => {
     expect(f.store.findNativeRun(f.agent.id, 'native-thread', 'automatic-turn')).toEqual(observed);
     expect(f.store.findNativeRun(f.agent.id, 'other-session', 'automatic-turn')).toBeUndefined();
     expect(f.store.findNativeRun(randomUUID(), 'native-thread', 'automatic-turn')).toBeUndefined();
-    expect(f.status(queued)).toBe('queued');
+    expect(f.status(queued)).toBe('pending');
     expect(f.store.getAgent(f.agent.id)).toMatchObject({
-      desiredState: 'stopped',
-      status: 'stopped',
+      control: 'stopped',
     });
-    f.store.finishRun(observed.id, 'failed', 'failed', 'background failure');
+    f.store.finishRun(observed.id, 'failed', 'rejected', 'background failure');
     expect(f.store.observeRun(f.agent.id, 'native-thread', 'automatic-turn').status).toBe('failed');
-    expect(f.status(queued)).toBe('queued');
+    expect(f.status(queued)).toBe('pending');
   });
 
-  it.each(['completed', 'interrupted', 'failed', 'uncertain'] as const)(
+  it.each(['completed', 'interrupted', 'failed', 'unknown'] as const)(
     'keeps delivered messages accepted after a %s activity',
     async (status) => {
       const f = await fixture(true);
       const message = f.send();
       const batch = f.claim()!;
       f.store.acceptSteer(batch.id, 'turn-one');
-      f.store.finishRun(f.run.id, status, status === 'interrupted' ? 'cancelled' : 'uncertain');
-      expect(f.status(message)).toBe('accepted');
+      f.store.finishRun(f.run.id, status, status === 'interrupted' ? 'dropped' : 'unknown');
+      expect(f.status(message)).toBe('seen');
       const first = f.store.getRun(f.run.id).inputs[0]!;
-      expect(f.status({ channelId: first.channelId, seq: first.messageSeqs[0]! })).toBe('accepted');
+      expect(f.status({ channelId: first.channelId, seq: first.messageSeqs[0]! })).toBe('seen');
       expect(f.store.getRun(f.run.id).status).toBe(status);
     },
   );
 
-  it.each(['completed', 'interrupted', 'failed', 'uncertain'] as const)(
+  it.each(['completed', 'interrupted', 'failed', 'unknown'] as const)(
     'records a late initial receipt without reopening a %s activity',
     async (status) => {
       const f = await fixture(true);
-      f.store.finishRun(f.run.id, 'completed', 'uncertain');
+      f.store.finishRun(f.run.id, 'completed', 'unknown');
       const message = f.send();
       const next = f.store.startRun(f.agent.id, 'native-thread')!.run;
-      f.store.updateAgent(f.agent.id, { desiredState: 'stopped', status: 'stopped' });
+      f.store.updateAgent(f.agent.id, { control: 'stopped' });
       f.store.finishRun(
         next.id,
         status,
-        status === 'interrupted' ? 'cancelled' : 'uncertain',
+        status === 'interrupted' ? 'dropped' : 'unknown',
         'terminal',
       );
       const terminal = f.store.getRun(next.id);
@@ -191,10 +210,9 @@ describe('steer delivery storage', () => {
         finishedAt: terminal.finishedAt,
         turnId: 'late-turn',
       });
-      expect(f.status(message)).toBe('accepted');
+      expect(f.status(message)).toBe('seen');
       expect(f.store.getAgent(f.agent.id)).toMatchObject({
-        desiredState: 'stopped',
-        status: 'stopped',
+        control: 'stopped',
       });
       expect(() => f.store.acceptRun(next.id, 'other-turn')).toThrow('turn');
     },
@@ -204,12 +222,12 @@ describe('steer delivery storage', () => {
     const f = await fixture(true);
     const message = f.send();
     const batch = f.claim()!;
-    f.store.finishRun(f.run.id, 'completed', 'uncertain');
+    f.store.finishRun(f.run.id, 'completed', 'unknown');
     const actual = f.store.observeRun(f.agent.id, 'native-thread', 'automatic-next');
-    f.store.finishRun(actual.id, 'failed', 'failed', 'model failed after receipt');
+    f.store.finishRun(actual.id, 'failed', 'rejected', 'model failed after receipt');
     f.store.acceptSteer(batch.id, 'automatic-next', actual.id);
     expect(f.delivery(message)).toMatchObject({
-      status: 'accepted',
+      status: 'seen',
       run_id: actual.id,
       turn_id: 'automatic-next',
       steer_id: batch.id,
@@ -234,34 +252,34 @@ describe('steer delivery storage', () => {
     const batch = f.claim()!;
     const other = f.store.observeRun(f.agent.id, 'different-session', 'other-turn');
     expect(() => f.store.acceptSteer(batch.id, 'other-turn', other.id)).toThrow('turn');
-    expect(f.status(message)).toBe('steering');
+    expect(f.status(message)).toBe('in_flight');
   });
 
   it.each(['delete-agent', 'delete-group', 'new-session'] as const)(
     'retains confirmed delivery facts after %s',
     async (action) => {
       const f = await fixture(true);
-      const group = f.store.createGroup('user', 'confirmed delivery', [f.agent.id]);
+      const group = f.store.createGroup('admin', 'confirmed delivery', [f.agent.id]);
       f.store.receiveMessages(f.agent.id, { limit: 100 });
       const message = f.send(group.id);
       f.store.acceptSteer(f.claim()!.id, 'turn-one');
       if (action === 'delete-agent') f.store.deleteAgent(f.agent.id);
       else if (action === 'delete-group') f.store.deleteGroup(group.id);
       else f.store.beginNewSession(f.agent.id);
-      expect(f.status(message)).toBe('accepted');
+      expect(f.status(message)).toBe('seen');
     },
   );
 
   it('confirms only included steer references after their group membership was removed', async () => {
     const f = await fixture(true);
-    const group = f.store.createGroup('user', 'trimmed delivery', [f.agent.id]);
+    const group = f.groupWithPeer('trimmed delivery');
     f.store.receiveMessages(f.agent.id, { limit: 100 });
-    const messages = Array.from({ length: 14 }, () => f.send(group.id));
+    const messages = Array.from({ length: 14 }, () => group.send());
     const batch = f.claim()!;
     f.store.removeMember(group.id, f.agent.id);
     f.store.acceptSteer(batch.id, 'turn-one');
-    for (const message of messages.slice(0, 4)) expect(f.status(message)).toBe('cancelled');
-    for (const message of messages.slice(4)) expect(f.status(message)).toBe('accepted');
+    for (const message of messages.slice(0, 4)) expect(f.status(message)).toBe('dropped');
+    for (const message of messages.slice(4)) expect(f.status(message)).toBe('seen');
   });
 
   it('defaults steering off, allows editing it, and refuses wrong or terminal run targets', async () => {
@@ -282,14 +300,14 @@ describe('steer delivery storage', () => {
       steerEnabled: true,
       nativeHome: 'test-native-home',
     });
-    f.store.updateAgent(other.id, { status: 'running' });
+    f.store.setAgentState(other.id, { lifecycle: 'active', health: 'ok' });
     expect(f.store.claimSteer(other.id, f.run.id, 'turn-one')).toBeUndefined();
-    f.store.updateAgent(f.agent.id, { desiredState: 'stopped' });
+    f.store.updateAgent(f.agent.id, { control: 'stopped' });
     expect(f.claim()).toBeUndefined();
-    f.store.updateAgent(f.agent.id, { desiredState: 'running' });
-    f.store.finishRun(f.run.id, 'completed', 'uncertain');
+    f.store.updateAgent(f.agent.id, { control: 'running' });
+    f.store.finishRun(f.run.id, 'completed', 'unknown');
     expect(f.claim()).toBeUndefined();
-    expect(f.status(message)).toBe('queued');
+    expect(f.status(message)).toBe('pending');
   });
 
   it.each(['steer-first', 'receipt-first'] as const)(
@@ -305,12 +323,12 @@ describe('steer delivery storage', () => {
         expect(receipt().input).toEqual([]);
         // History can display it, but does not mark a claimed steer received.
         f.store.markMessagesReceived(f.agent.id, [message]);
-        expect(f.status(message)).toBe('steering');
+        expect(f.status(message)).toBe('in_flight');
         expect(steer()).toBeUndefined();
         f.store.acceptRun(f.run.id, 'turn-one');
-        expect(f.status(message)).toBe('steering');
+        expect(f.status(message)).toBe('in_flight');
         f.store.acceptSteer(batch.id, 'turn-one');
-        expect(f.status(message)).toBe('accepted');
+        expect(f.status(message)).toBe('seen');
       } else {
         expect(
           receipt()
@@ -318,7 +336,7 @@ describe('steer delivery storage', () => {
             .map((m) => m.seq),
         ).toEqual([message.seq]);
         expect(steer()).toBeUndefined();
-        expect(f.status(message)).toBe('received');
+        expect(f.status(message)).toBe('seen');
       }
     },
   );
@@ -327,16 +345,16 @@ describe('steer delivery storage', () => {
     const f = await fixture(true);
     const message = f.send();
     const batch = f.claim()!;
-    f.store.finishRun(f.run.id, 'completed', 'uncertain');
-    expect(f.status(message)).toBe('steering');
+    f.store.finishRun(f.run.id, 'completed', 'unknown');
+    expect(f.status(message)).toBe('in_flight');
     expect(f.store.getSteer(batch.id).status).toBe('pending');
     expect(() => f.store.acceptSteer(batch.id, 'wrong-turn')).toThrow('turn');
-    expect(f.status(message)).toBe('steering');
+    expect(f.status(message)).toBe('in_flight');
     f.store.acceptSteer(batch.id, 'turn-one');
-    expect(f.status(message)).toBe('accepted');
+    expect(f.status(message)).toBe('seen');
     expect(f.store.getSteer(batch.id).status).toBe('accepted');
     f.store.rejectSteer(batch.id, 'late rejection');
-    expect(f.status(message)).toBe('accepted');
+    expect(f.status(message)).toBe('seen');
     expect(f.store.startRun(f.agent.id, 'native-thread')).toBeUndefined();
   });
 
@@ -344,10 +362,10 @@ describe('steer delivery storage', () => {
     const f = await fixture(true);
     const message = f.send();
     const batch = f.claim()!;
-    f.store.finishRun(f.run.id, 'completed', 'uncertain');
+    f.store.finishRun(f.run.id, 'completed', 'unknown');
     f.store.rejectSteer(batch.id, 'turn already finished');
     expect(f.delivery(message)).toEqual({
-      status: 'queued',
+      status: 'pending',
       run_id: null,
       turn_id: null,
       steer_id: null,
@@ -360,7 +378,7 @@ describe('steer delivery storage', () => {
     f.store.acceptRun(next.run.id, 'turn-two');
     f.store.acceptSteer(batch.id, 'turn-one');
     expect(f.delivery(message)).toMatchObject({
-      status: 'accepted',
+      status: 'seen',
       run_id: next.run.id,
       turn_id: 'turn-two',
       steer_id: null,
@@ -371,10 +389,10 @@ describe('steer delivery storage', () => {
     const f = await fixture(true);
     const message = f.send();
     const batch = f.claim()!;
-    f.store.finishRun(f.run.id, 'failed', 'failed', 'model failure');
-    expect(f.status(message)).toBe('steering');
+    f.store.finishRun(f.run.id, 'failed', 'rejected', 'model failure');
+    expect(f.status(message)).toBe('in_flight');
     f.store.acceptSteer(batch.id, 'turn-one');
-    expect(f.status(message)).toBe('accepted');
+    expect(f.status(message)).toBe('seen');
   });
 
   it('records a late confirmed receipt without requeueing an unknown outcome', async () => {
@@ -384,10 +402,10 @@ describe('steer delivery storage', () => {
     f.store.uncertainSteer(batch.id, 'connection lost');
     f.store.rejectSteer(batch.id, 'late rejection');
     f.store.acceptSteer(batch.id, 'turn-one');
-    expect(f.status(message)).toBe('accepted');
+    expect(f.status(message)).toBe('seen');
     expect(f.store.getSteer(batch.id).status).toBe('accepted');
     expect(f.store.receiveMessages(f.agent.id, { limit: 100 }).input).toEqual([]);
-    f.store.finishRun(f.run.id, 'completed', 'uncertain');
+    f.store.finishRun(f.run.id, 'completed', 'unknown');
     expect(f.store.startRun(f.agent.id, 'native-thread')).toBeUndefined();
   });
 
@@ -398,20 +416,19 @@ describe('steer delivery storage', () => {
       const message = f.send();
       const batch = f.claim()!;
       if (action === 'delete-agent') f.store.deleteAgent(f.agent.id);
-      else if (action === 'shutdown')
-        f.store.finishRun(f.run.id, 'uncertain', 'uncertain', 'shutdown');
+      else if (action === 'shutdown') f.store.finishRun(f.run.id, 'unknown', 'unknown', 'shutdown');
       else {
-        if (action === 'stop-after-complete') f.store.finishRun(f.run.id, 'completed', 'uncertain');
-        f.store.updateAgent(f.agent.id, { desiredState: 'stopped', status: 'stopped' });
-        f.store.finishRun(f.run.id, 'interrupted', 'cancelled');
+        if (action === 'stop-after-complete') f.store.finishRun(f.run.id, 'completed', 'unknown');
+        f.store.updateAgent(f.agent.id, { control: 'stopped' });
+        f.store.finishRun(f.run.id, 'interrupted', 'dropped');
       }
-      const expected = action === 'delete-agent' ? 'cancelled' : 'uncertain';
+      const expected = action === 'delete-agent' ? 'dropped' : 'unknown';
       expect(f.status(message)).toBe(expected);
       expect(f.store.getSteer(batch.id).status).toBe('uncertain');
       f.store.acceptSteer(batch.id, 'turn-one');
       f.store.rejectSteer(batch.id, 'late refusal');
-      expect(f.status(message)).toBe('accepted');
-      expect(f.store.getAgent(f.agent.id).desiredState).toBe(
+      expect(f.status(message)).toBe('seen');
+      expect(f.store.getAgent(f.agent.id).control).toBe(
         action === 'shutdown' ? 'running' : 'stopped',
       );
     },
@@ -424,42 +441,42 @@ describe('steer delivery storage', () => {
     ['remove-member', 'reject'],
   ] as const)('records confirmed group delivery after %s and late %s', async (action, outcome) => {
     const f = await fixture(true);
-    const group = f.store.createGroup('user', 'group', [f.agent.id]);
+    const group = f.store.createGroup('admin', 'group', [f.agent.id]);
     f.store.receiveMessages(f.agent.id, { limit: 100 });
     const message = f.send(group.id);
     const privateMessage = f.send();
     const batch = f.claim()!;
     if (action === 'delete-group') f.store.deleteGroup(group.id);
     else f.store.removeMember(group.id, f.agent.id);
-    expect(f.status(message)).toBe('cancelled');
+    expect(f.status(message)).toBe('dropped');
     if (outcome === 'accept') f.store.acceptSteer(batch.id, 'turn-one');
     else f.store.rejectSteer(batch.id, 'late refusal');
     f.store.markMessagesReceived(f.agent.id, [message]);
-    expect(f.status(message)).toBe(outcome === 'accept' ? 'accepted' : 'cancelled');
-    expect(f.status(privateMessage)).toBe(outcome === 'accept' ? 'accepted' : 'queued');
+    expect(f.status(message)).toBe(outcome === 'accept' ? 'seen' : 'dropped');
+    expect(f.status(privateMessage)).toBe(outcome === 'accept' ? 'seen' : 'pending');
   });
 
   it('does not revive trimmed skipped references after membership revocation', async () => {
     const f = await fixture(true);
-    const group = f.store.createGroup('user', 'trim and remove', [f.agent.id]);
+    const group = f.groupWithPeer('trim and remove');
     f.store.receiveMessages(f.agent.id, { limit: 100 });
-    const messages = Array.from({ length: 14 }, () => f.send(group.id));
+    const messages = Array.from({ length: 14 }, () => group.send());
     const batch = f.claim()!;
-    expect(f.status(messages[0]!)).toBe('skipped');
+    expect(f.status(messages[0]!)).toBe('folded');
     f.store.removeMember(group.id, f.agent.id);
     f.store.rejectSteer(batch.id, 'late refusal');
-    for (const message of messages) expect(f.status(message)).toBe('cancelled');
+    for (const message of messages) expect(f.status(message)).toBe('dropped');
     expect(f.store.getSteer(batch.id).skipped).toHaveLength(4);
   });
 
   it('continues a mixed active and paused backlog after definite rejection without discarding input', async () => {
     const f = await fixture(true);
-    const active = f.store.createGroup('user', 'active', [f.agent.id]);
-    const paused = f.store.createGroup('user', 'paused', [f.agent.id]);
+    const active = f.groupWithPeer('active');
+    const paused = f.store.createGroup('admin', 'paused', [f.agent.id]);
     f.store.receiveMessages(f.agent.id, { limit: 100 });
     f.store.updateChannel(paused.id, { paused: true });
     const pausedMessage = f.send(paused.id);
-    const messages = Array.from({ length: 14 }, () => f.send(active.id));
+    const messages = Array.from({ length: 14 }, () => active.send());
     const batch = f.claim()!;
     expect(batch.input).toHaveLength(1);
     f.store.rejectSteer(batch.id, 'not accepted');
@@ -468,24 +485,24 @@ describe('steer delivery storage', () => {
       messages.slice(0, 2).map((m) => m.seq),
     );
     expect(page.hasMore).toBe(true);
-    expect(f.status(pausedMessage)).toBe('queued');
+    expect(f.status(pausedMessage)).toBe('pending');
     const retried = f.claim()!;
     expect(retried.input[0]!.skipped).toBe(2);
     expect(retried.input[0]!.messages.map((m) => m.seq)).toEqual(
       messages.slice(-10).map((m) => m.seq),
     );
     f.store.acceptSteer(retried.id, 'turn-one');
-    f.store.finishRun(f.run.id, 'completed', 'uncertain');
-    for (const message of messages.slice(-10)) expect(f.status(message)).toBe('accepted');
-    expect(f.status(pausedMessage)).toBe('queued');
+    f.store.finishRun(f.run.id, 'completed', 'unknown');
+    for (const message of messages.slice(-10)) expect(f.status(message)).toBe('seen');
+    expect(f.status(pausedMessage)).toBe('pending');
   });
 
   it('uses recent ten plus mentions and private user input, and rolls back only unread references', async () => {
     const f = await fixture(true);
-    const group = f.store.createGroup('user', 'trim group', [f.agent.id]);
+    const group = f.groupWithPeer('trim group');
     f.store.receiveMessages(f.agent.id, { limit: 100 });
     const messages = Array.from({ length: 16 }, (_, i) =>
-      f.send(group.id, `Group ${i}`, i === 1 ? [f.agent.id] : undefined),
+      group.send(`Group ${i}`, i === 1 ? [f.agent.id] : undefined),
     );
     const privateMessages = Array.from({ length: 13 }, (_, i) =>
       f.send(f.agent.channelId, `Private ${i}`),
@@ -503,11 +520,11 @@ describe('steer delivery storage', () => {
     ).toEqual(groupInput.messages.map((m) => m.seq));
     // History consumes a skipped reference, while an included reference stays steering.
     f.store.markMessagesReceived(f.agent.id, [messages[0]!, messages[1]!]);
-    expect(f.status(messages[0]!)).toBe('received');
-    expect(f.status(messages[1]!)).toBe('steering');
+    expect(f.status(messages[0]!)).toBe('seen');
+    expect(f.status(messages[1]!)).toBe('in_flight');
     f.store.rejectSteer(batch.id, 'definite native refusal');
-    expect(f.status(messages[0]!)).toBe('received');
-    for (const m of [...messages.slice(1), ...privateMessages]) expect(f.status(m)).toBe('queued');
+    expect(f.status(messages[0]!)).toBe('seen');
+    for (const m of [...messages.slice(1), ...privateMessages]) expect(f.status(m)).toBe('pending');
     const audit = f.store.getSteer(batch.id);
     expect(audit.included).toHaveLength(24);
     expect(audit.skipped).toHaveLength(5);
@@ -529,19 +546,19 @@ describe('steer delivery storage', () => {
 
   it('leaves paused groups queued, while active private input can steer', async () => {
     const f = await fixture(true);
-    const group = f.store.createGroup('user', 'paused', [f.agent.id]);
+    const group = f.store.createGroup('admin', 'paused', [f.agent.id]);
     f.store.receiveMessages(f.agent.id, { limit: 100 });
     f.store.updateChannel(group.id, { paused: true });
     const groupMessage = f.send(group.id);
     const privateMessage = f.send();
     const batch = f.claim()!;
     expect(batch.input.map((c) => c.channel.id)).toEqual([f.agent.channelId]);
-    expect(f.status(groupMessage)).toBe('queued');
-    expect(f.status(privateMessage)).toBe('steering');
+    expect(f.status(groupMessage)).toBe('pending');
+    expect(f.status(privateMessage)).toBe('in_flight');
     f.store.acceptSteer(batch.id, 'turn-one');
-    f.store.finishRun(f.run.id, 'completed', 'uncertain');
-    expect(f.status(privateMessage)).toBe('accepted');
-    expect(f.status(groupMessage)).toBe('queued');
+    f.store.finishRun(f.run.id, 'completed', 'unknown');
+    expect(f.status(privateMessage)).toBe('seen');
+    expect(f.status(groupMessage)).toBe('pending');
   });
 
   it.each(['active', 'completed'] as const)(
@@ -550,18 +567,18 @@ describe('steer delivery storage', () => {
       const f = await fixture(true);
       const message = f.send();
       const batch = f.claim()!;
-      if (state === 'completed') f.store.finishRun(f.run.id, 'completed', 'uncertain');
+      if (state === 'completed') f.store.finishRun(f.run.id, 'completed', 'unknown');
       const recovered = f.reopen();
       recovered.recoverOnBoot();
       expect(recovered.getSteer(batch.id)).toMatchObject({
         status: 'uncertain',
         included: [{ channelId: message.channelId, seq: message.seq }],
       });
-      expect(recovered.getAgent(f.agent.id)).toMatchObject({ status: 'recovering', error: null });
-      expect(f.status(message)).toBe('uncertain');
+      expect(recovered.getAgent(f.agent.id)).toMatchObject({ health: 'recovering', error: null });
+      expect(f.status(message)).toBe('unknown');
       recovered.acceptSteer(batch.id, 'turn-one');
       recovered.rejectSteer(batch.id, 'late refusal');
-      expect(f.status(message)).toBe('accepted');
+      expect(f.status(message)).toBe('seen');
       expect(recovered.startRun(f.agent.id, 'native-thread')).toBeUndefined();
     },
   );
@@ -572,14 +589,15 @@ describe('steer delivery storage', () => {
       const f = await fixture(true);
       const message = f.send();
       const batch = f.claim()!;
-      f.store.finishRun(f.run.id, 'completed', 'uncertain');
+      f.store.finishRun(f.run.id, 'completed', 'unknown');
       if (state === 'deleted') f.store.deleteAgent(f.agent.id);
-      else f.store.updateAgent(f.agent.id, { desiredState: 'stopped', status: 'stopped' });
+      else f.store.updateAgent(f.agent.id, { control: 'stopped' });
       const recovered = f.reopen();
       recovered.recoverOnBoot();
-      expect(recovered.getAgent(f.agent.id).status).toBe(state);
+      const agent = recovered.getAgent(f.agent.id);
+      expect(state === 'deleted' ? agent.lifecycle : agent.control).toBe(state);
       expect(recovered.getSteer(batch.id).status).toBe('uncertain');
-      expect(f.status(message)).toBe(state === 'deleted' ? 'cancelled' : 'uncertain');
+      expect(f.status(message)).toBe(state === 'deleted' ? 'dropped' : 'unknown');
     },
   );
 });

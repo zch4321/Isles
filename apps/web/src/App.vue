@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { LoaderCircle } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
-import { useAgents, useChannels, useDirectory } from '@/api/queries';
+import { useAgents, useChannels } from '@/api/queries';
 import AppSidebar from '@/components/AppSidebar.vue';
 import BulkDeleteDialog from '@/components/BulkDeleteDialog.vue';
 import ConversationView from '@/components/ConversationView.vue';
@@ -11,7 +11,7 @@ import InspectorPanel from '@/components/InspectorPanel.vue';
 import WelcomeView from '@/components/WelcomeView.vue';
 import WorkspaceSettingsDialog from '@/components/WorkspaceSettingsDialog.vue';
 import { useEventStream } from '@/composables/useEventStream';
-import { byActivity, channelTitle } from '@/lib/channels';
+import { byActivity } from '@/lib/channels';
 import { cn, readStorage, writeStorage } from '@/lib/utils';
 
 const selected = ref(readStorage('isles.channel') ?? '');
@@ -30,7 +30,6 @@ const bulkDeleteOpen = computed({
 
 const agents = useAgents();
 const channels = useChannels();
-const directory = useDirectory();
 // Start from the older snapshot so no event between the two is missed.
 useEventStream(() => {
   const a = agents.data.value?.cursor;
@@ -47,7 +46,7 @@ watch(selected, (id) => {
   if (!id) back();
 });
 watchEffect(() => {
-  const name = current.value && channelTitle(current.value, directory.value);
+  const name = current.value?.name;
   document.title = name ? `${name} · Isles` : 'Isles · 群岛';
 });
 

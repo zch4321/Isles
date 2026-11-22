@@ -63,7 +63,7 @@ test('edits global, Agent and group directories and preserves inherited Agent pa
     agents.push(created);
     await expect(creating).toBeHidden();
     expect(created.workspacePaths).toEqual(expect.arrayContaining([globalPath, ownPath]));
-    await expect.poll(async () => (await detail(created.id)).status).toBe('ready');
+    await expect.poll(async () => (await detail(created.id)).onlineStatus).toBe('idle');
 
     await page.getByRole('button', { name: '新建群聊', exact: true }).click();
     const groupDialog = page.getByRole('dialog', { name: '新建群聊', exact: true });

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Agent, Channel, Message } from '@isles/contracts';
+import type { Agent, Channel, ChannelDetail } from '@isles/contracts';
 import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -20,9 +20,10 @@ async function seed(page: Page, prefix: string) {
     const agent = (await response.json()) as Agent;
     await expect
       .poll(
-        async () => (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.status,
+        async () =>
+          (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.onlineStatus,
       )
-      .toBe('ready');
+      .toBe('idle');
     const stopped = await page.request.post(`/api/agents/${agent.id}/stop`);
     expect(stopped.ok()).toBe(true);
     agents.push((await stopped.json()) as Agent);
@@ -118,18 +119,24 @@ test('bulk Agent deletion confirms fixed selections, reports partial failures an
     expect(await readFile(file, 'utf8')).toBe('workspace retained');
     for (const agent of [first, second]) {
       const detail = await (await page.request.get(`/api/agents/${agent.id}`)).json();
-      expect(detail.agent.status).toBe('deleted');
+      expect(detail.agent.lifecycle).toBe('deleted');
     }
     const untouched = await (await page.request.get(`/api/agents/${retained.id}`)).json();
-    expect(untouched.agent).toMatchObject({ status: 'stopped', threadId: retained.threadId });
-    const group = await (await page.request.get(`/api/channels/${fixture.groups[0]!.id}`)).json();
-    expect(group.channel.memberIds).toEqual([retained.id]);
+    expect(untouched.agent).toMatchObject({ control: 'stopped', threadId: retained.threadId });
+    const group = (await (
+      await page.request.get(`/api/channels/${fixture.groups[0]!.id}`)
+    ).json()) as ChannelDetail;
+    expect(group.channel.members.map(({ participant }) => participant.id).toSorted()).toEqual(
+      ['admin', retained.id].toSorted(),
+    );
     const history = await (await page.request.get(`/api/channels/${first.channelId}`)).json();
     expect(history.messages[0].body).toContain('私聊历史');
-    expect(history.messages[0].deliveries).toContainEqual({
-      agentId: first.id,
-      status: 'cancelled',
-    });
+    expect(history.messages[0].deliveries).toContainEqual(
+      expect.objectContaining({
+        agentId: first.id,
+        status: 'dropped',
+      }),
+    );
     await dialog.getByRole('button', { name: '完成', exact: true }).click();
     await expect(
       page
@@ -174,25 +181,31 @@ test('bulk group deletion selects filtered groups and preserves unselected group
     await dialog.getByRole('button', { name: '确认删除', exact: true }).click();
     await expect(dialog.getByRole('status')).toHaveText('已删除 2 项。');
     for (const group of fixture.groups.slice(0, 2)) {
-      const detail = await (await page.request.get(`/api/channels/${group.id}`)).json();
+      const detail = (await (
+        await page.request.get(`/api/channels/${group.id}`)
+      ).json()) as ChannelDetail;
       expect(detail.channel.deletedAt).not.toBeNull();
-      expect(detail.channel.memberIds).toEqual([]);
-      const message = (detail.messages as Message[]).find(
-        (message) => message.sender === 'user' && message.body.includes('群聊历史'),
+      expect(detail.channel.members).toEqual([]);
+      const message = detail.messages.find(
+        (message) => message.senderKind === 'admin' && message.body.includes('群聊历史'),
       )!;
       expect(message.body).toContain('群聊历史');
-      expect(
-        message.deliveries.every((delivery: { status: string }) => delivery.status === 'cancelled'),
-      ).toBe(true);
+      expect(message.deliveries?.map((delivery) => delivery.status)).toEqual([
+        'dropped',
+        'dropped',
+        'dropped',
+      ]);
     }
-    const kept = await (await page.request.get(`/api/channels/${fixture.groups[2]!.id}`)).json();
+    const kept = (await (
+      await page.request.get(`/api/channels/${fixture.groups[2]!.id}`)
+    ).json()) as ChannelDetail;
     expect(kept.channel.deletedAt).toBeNull();
-    expect(kept.channel.memberIds.toSorted()).toEqual(
-      fixture.agents.map((agent) => agent.id).toSorted(),
+    expect(kept.channel.members.map(({ participant }) => participant.id).toSorted()).toEqual(
+      ['admin', ...fixture.agents.map((agent) => agent.id)].toSorted(),
     );
     for (const agent of fixture.agents) {
       const detail = await (await page.request.get(`/api/agents/${agent.id}`)).json();
-      expect(detail.agent).toMatchObject({ status: 'stopped', threadId: agent.threadId });
+      expect(detail.agent).toMatchObject({ control: 'stopped', threadId: agent.threadId });
     }
     await dialog.getByRole('button', { name: '完成', exact: true }).click();
     await page.getByRole('button', { name: '批量删除群聊', exact: true }).click();

@@ -63,7 +63,7 @@ async function fixture() {
       reasoningEffort: 'high',
       ...(steerEnabled === undefined ? {} : { steerEnabled }),
     });
-    await expect.poll(() => app.isles.store.publicAgent(result.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(result.id).onlineStatus).toBe('idle');
     return app.isles.store.publicAgent(result.id);
   };
   const say = (channelId: string, body: string) =>
@@ -72,14 +72,14 @@ async function fixture() {
     app.isles.store
       .listMessages(channelId)
       .find((message) => message.body === body)
-      ?.deliveries.find((d) => d.agentId === agent.id)?.status;
+      ?.deliveries?.find((d) => d.agentId === agent.id)?.status;
   const begin = async (agent: Agent) => {
     say(agent.channelId, 'Initial turn');
-    await expect.poll(() => status(agent, 'Initial turn')).toBe('accepted');
+    await expect.poll(() => status(agent, 'Initial turn')).toBe('seen');
     return harness.latest(agent.id);
   };
   const ready = (agent: Agent) =>
-    expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
   return {
     app,
     harness,
@@ -111,9 +111,9 @@ describe('configurable steer scheduling', () => {
     client.complete();
     await app.isles.runtime.close();
     expect(harness.steers).toHaveLength(0);
-    expect(app.isles.store.publicAgent(agent.id).status).not.toBe('error');
+    expect(app.isles.store.publicAgent(agent.id).health).not.toBe('error');
     expect(app.isles.store.agentDetail(agent.id).runs[0]!.status).toBe('completed');
-    expect(status(agent, 'Consumed before claim')).toBe('received');
+    expect(status(agent, 'Consumed before claim')).toBe('seen');
   });
   it('keeps initial input pending until its ACK and records another native turn separately', async () => {
     const { app, harness, create, say, status, ready } = await fixture();
@@ -133,22 +133,26 @@ describe('configurable steer scheduling', () => {
       return result;
     };
     say(agent.channelId, 'Initial turn');
-    await expect.poll(() => status(agent, 'Initial turn')).toBe('submitting');
+    await expect.poll(() => status(agent, 'Initial turn')).toBe('in_flight');
     const nativeTurn = client.turnId;
     say(agent.channelId, 'Steered before start ACK');
-    expect(status(agent, 'Steered before start ACK')).toBe('queued');
+    expect(status(agent, 'Steered before start ACK')).toBe('pending');
     expect(harness.steers).toHaveLength(0);
     gate.resolve();
-    await expect.poll(() => status(agent, 'Initial turn')).toBe('accepted');
-    await expect.poll(() => status(agent, 'Steered before start ACK')).toBe('accepted');
+    await expect.poll(() => status(agent, 'Initial turn')).toBe('seen');
+    await expect.poll(() => status(agent, 'Steered before start ACK')).toBe('seen');
     const runs = app.isles.store.agentDetail(agent.id).runs;
     expect(runs.find((run) => run.turnId === 'conflicting-ack-turn')).toMatchObject({
-      status: 'running',
+      status: 'active',
+      phase: 'running',
       inputs: [expect.objectContaining({ messageSeqs: [1] })],
     });
-    expect(runs.find((run) => run.turnId === nativeTurn)).toMatchObject({ status: 'running' });
+    expect(runs.find((run) => run.turnId === nativeTurn)).toMatchObject({
+      status: 'active',
+      phase: 'running',
+    });
     client.complete();
-    expect(status(agent, 'Steered before start ACK')).toBe('accepted');
+    expect(status(agent, 'Steered before start ACK')).toBe('seen');
     client.handlers.notification('turn/completed', {
       threadId: agent.threadId,
       turn: { id: 'conflicting-ack-turn', status: 'completed', error: null },
@@ -165,7 +169,7 @@ describe('configurable steer scheduling', () => {
     expect(agent.steerEnabled).toBe(false);
     const client = await begin(agent);
     say(agent.channelId, 'Queued until complete');
-    expect(status(agent, 'Queued until complete')).toBe('queued');
+    expect(status(agent, 'Queued until complete')).toBe('pending');
     expect(client.calls.filter((call) => call.method === 'turn/steer')).toEqual([]);
     client.complete();
     await expect
@@ -202,7 +206,7 @@ describe('configurable steer scheduling', () => {
     const { app, harness, create, say, status, begin, ready } = await fixture();
     const reader = await create(true);
     const peer = await create(false, 'Peer');
-    const group = app.isles.runtime.createGroup('user', {
+    const group = app.isles.runtime.createGroup('admin', {
       name: 'Shared discussion',
       memberIds: [reader.id, peer.id],
     });
@@ -216,8 +220,8 @@ describe('configurable steer scheduling', () => {
       mentions: [reader.id],
     });
     await expect.poll(() => harness.steers).toHaveLength(1);
-    expect(status(reader, 'Private steer')).toBe('steering');
-    expect(status(reader, 'Peer steer', group.id)).toBe('steering');
+    expect(status(reader, 'Private steer')).toBe('in_flight');
+    expect(status(reader, 'Peer steer', group.id)).toBe('in_flight');
     expect(app.isles.runtime.receiveMessages(reader.id, { limit: 100 }).input).toEqual([]);
     const steer = harness.steers[0]!;
     expect(steer.turnId).toBe(client.turnId);
@@ -229,7 +233,7 @@ describe('configurable steer scheduling', () => {
             expect.objectContaining({
               seq: privateMessage.seq,
               body: 'Private steer',
-              sender: { type: 'user', id: 'user' },
+              sender: { type: 'admin', id: 'admin' },
             }),
           ],
         }),
@@ -247,13 +251,13 @@ describe('configurable steer scheduling', () => {
       ]),
     );
     gate.resolve();
-    await expect.poll(() => status(reader, 'Private steer')).toBe('accepted');
+    await expect.poll(() => status(reader, 'Private steer')).toBe('seen');
     expect(app.isles.runtime.receiveMessages(reader.id, { limit: 100 }).input).toEqual([]);
     expect(harness.bodies(reader.id)).toHaveLength(1);
     client.complete();
     await ready(reader);
-    expect(status(reader, 'Private steer')).toBe('accepted');
-    expect(status(reader, 'Peer steer', group.id)).toBe('accepted');
+    expect(status(reader, 'Private steer')).toBe('seen');
+    expect(status(reader, 'Peer steer', group.id)).toBe('seen');
     expect(app.isles.store.agentDetail(reader.id).runs).toHaveLength(1);
   });
 
@@ -267,14 +271,14 @@ describe('configurable steer scheduling', () => {
     const gate = deferred();
     harness.onSteer = () => gate.promise;
     await app.isles.runtime.updateAgent(agent.id, { steerEnabled: true });
-    await expect.poll(() => status(agent, 'Before enabled')).toBe('steering');
+    await expect.poll(() => status(agent, 'Before enabled')).toBe('in_flight');
     say(agent.channelId, 'During pending RPC');
-    expect(status(agent, 'During pending RPC')).toBe('queued');
+    expect(status(agent, 'During pending RPC')).toBe('pending');
     expect(harness.steers).toHaveLength(1);
     await app.isles.runtime.updateAgent(agent.id, { steerEnabled: false });
     gate.resolve();
-    await expect.poll(() => status(agent, 'Before enabled')).toBe('accepted');
-    expect(status(agent, 'During pending RPC')).toBe('queued');
+    await expect.poll(() => status(agent, 'Before enabled')).toBe('seen');
+    expect(status(agent, 'During pending RPC')).toBe('pending');
     expect(harness.steers).toHaveLength(1);
     expect(calls()).toBe(count);
     expect(client.closed).toBe(false);
@@ -292,15 +296,15 @@ describe('configurable steer scheduling', () => {
     const gate = deferred();
     harness.onSteer = () => gate.promise;
     say(agent.channelId, 'ACK after completion');
-    await expect.poll(() => status(agent, 'ACK after completion')).toBe('steering');
+    await expect.poll(() => status(agent, 'ACK after completion')).toBe('in_flight');
     await app.isles.runtime.updateAgent(agent.id, { steerEnabled: false });
     say(agent.channelId, 'Next turn');
     client.complete();
-    expect(status(agent, 'ACK after completion')).toBe('steering');
+    expect(status(agent, 'ACK after completion')).toBe('in_flight');
     expect(harness.bodies(agent.id)).toHaveLength(1);
     gate.resolve();
     await expect.poll(() => harness.bodies(agent.id)).toHaveLength(2);
-    expect(status(agent, 'ACK after completion')).toBe('accepted');
+    expect(status(agent, 'ACK after completion')).toBe('seen');
     expect(harness.bodies(agent.id)[1]).toEqual(['Next turn']);
     client.complete();
     await ready(agent);
@@ -313,7 +317,7 @@ describe('configurable steer scheduling', () => {
     const gate = deferred();
     harness.onSteer = () => gate.promise;
     say(agent.channelId, 'Rejected after complete');
-    await expect.poll(() => status(agent, 'Rejected after complete')).toBe('steering');
+    await expect.poll(() => status(agent, 'Rejected after complete')).toBe('in_flight');
     client.complete();
     gate.reject(new NativeRpcError('no active turn to steer', -32600));
     await expect
@@ -325,19 +329,24 @@ describe('configurable steer scheduling', () => {
   });
 
   it('keeps unknown outcomes out of automatic input even after explicit recovery', async () => {
-    const { app, harness, create, say, status, begin, ready } = await fixture();
+    const { app, harness, create, say, status, begin } = await fixture();
     const agent = await create(true);
     const client = await begin(agent);
     harness.failSteer = 'unknown';
     say(agent.channelId, 'Unknown submission');
-    await expect.poll(() => status(agent, 'Unknown submission')).toBe('uncertain');
-    expect(app.isles.store.publicAgent(agent.id)).toMatchObject({ status: 'error' });
+    await expect.poll(() => status(agent, 'Unknown submission')).toBe('unknown');
+    expect(app.isles.store.publicAgent(agent.id)).toMatchObject({ health: 'error' });
     client.complete();
     expect(harness.bodies(agent.id)).toHaveLength(1);
     harness.failSteer = undefined;
     await app.isles.runtime.stop(agent.id);
     await app.isles.runtime.resume(agent.id);
-    await ready(agent);
+    await expect
+      .poll(() => app.isles.store.publicAgent(agent.id))
+      .toMatchObject({
+        health: 'ok',
+        onlineStatus: 'needs_attention',
+      });
     expect(app.isles.store.publicAgent(agent.id).threadId).toBe(agent.threadId);
     expect(harness.bodies(agent.id)).toHaveLength(1);
     expect(app.isles.runtime.receiveMessages(agent.id, { limit: 100 }).input).toEqual([]);
@@ -346,7 +355,7 @@ describe('configurable steer scheduling', () => {
   it('records late native acceptance while keeping the group deleted', async () => {
     const { app, harness, create, say, status, begin, ready } = await fixture();
     const agent = await create(true);
-    const group = app.isles.runtime.createGroup('user', {
+    const group = app.isles.runtime.createGroup('admin', {
       name: 'Delete while steering',
       memberIds: [agent.id],
     });
@@ -354,17 +363,17 @@ describe('configurable steer scheduling', () => {
     const gate = deferred();
     harness.onSteer = () => gate.promise;
     say(group.id, 'Deleted group input');
-    await expect.poll(() => status(agent, 'Deleted group input', group.id)).toBe('steering');
+    await expect.poll(() => status(agent, 'Deleted group input', group.id)).toBe('in_flight');
     app.isles.runtime.deleteGroup(group.id);
-    expect(status(agent, 'Deleted group input', group.id)).toBe('cancelled');
+    expect(status(agent, 'Deleted group input', group.id)).toBe('dropped');
     gate.resolve();
     await expect
       .poll(() => app.isles.store.getSteer(harness.steers[0]!.batchId).status)
       .toBe('accepted');
-    expect(status(agent, 'Deleted group input', group.id)).toBe('accepted');
+    expect(status(agent, 'Deleted group input', group.id)).toBe('seen');
     expect(app.isles.store.publicChannel(group.id)).toMatchObject({
       deletedAt: expect.any(String),
-      memberIds: [],
+      members: [],
     });
     client.complete();
     await ready(agent);
@@ -372,22 +381,27 @@ describe('configurable steer scheduling', () => {
   });
 
   it('settles stop after native completion when closing the connection loses the pending ACK', async () => {
-    const { app, harness, create, say, status, begin, ready } = await fixture();
+    const { app, harness, create, say, status, begin } = await fixture();
     const agent = await create(true);
     const client = await begin(agent);
     const gate = deferred();
     harness.onSteer = () => gate.promise;
     say(agent.channelId, 'Stopped input');
-    await expect.poll(() => status(agent, 'Stopped input')).toBe('steering');
+    await expect.poll(() => status(agent, 'Stopped input')).toBe('in_flight');
     client.complete();
     await app.isles.runtime.stop(agent.id);
     gate.resolve();
-    expect(status(agent, 'Stopped input')).toBe('uncertain');
-    expect(status(agent, 'Initial turn')).toBe('accepted');
+    expect(status(agent, 'Stopped input')).toBe('unknown');
+    expect(status(agent, 'Initial turn')).toBe('seen');
     expect(app.isles.store.getSteer(harness.steers[0]!.batchId).status).toBe('uncertain');
-    expect(app.isles.store.publicAgent(agent.id).status).toBe('stopped');
+    expect(app.isles.store.publicAgent(agent.id).control).toBe('stopped');
     await app.isles.runtime.resume(agent.id);
-    await ready(agent);
+    await expect
+      .poll(() => app.isles.store.publicAgent(agent.id))
+      .toMatchObject({
+        health: 'ok',
+        onlineStatus: 'needs_attention',
+      });
     expect(harness.bodies(agent.id)).toHaveLength(1);
     expect(app.isles.store.publicAgent(agent.id).threadId).toBe(agent.threadId);
   });
@@ -399,11 +413,13 @@ describe('configurable steer scheduling', () => {
     const gate = deferred();
     harness.onSteer = () => gate.promise;
     say(agent.channelId, 'Shutdown input');
-    await expect.poll(() => status(agent, 'Shutdown input')).toBe('steering');
+    await expect.poll(() => status(agent, 'Shutdown input')).toBe('in_flight');
     client.complete();
     await app.close();
     const reopened = await open();
-    await expect.poll(() => reopened.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect
+      .poll(() => reopened.isles.store.publicAgent(agent.id))
+      .toMatchObject({ health: 'ok', onlineStatus: 'needs_attention' });
     expect(reopened.isles.store.publicAgent(agent.id)).toMatchObject({
       steerEnabled: true,
       threadId: agent.threadId,
@@ -412,7 +428,7 @@ describe('configurable steer scheduling', () => {
     const input = reopened.isles.store
       .listMessages(agent.channelId)
       .find((message) => message.body === 'Shutdown input')!;
-    expect(input.deliveries[0]!.status).toBe('uncertain');
+    expect(input.deliveries[0]!.status).toBe('unknown');
     expect(harness.bodies(agent.id)).toHaveLength(1);
     await reopened.isles.runtime.updateAgent(agent.id, { steerEnabled: false });
     expect(reopened.isles.store.publicAgent(agent.id)).toMatchObject({

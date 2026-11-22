@@ -31,9 +31,9 @@ async function fixture() {
     steerEnabled: true,
     nativeHome: 'test-native-home',
   });
-  store.updateAgent(agent.id, { status: 'running', threadId: 'native-thread' });
+  store.updateAgent(agent.id, { lifecycle: 'active', health: 'ok', threadId: 'native-thread' });
   const send = (channelId: string, body: string) =>
-    store.saveMessage(channelId, { type: 'user' }, { body, clientId: randomUUID() });
+    store.saveMessage(channelId, { type: 'admin' }, { body, clientId: randomUUID() });
   const status = (message: MessageRef) =>
     store
       .listMessages(message.channelId, { after: message.seq - 1, limit: 1 })[0]!
@@ -59,7 +59,7 @@ const references = (input: { messages: Message[] }[]) =>
 describe('run input admission', () => {
   it('requeues only live submitting deliveries and retains the original run inputs after retry', async () => {
     const f = await fixture();
-    const group = f.store.createGroup('user', 'Group', [f.agent.id]);
+    const group = f.store.createGroup('admin', 'Group', [f.agent.id]);
     f.store.receiveMessages(f.agent.id, { channelId: group.id, limit: 100 });
     const privateMessage = f.send(f.agent.channelId, 'private');
     const groupMessage = f.send(group.id, 'group');
@@ -69,15 +69,15 @@ describe('run input admission', () => {
     expect(f.store.isRunInputPending(start.run.id, refs)).toBe(true);
     expect(f.store.isRunInputPending(start.run.id, refs, randomUUID())).toBe(false);
     f.store.removeMember(group.id, f.agent.id);
-    expect(f.status(groupMessage)).toBe('cancelled');
-    f.store.addMembers(group.id, 'user', [f.agent.id]);
+    expect(f.status(groupMessage)).toBe('dropped');
+    f.store.addMembers(group.id, 'admin', [f.agent.id]);
     expect(f.store.isRunInputPending(start.run.id, refs)).toBe(false);
     const untouched = f.send(f.agent.channelId, 'later');
     const cursor = f.store.cursor();
     f.store.requeueRunInput(start.run.id);
-    expect(f.status(privateMessage)).toBe('queued');
-    expect(f.status(groupMessage)).toBe('cancelled');
-    expect(f.status(untouched)).toBe('queued');
+    expect(f.status(privateMessage)).toBe('pending');
+    expect(f.status(groupMessage)).toBe('dropped');
+    expect(f.status(untouched)).toBe('pending');
     expect(f.store.getRun(start.run.id).inputs).toEqual(originalInputs);
     expect(f.store.getRun(start.run.id)).not.toHaveProperty('inputRefs');
     expect(f.store.eventsAfter(cursor)).toContainEqual(
@@ -85,10 +85,10 @@ describe('run input admission', () => {
         type: 'delivery',
         agentId: f.agent.id,
         channelId: f.agent.channelId,
-        data: { runId: start.run.id, status: 'queued' },
+        data: expect.objectContaining({ runId: start.run.id, status: 'pending' }),
       }),
     );
-    f.store.finishRun(start.run.id, 'interrupted', 'cancelled');
+    f.store.finishRun(start.run.id, 'interrupted', 'dropped');
     const retried = f.store.startRun(f.agent.id, 'native-thread')!;
     expect(references(retried.input)).toContainEqual({
       channelId: privateMessage.channelId,
@@ -106,7 +106,7 @@ describe('run input admission', () => {
 
   it('checks exact steer batch, membership, status and run without changing steering', async () => {
     const f = await fixture();
-    const group = f.store.createGroup('user', 'Group', [f.agent.id]);
+    const group = f.store.createGroup('admin', 'Group', [f.agent.id]);
     f.store.receiveMessages(f.agent.id, { channelId: group.id, limit: 100 });
     f.send(f.agent.channelId, 'initial');
     const run = f.store.startRun(f.agent.id, 'native-thread')!.run;
@@ -119,14 +119,35 @@ describe('run input admission', () => {
     expect(f.store.isRunInputPending(run.id, refs)).toBe(false);
     expect(f.store.isRunInputPending(run.id, refs, randomUUID())).toBe(false);
     f.store.requeueRunInput(run.id);
-    expect(f.status(privateMessage)).toBe('steering');
+    expect(f.status(privateMessage)).toBe('in_flight');
     f.store.removeMember(group.id, f.agent.id);
-    f.store.addMembers(group.id, 'user', [f.agent.id]);
-    expect(f.status(groupMessage)).toBe('cancelled');
+    f.store.addMembers(group.id, 'admin', [f.agent.id]);
+    expect(f.status(groupMessage)).toBe('dropped');
     expect(f.store.isRunInputPending(run.id, refs, batch.id)).toBe(false);
     expect(f.store.isRunInputPending(run.id, [privateMessage], batch.id)).toBe(true);
     f.store.rejectSteer(batch.id, 'not submitted');
-    expect(f.status(privateMessage)).toBe('queued');
-    expect(f.status(groupMessage)).toBe('cancelled');
+    expect(f.status(privateMessage)).toBe('pending');
+    expect(f.status(groupMessage)).toBe('dropped');
+  });
+
+  it('stops a previously claimed direct message from entering a paused channel and keeps it available to MCP', async () => {
+    const f = await fixture();
+    const channelId = f.agent.channelId;
+    const message = f.send(channelId, 'Pause before native submission');
+    const claim = f.store.startRun(f.agent.id, 'native-thread')!;
+    expect(f.store.isRunInputPending(claim.run.id, references(claim.input))).toBe(true);
+
+    f.store.updateChannel(channelId, { paused: true });
+    expect(f.store.isRunInputPending(claim.run.id, references(claim.input))).toBe(false);
+    f.store.requeueRunInput(claim.run.id);
+    f.store.finishRun(claim.run.id, 'interrupted', 'dropped');
+    expect(f.status(message)).toBe('pending');
+    expect(f.store.hasPendingMessages(f.agent.id)).toBe(false);
+
+    const { input } = f.store.receiveMessages(f.agent.id, { channelId, limit: 1 });
+    expect(input[0]!.messages[0]).toMatchObject({
+      seq: message.seq,
+      deliveries: [{ agentId: f.agent.id, status: 'seen', mode: 'mcp', runId: null }],
+    });
   });
 });

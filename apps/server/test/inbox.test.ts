@@ -107,18 +107,18 @@ async function fixture() {
       model: 'test-model',
       reasoningEffort: 'max',
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     return app.isles.store.publicAgent(agent.id);
   };
   const say = (channelId: string, body: string) =>
     app.isles.runtime.send(channelId, { body, clientId: randomUUID() });
   const group = (name: string, memberIds: string[]) =>
-    app.isles.runtime.createGroup('user', { name, memberIds });
+    app.isles.runtime.createGroup('admin', { name, memberIds });
   const status = (channelId: string, seq: number, agentId: string) =>
     app.isles.store
       .listMessages(channelId)
       .find((message) => message.seq === seq)!
-      .deliveries.find((delivery) => delivery.agentId === agentId)?.status;
+      .deliveries?.find((delivery) => delivery.agentId === agentId)?.status;
   return { app, harness, open, create, say, group, status };
 }
 
@@ -219,7 +219,7 @@ describe('MCP inbox delivery', () => {
     expect(renamed).toContain('from: agent:"Alice"]');
     expect(renamed).not.toContain('#');
     harness.latest(reader.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(reader.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(reader.id).onlineStatus).toBe('idle');
     await raw(
       'send_message',
       {
@@ -298,9 +298,9 @@ describe('MCP inbox delivery', () => {
       skipped_unread: 0,
     });
     // The extra pagination lookahead row is never acknowledged.
-    expect(status(room.id, one.seq, a.id)).toBe('received');
-    expect(status(room.id, two.seq, a.id)).toBe('queued');
-    expect(status(room.id, one.seq, b.id)).toBe('queued');
+    expect(status(room.id, one.seq, a.id)).toBe('seen');
+    expect(status(room.id, two.seq, a.id)).toBe('pending');
+    expect(status(room.id, one.seq, b.id)).toBe('pending');
     const history = await call<History>(client, 'read_messages', {
       channelId: room.id,
       after: one.seq,
@@ -308,14 +308,14 @@ describe('MCP inbox delivery', () => {
     });
     expect(history.messages.map((message) => message.seq)).toEqual([two.seq]);
     expect(history.nextAfter).toBe(two.seq);
-    expect(status(room.id, two.seq, a.id)).toBe('received');
-    expect(status(room.id, three.seq, a.id)).toBe('queued');
+    expect(status(room.id, two.seq, a.id)).toBe('seen');
+    expect(status(room.id, three.seq, a.id)).toBe('pending');
     // Reading input already assigned to a native run does not change its lifecycle.
     await call(client, 'read_messages', { channelId: room.id, before: one.seq, limit: 1 });
-    expect(status(room.id, initial.seq, a.id)).toBe('accepted');
+    expect(status(room.id, initial.seq, a.id)).toBe('seen');
     expect(app.isles.store.eventsAfter(cursor)).toMatchObject([
-      { type: 'delivery', agentId: a.id, channelId: room.id, data: { status: 'received' } },
-      { type: 'delivery', agentId: a.id, channelId: room.id, data: { status: 'received' } },
+      { type: 'delivery', agentId: a.id, channelId: room.id, data: { status: 'seen' } },
+      { type: 'delivery', agentId: a.id, channelId: room.id, data: { status: 'seen' } },
     ]);
     expect(harness.turns).toBe(2);
 
@@ -324,7 +324,7 @@ describe('MCP inbox delivery', () => {
     expect(harness.bodies(a.id)[1]).toEqual([three.body]);
     expect(harness.bodies(b.id)).toHaveLength(1);
     harness.latest(a.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(a.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
     expect(harness.bodies(a.id)).toHaveLength(2);
     harness.latest(b.id).complete();
     await expect.poll(() => harness.bodies(b.id).length).toBe(2);
@@ -346,7 +346,7 @@ describe('MCP inbox delivery', () => {
         .listMessages(channelId)
         .filter((message) =>
           message.deliveries.some(
-            (delivery) => delivery.agentId === a.id && delivery.status === 'queued',
+            (delivery) => delivery.agentId === a.id && delivery.status === 'pending',
           ),
         )
         .map((message) => messageKey(message)),
@@ -368,7 +368,7 @@ describe('MCP inbox delivery', () => {
     });
 
     harness.latest(a.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(a.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
     expect(harness.turns).toBe(1);
     app.isles.runtime.updateChannel(second.id, { paused: false });
     // The resume notice alone is not a reason to create a new native turn.
@@ -388,21 +388,21 @@ describe('MCP inbox delivery', () => {
     const history = await call<History>(client, 'read_messages', { channelId: room.id, limit: 1 });
     expect(history.messages.map((message) => message.seq)).toEqual([read.seq]);
     expect(history.nextBefore).toBe(read.seq);
-    expect(status(room.id, unread.seq, a.id)).toBe('queued');
-    expect(status(room.id, read.seq, a.id)).toBe('received');
+    expect(status(room.id, unread.seq, a.id)).toBe('pending');
+    expect(status(room.id, read.seq, a.id)).toBe('seen');
     harness.latest(a.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(a.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
     expect(harness.turns).toBe(1);
     await client.close();
     await app.close();
 
     const reopened = await open();
-    await expect.poll(() => reopened.isles.store.publicAgent(a.id).status).toBe('ready');
+    await expect.poll(() => reopened.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
     expect(reopened.isles.store.publicAgent(a.id).threadId).toBe(a.threadId);
     expect(
       reopened.isles.store.listMessages(room.id).find((message) => message.seq === read.seq)!
         .deliveries,
-    ).toEqual([{ agentId: a.id, status: 'received' }]);
+    ).toMatchObject([{ agentId: a.id, status: 'seen', mode: 'mcp' }]);
     expect(harness.turns).toBe(1);
     reopened.isles.runtime.updateChannel(room.id, { paused: false });
     await expect.poll(() => harness.turns).toBe(2);
@@ -436,11 +436,11 @@ describe('MCP inbox delivery', () => {
     expect(
       (await client.callTool({ name: 'receive_messages', arguments: { limit: 0 } })).isError,
     ).toBe(true);
-    expect(status(a.channelId, pending.seq, a.id)).toBe('queued');
-    expect(status(shared.id, removed.seq, a.id)).toBe('cancelled');
+    expect(status(a.channelId, pending.seq, a.id)).toBe('pending');
+    expect(status(shared.id, removed.seq, a.id)).toBe('dropped');
     await app.isles.runtime.stop(a.id);
     expect((await client.callTool({ name: 'receive_messages', arguments: {} })).isError).toBe(true);
-    expect(status(a.channelId, pending.seq, a.id)).toBe('queued');
-    expect(app.isles.store.publicAgent(a.id).desiredState).toBe('stopped');
+    expect(status(a.channelId, pending.seq, a.id)).toBe('pending');
+    expect(app.isles.store.publicAgent(a.id).control).toBe('stopped');
   });
 });

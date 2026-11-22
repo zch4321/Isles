@@ -1,4 +1,4 @@
-import type { DeliveryStatus } from '@isles/contracts';
+import type { Delivery } from '@isles/contracts';
 import { and, eq, ne } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,11 +35,15 @@ function fixture() {
       canCreateGroups: true,
       nativeHome: join(dir, 'native'),
     });
-    store.updateAgent(agent.id, { status: 'ready', threadId: `thread-${agent.id}` });
+    store.updateAgent(agent.id, {
+      lifecycle: 'active',
+      health: 'ok',
+      threadId: `thread-${agent.id}`,
+    });
     return store.getAgent(agent.id);
   };
   const say = (channelId: string, body: string) =>
-    store.saveMessage(channelId, { type: 'user' }, { body, clientId: randomUUID() });
+    store.saveMessage(channelId, { type: 'admin' }, { body, clientId: randomUUID() });
   return { store, open, create, say };
 }
 
@@ -48,8 +52,8 @@ describe('group logical deletion', () => {
     const { store, create, say } = fixture();
     const a = create('A');
     const b = create('B');
-    const group = store.createGroup('user', '删除的群', [a.id, b.id]);
-    const outside = store.createGroup('user', '保留的群', [a.id, b.id]);
+    const group = store.createGroup('admin', '删除的群', [a.id, b.id]);
+    const outside = store.createGroup('admin', '保留的群', [a.id, b.id]);
     say(group.id, '群输入');
     say(a.channelId, '私聊输入');
     say(outside.id, '其他群输入');
@@ -79,22 +83,22 @@ describe('group logical deletion', () => {
       { type: 'agent', id: a.id },
       { body: '保留作者', clientId: 'authored' },
     );
-    const statuses: DeliveryStatus[] = [
-      'queued',
-      'skipped',
-      'submitting',
-      'steering',
-      'accepted',
-      'received',
-      'failed',
-      'uncertain',
-      'cancelled',
+    const states: Pick<Delivery, 'status' | 'mode'>[] = [
+      { status: 'pending' },
+      { status: 'folded' },
+      { status: 'in_flight', mode: 'turn' },
+      { status: 'in_flight', mode: 'steer' },
+      { status: 'seen', mode: 'accepted' },
+      { status: 'seen', mode: 'mcp' },
+      { status: 'rejected' },
+      { status: 'unknown' },
+      { status: 'dropped' },
     ];
-    const seeded = statuses.map((status) => {
-      const message = say(group.id, status);
+    const seeded = states.map((delivery) => {
+      const message = say(group.id, delivery.status);
       store.database.db
         .update(deliveries)
-        .set({ status, runId: run.id, turnId: 'native-turn' })
+        .set({ ...delivery, runId: run.id, turnId: 'native-turn' })
         .where(
           and(
             eq(deliveries.agentId, a.id),
@@ -114,30 +118,37 @@ describe('group logical deletion', () => {
     const beforeOutside = store.channelDetail(outside.id);
     const beforeSeq = store.getChannel(group.id).nextMessageSeq;
     const cursor = store.cursor();
-    let observations = 0;
+    const observations: unknown[] = [];
     const unsubscribe = store.subscribe(() => {
-      observations++;
-      expect(store.publicChannel(group.id)).toMatchObject({ paused: true, memberIds: [] });
-      expect(store.groupDeletedAt(group.id)).not.toBeNull();
-      expect(store.memberIds(group.id)).toEqual([]);
-      expect(
-        store.database.db
+      const channel = store.publicChannel(group.id);
+      observations.push({
+        paused: channel.paused,
+        members: channel.members,
+        deletedAt: channel.deletedAt,
+        pending: store.database.db
           .select()
           .from(deliveries)
           .where(eq(deliveries.channelId, group.id))
           .all()
-          .some((d) => ['queued', 'skipped', 'submitting', 'steering'].includes(d.status)),
-      ).toBe(false);
+          .some((d) => ['pending', 'folded', 'in_flight'].includes(d.status)),
+      });
     });
 
     const deleted = store.deleteGroup(group.id);
     unsubscribe();
-    expect(observations).toBeGreaterThan(0);
+    expect(observations.length).toBeGreaterThan(0);
+    for (const observation of observations)
+      expect(observation).toEqual({
+        paused: true,
+        members: [],
+        deletedAt: deleted.deletedAt,
+        pending: false,
+      });
     expect(deleted).toMatchObject({
       id: group.id,
       name: group.name,
       paused: true,
-      memberIds: [],
+      members: [],
       deletedAt: expect.any(String),
     });
     expect(store.listChannels().map((c) => c.id)).not.toContain(group.id);
@@ -151,17 +162,17 @@ describe('group logical deletion', () => {
     expect(store.channelDetail(a.channelId)).toEqual({ ...beforePrivate, cursor: store.cursor() });
     expect(store.channelDetail(outside.id)).toEqual({ ...beforeOutside, cursor: store.cursor() });
     expect(store.listMessages(group.id).find((m) => m.seq === authored.seq)).toMatchObject({
-      sender: 'agent',
+      senderKind: 'agent',
       senderId: a.id,
       body: '保留作者',
     });
     expect(store.listMessages(group.id).at(-1)).toMatchObject({
       seq: beforeSeq,
-      sender: 'system',
-      body: '用户删除了群聊，聊天历史已保留。',
+      senderKind: 'system',
+      body: 'Admin 删除了群聊，聊天历史已保留。',
       deliveries: expect.arrayContaining([
-        { agentId: a.id, status: 'cancelled' },
-        { agentId: b.id, status: 'cancelled' },
+        expect.objectContaining({ agentId: a.id, status: 'dropped' }),
+        expect.objectContaining({ agentId: b.id, status: 'dropped' }),
       ]),
     });
     expect(store.getChannel(group.id).nextMessageSeq).toBe(beforeSeq + 1);
@@ -172,23 +183,25 @@ describe('group logical deletion', () => {
       channelId: group.id,
       createdAt: deleted.deletedAt,
     });
-    expect(deletionEvents.filter((e) => e.type === 'delivery')).toHaveLength(2);
+    expect(
+      deletionEvents.filter((e) => e.type === 'delivery' && e.data.status === 'dropped'),
+    ).toHaveLength(2);
     expect(deletionEvents.filter((e) => e.type === 'delivery')).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           channelId: group.id,
           agentId: a.id,
-          data: { status: 'cancelled' },
+          data: expect.objectContaining({ status: 'dropped' }),
         }),
         expect.objectContaining({
           channelId: group.id,
           agentId: b.id,
-          data: { status: 'cancelled' },
+          data: expect.objectContaining({ status: 'dropped' }),
         }),
       ]),
     );
 
-    store.finishRun(run.id, 'completed', 'uncertain');
+    store.finishRun(run.id, 'completed', 'unknown');
     for (const [index, message] of seeded.entries()) {
       const delivery = store.database.db
         .select()
@@ -202,7 +215,7 @@ describe('group logical deletion', () => {
         )
         .get()!;
       expect(delivery).toMatchObject({
-        status: index < 4 ? 'cancelled' : statuses[index],
+        status: index < 4 ? 'dropped' : states[index]!.status,
         runId: run.id,
         turnId: 'native-turn',
       });
@@ -213,8 +226,8 @@ describe('group logical deletion', () => {
       inputs: beforeRun.inputs,
       items: beforeRun.items,
     });
-    expect(store.listMessages(a.channelId)[0]!.deliveries).toEqual([
-      { agentId: a.id, status: 'accepted' },
+    expect(store.listMessages(a.channelId)[0]!.deliveries).toMatchObject([
+      { agentId: a.id, status: 'seen' },
     ]);
     expect(
       store.eventsAfter(deletionEvents.at(-1)!.id).filter((e) => e.type === 'delivery'),
@@ -224,28 +237,28 @@ describe('group logical deletion', () => {
   it('keeps deleted history read-only before deduplication and rejects all group mutations', () => {
     const { store, create } = fixture();
     const a = create('A');
-    const group = store.createGroup('user', '群', [a.id]);
+    const group = store.createGroup('admin', '群', [a.id]);
     const input = { body: '原始输入', clientId: 'same-id' };
-    store.saveMessage(group.id, { type: 'user' }, input);
+    store.saveMessage(group.id, { type: 'admin' }, input);
     store.deleteGroup(group.id);
     const cursor = store.cursor();
     for (const operation of [
       () => store.updateChannel(group.id, { name: '新名称' }),
       () => store.updateChannel(group.id, { paused: true }),
       () => store.updateChannel(group.id, { paused: false }),
-      () => store.addMembers(group.id, 'user', [a.id]),
+      () => store.addMembers(group.id, 'admin', [a.id]),
       () => store.addMembers(group.id, a.id, []),
       () => store.removeMember(group.id, a.id),
     ])
       expect(operation).toThrow(
         expect.objectContaining({ statusCode: 410, message: '群聊已删除' }),
       );
-    for (const sender of [{ type: 'user' as const }, { type: 'agent' as const, id: a.id }])
+    for (const sender of [{ type: 'admin' as const }, { type: 'agent' as const, id: a.id }])
       expect(() => store.saveMessage(group.id, sender, input)).toThrow(
         expect.objectContaining({ statusCode: 409, message: '群聊已删除，历史只读' }),
       );
     expect(() => store.deleteGroup(a.channelId)).toThrow(
-      expect.objectContaining({ statusCode: 400, message: '私聊不能删除' }),
+      expect.objectContaining({ statusCode: 400, message: '请选择 Isles 群聊' }),
     );
     expect(() => store.deleteGroup('missing')).toThrow(
       expect.objectContaining({ statusCode: 404 }),
@@ -257,7 +270,7 @@ describe('group logical deletion', () => {
   it('is idempotent and remains deleted across reopening, boot and stale scheduling records', () => {
     const { store, open, create, say } = fixture();
     const a = create('A');
-    const group = store.createGroup('user', '群', [a.id]);
+    const group = store.createGroup('admin', '群', [a.id]);
     const message = say(group.id, '群输入');
     say(a.channelId, '私聊输入');
     const run = store.startRun(a.id, a.threadId!)!.run;
@@ -269,12 +282,12 @@ describe('group logical deletion', () => {
     const reopened = open();
     reopened.recoverOnBoot();
     expect(reopened.publicChannel(group.id)).toEqual(deleted);
-    expect(reopened.getRun(run.id)).toMatchObject({ status: 'uncertain', threadId: a.threadId });
-    expect(reopened.listMessages(group.id).find((m) => m.seq === message.seq)!.deliveries).toEqual([
-      { agentId: a.id, status: 'cancelled' },
-    ]);
-    expect(reopened.listMessages(a.channelId)[0]!.deliveries).toEqual([
-      { agentId: a.id, status: 'uncertain' },
+    expect(reopened.getRun(run.id)).toMatchObject({ status: 'unknown', threadId: a.threadId });
+    expect(
+      reopened.listMessages(group.id).find((m) => m.seq === message.seq)!.deliveries,
+    ).toMatchObject([{ agentId: a.id, status: 'dropped' }]);
+    expect(reopened.listMessages(a.channelId)[0]!.deliveries).toMatchObject([
+      { agentId: a.id, status: 'unknown' },
     ]);
 
     // A marker is authoritative even if stale callback/data bypasses normal domain mutations.
@@ -282,8 +295,8 @@ describe('group logical deletion', () => {
       .insert(channelMembers)
       .values({
         channelId: group.id,
-        agentId: a.id,
-        addedBy: 'user',
+        participantId: a.id,
+        addedBy: 'admin',
         joinedAt: new Date().toISOString(),
       })
       .run();
@@ -294,7 +307,7 @@ describe('group logical deletion', () => {
       .run();
     reopened.database.db
       .update(deliveries)
-      .set({ status: 'queued' })
+      .set({ status: 'pending' })
       .where(eq(deliveries.channelId, group.id))
       .run();
     // Removing replayable SSE history must retain the permanent terminal marker.
@@ -310,15 +323,15 @@ describe('group logical deletion', () => {
       hasMore: false,
     });
     reopened.markMessagesReceived(a.id, [message]);
-    expect(reopened.listMessages(group.id).find((m) => m.seq === message.seq)!.deliveries).toEqual([
-      { agentId: a.id, status: 'queued' },
-    ]);
+    expect(
+      reopened.listMessages(group.id).find((m) => m.seq === message.seq)!.deliveries,
+    ).toMatchObject([{ agentId: a.id, status: 'pending' }]);
   });
 
   it('rolls back every deletion change if the durable marker cannot be stored', () => {
     const { store, create, say } = fixture();
     const a = create('A');
-    const group = store.createGroup('user', '群', [a.id]);
+    const group = store.createGroup('admin', '群', [a.id]);
     say(group.id, '待处理');
     const before = store.channelDetail(group.id);
     store.database.sqlite.exec(`

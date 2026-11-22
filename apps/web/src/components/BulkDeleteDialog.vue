@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { canManageGroup } from '@/lib/channels';
 
 type Item = { id: string; name: string; detail: string };
 type Result = Item & { status: 'pending' | 'deleting' | 'success' | 'error'; error?: string };
@@ -36,15 +37,13 @@ const label = computed(() => (props.kind === 'agent' ? 'Agents' : '群聊'));
 const options = computed<Item[]>(() =>
   props.kind === 'agent'
     ? (agents.data.value?.agents ?? [])
-        .filter((agent) => agent.status !== 'deleted')
+        .filter((agent) => agent.lifecycle !== 'deleted')
         .map((agent) => ({ id: agent.id, name: agent.name, detail: agent.model }))
-    : (channels.data.value?.channels ?? [])
-        .filter((channel) => channel.kind === 'group' && !channel.deletedAt)
-        .map((channel) => ({
-          id: channel.id,
-          name: channel.name ?? '群聊',
-          detail: `${channel.memberIds.length} 位成员`,
-        })),
+    : (channels.data.value?.channels ?? []).filter(canManageGroup).map((channel) => ({
+        id: channel.id,
+        name: channel.name,
+        detail: `${channel.members.length} 位成员`,
+      })),
 );
 const visible = computed(() => {
   const query = search.value.trim().toLowerCase();

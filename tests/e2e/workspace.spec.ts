@@ -52,8 +52,8 @@ async function createAgent(
       ready = (await (await page.request.get(`/api/agents/${created.id}`)).json()).agent as Agent;
       return ready;
     })
-    .toMatchObject({ status: 'ready', threadId: expect.any(String) });
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+    .toMatchObject({ onlineStatus: 'idle', threadId: expect.any(String) });
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   return ready;
 }
 const noHorizontalScroll = (page: Page) =>
@@ -73,13 +73,14 @@ test('keeps delivered messages independent of background activities and autonomo
         expect.objectContaining({ threadId: agent.threadId, status: 'completed' }),
         expect.objectContaining({
           threadId: `${agent.threadId}-background`,
-          status: 'running',
+          status: 'active',
+          phase: 'running',
           inputs: [],
         }),
       ]),
     );
-  await expect(page.getByTestId('agent-status')).toHaveText('执行中');
-  await expect(page.locator('[data-sender="user"]').last()).toContainText('已送达');
+  await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
+  await expect(page.locator('[data-sender="admin"]').last()).toContainText('已送达');
   expect((await page.request.post(`/api/__test/agents/${agent.id}/background/finish`)).ok()).toBe(
     true,
   );
@@ -107,7 +108,7 @@ test('keeps delivered messages independent of background activities and autonomo
       ]),
     );
   expect((await detail()).runs).toHaveLength(3);
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   await page.getByRole('button', { name: 'Agent 详情', exact: true }).click();
   const inspector = page.getByTestId('inspector');
   const wake = inspector.locator('details[data-run]').filter({ hasText: 'autonomous-wake' });
@@ -424,7 +425,7 @@ test('creates an Agent, publishes MCP replies, persists reload and handles stop/
   await page.getByRole('button', { name: '停止 Agent' }).click();
   await expect(page.getByTestId('agent-status')).toHaveText('已停止');
   await send(page, '停止时排队');
-  await expect(page.locator('[data-sender="user"]').last()).toContainText('排队中');
+  await expect(page.locator('[data-sender="admin"]').last()).toContainText('排队中');
   await page.reload();
   await expect(page.getByTestId('agent-status')).toHaveText('已停止');
   await page.getByRole('button', { name: '恢复 Agent' }).click();
@@ -495,7 +496,7 @@ test.describe('Markdown chat exports', () => {
     expect(file.markdown).toContain(`# 与 ${agent.name} 的聊天记录`);
     expect(file.markdown).toContain('- 消息数：105');
     expect(file.markdown).toContain('> 最早隐藏消息\n>\n> ```ts\n> const x = 1;');
-    expect(file.markdown).toContain('回复：#1（用户）');
+    expect(file.markdown).toContain('回复：#1（Admin）');
     expect(file.markdown).toContain(`提及：@${agent.name}`);
     expect(file.markdown).toContain('+08:00');
     expect(file.markdown.match(/^## #\d+/gm)).toHaveLength(105);
@@ -503,7 +504,7 @@ test.describe('Markdown chat exports', () => {
     const detail = await (await page.request.get(`/api/channels/${agent.channelId}`)).json();
     expect(
       detail.messages.every((message: { deliveries: { status: string }[] }) =>
-        message.deliveries.every((delivery) => delivery.status === 'queued'),
+        message.deliveries.every((delivery) => delivery.status === 'pending'),
       ),
     ).toBe(true);
     await expect(page.getByRole('alert').filter({ hasText: '导出服务暂时不可用' })).toHaveCount(0);
@@ -545,7 +546,7 @@ test.describe('Markdown chat exports', () => {
     expect(file.markdown).toContain('> 完整导出的群聊正文');
     expect(file.markdown).toContain('> MCP 回复：完整导出的群聊正文');
     expect(file.markdown).toContain('回复：#');
-    expect(file.markdown).toContain('用户删除了群聊');
+    expect(file.markdown).toContain('Admin 删除了群聊');
     // This suite shares its server; leave the live contact directory unchanged.
     expect((await page.request.delete(`/api/agents/${agent.id}`)).status()).toBe(200);
   });
@@ -560,7 +561,7 @@ test('navigates mobile chats, searches contacts and keeps drafts and IME input i
   await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
   await contacts.getByRole('button').filter({ hasText: '浏览器 Agent-1' }).click();
   await composer(page).fill('这条草稿属于第一个 Agent');
-  const messageCount = await page.locator('[data-sender="user"]').count();
+  const messageCount = await page.locator('[data-sender="admin"]').count();
   await composer(page).dispatchEvent('keydown', {
     key: 'Enter',
     code: 'Enter',
@@ -568,12 +569,12 @@ test('navigates mobile chats, searches contacts and keeps drafts and IME input i
     bubbles: true,
   });
   await expect(composer(page)).toHaveValue('这条草稿属于第一个 Agent');
-  await expect(page.locator('[data-sender="user"]')).toHaveCount(messageCount);
+  await expect(page.locator('[data-sender="admin"]')).toHaveCount(messageCount);
   await page.getByRole('button', { name: '返回聊天列表' }).click();
   await page.getByRole('button', { name: '新建 Agent', exact: true }).click();
   await page.getByLabel('名称').fill('第二个 Agent');
   await page.getByRole('button', { name: '创建 Agent', exact: true }).click();
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   await expect(composer(page)).toHaveValue('');
   await composer(page).fill('这是第二段对话的草稿');
   await page.getByRole('button', { name: '返回聊天列表' }).click();
@@ -614,7 +615,9 @@ test('runs a group discussion with mentions, pause and member management', async
   await page.getByRole('button', { name: '创建群聊', exact: true }).click();
   await expect(page.getByRole('heading', { name: '方案讨论', level: 1 })).toBeVisible();
   const feed = page.locator('[aria-label="群聊消息"]');
-  await expect(feed.locator('[data-sender="system"]')).toContainText('用户创建了群聊“方案讨论”');
+  await expect(feed.locator('[data-sender="system"]')).toContainText(
+    /Admin\s*创建了群聊“方案讨论”/,
+  );
 
   await composer(page).fill('请大家看看，');
   await composer(page).press('@');
@@ -626,7 +629,7 @@ test('runs a group discussion with mentions, pause and member management', async
   await expect(composer(page)).toHaveValue('请大家看看，@第二个 Agent-1 ');
   await composer(page).pressSequentially('你怎么看');
   await composer(page).press('Enter');
-  await expect(feed.locator('[data-sender="user"] .mention')).toHaveText('@第二个 Agent-1');
+  await expect(feed.locator('[data-sender="admin"] .mention')).toHaveText('@第二个 Agent-1');
   // Every member is woken, whoever is mentioned; each answers once and the round settles.
   const replies = feed.locator('[data-sender="agent"]');
   await expect(replies).toHaveCount(2);
@@ -646,7 +649,8 @@ test('runs a group discussion with mentions, pause and member management', async
   await page.getByRole('button', { name: '群聊详情', exact: true }).click();
   const inspector = page.getByTestId('inspector');
   const members = inspector.getByRole('list', { name: '群成员' }).getByRole('listitem');
-  await expect(members).toHaveCount(2);
+  await expect(members).toHaveCount(3);
+  await expect(inspector.getByText('Admin', { exact: true })).toBeVisible();
   await inspector.getByRole('button', { name: '查看 第二个 Agent-1 的详情' }).click();
   const permission = inspector.getByRole('switch', { name: '允许拉群' });
   await expect(permission).toHaveAttribute('aria-checked', 'false');
@@ -655,7 +659,7 @@ test('runs a group discussion with mentions, pause and member management', async
   await inspector.getByRole('button', { name: '返回群聊详情' }).click();
   await page.screenshot({ path: testInfo.outputPath('group-desktop.png'), fullPage: true });
   await inspector.getByRole('button', { name: '将 第二个 Agent-1 移出群聊' }).click();
-  await expect(members).toHaveCount(1);
+  await expect(members).toHaveCount(2);
   await expect(feed.locator('[data-sender="system"]').last()).toContainText('移出了群聊');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: '关闭详情' }).click();
@@ -672,14 +676,14 @@ test('receives busy input through MCP without creating another native turn or le
   await send(page, '请在执行中收信');
   await expect(page.getByText(`${agent.name} 需要你的回答`)).toBeVisible();
   await send(page, '执行中的更新');
-  const message = page.locator('[data-sender="user"]').last();
+  const message = page.locator('[data-sender="admin"]').last();
   await expect(message).toContainText('排队中');
   await page.getByRole('radio', { name: /^继续/ }).check();
   await page.getByRole('button', { name: '提交回答' }).click();
   const replies = page.locator('[data-sender="agent"]');
   await expect(replies).toHaveCount(2);
   await expect(replies.last()).toContainText('MCP 回复：执行中的更新');
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   await expect(message).not.toContainText('排队中');
   await page.getByRole('button', { name: 'Agent 详情', exact: true }).click();
   await expect(page.getByTestId('inspector').locator('details[data-run]')).toHaveCount(1);
@@ -968,7 +972,7 @@ test('deletes an Agent from contacts and groups while retaining read-only histor
   await page.getByRole('button', { name: '群聊详情', exact: true }).click();
   const inspector = page.getByTestId('inspector');
   await inspector.getByRole('button', { name: `查看 ${original.name} 的详情` }).click();
-  await expect(inspector.getByText('可用', { exact: true })).toBeVisible();
+  await expect(inspector.getByText('空闲', { exact: true })).toBeVisible();
   await inspector.getByRole('button', { name: '删除 Agent', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '删除 Agent', exact: true });
   await expect(dialog).toContainText('退出所有群聊');
@@ -979,10 +983,10 @@ test('deletes an Agent from contacts and groups while retaining read-only histor
   const unchanged = (await (await page.request.get(`/api/agents/${original.id}`)).json()) as {
     agent: Agent;
   };
-  expect(unchanged.agent.status).toBe('ready');
+  expect(unchanged.agent.onlineStatus).toBe('idle');
   await inspector.getByRole('button', { name: '返回群聊详情', exact: true }).click();
   await expect(inspector.getByRole('list', { name: '群成员' }).getByRole('listitem')).toHaveCount(
-    1,
+    2,
   );
   await inspector.getByRole('button', { name: `查看 ${original.name} 的详情` }).click();
   await inspector.getByRole('button', { name: '删除 Agent', exact: true }).click();
@@ -1005,14 +1009,14 @@ test('deletes an Agent from contacts and groups while retaining read-only histor
   expect(await deleted.json()).toMatchObject({
     id: original.id,
     name: original.name,
-    status: 'deleted',
+    lifecycle: 'deleted',
     threadId: original.threadId,
     workspace: original.workspace,
   });
   await expect(dialog).not.toBeVisible();
   await expect(inspector.getByRole('heading', { name: '群聊详情', exact: true })).toBeVisible();
   await expect(inspector.getByRole('list', { name: '群成员' }).getByRole('listitem')).toHaveCount(
-    0,
+    1,
   );
   await expect(groupFeed.getByRole('article', { name: `${original.name}的消息` })).toContainText(
     'MCP 回复：保留这条群聊历史',
@@ -1022,7 +1026,7 @@ test('deletes an Agent from contacts and groups while retaining read-only histor
   const directory = (await (await page.request.get('/api/agents?includeDeleted=true')).json()) as {
     agents: Agent[];
   };
-  expect(directory.agents.find((agent) => agent.id === original.id)?.status).toBe('deleted');
+  expect(directory.agents.find((agent) => agent.id === original.id)?.lifecycle).toBe('deleted');
   await page.getByRole('button', { name: '关闭详情', exact: true }).click();
   await page.getByRole('button', { name: '返回聊天列表', exact: true }).click();
   await expect(
@@ -1105,7 +1109,7 @@ test('deletes a group into read-only history without changing its member Agent',
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await expect(inspector.getByRole('list', { name: '群成员' }).getByRole('listitem')).toHaveCount(
-    1,
+    2,
   );
   const unchanged = (await (await page.request.get(`/api/channels/${group.id}`)).json()) as {
     channel: Channel;
@@ -1132,7 +1136,7 @@ test('deletes a group into read-only history without changing its member Agent',
     dialog.getByRole('button', { name: '确认删除', exact: true }).click(),
   ]);
   expect(deleted.status()).toBe(200);
-  expect(await deleted.json()).toMatchObject({ id: group.id, name: group.name, memberIds: [] });
+  expect(await deleted.json()).toMatchObject({ id: group.id, name: group.name, members: [] });
   await expect(dialog).not.toBeVisible();
   await expect(inspector).toContainText('此群聊已删除，对话以只读方式保留');
   await expect(inspector.getByLabel('群名')).toHaveCount(0);
@@ -1197,7 +1201,7 @@ test('deletes a group into read-only history without changing its member Agent',
     .getByRole('button')
     .filter({ hasText: original.name })
     .click();
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   await send(page, '群删除后的私聊');
   await expect(page.locator('[data-sender="agent"]').last()).toContainText(
     'MCP 回复：群删除后的私聊',
@@ -1206,8 +1210,8 @@ test('deletes a group into read-only history without changing its member Agent',
     agent: Agent;
   };
   expect(detail.agent).toMatchObject({
-    status: 'ready',
-    desiredState: original.desiredState,
+    onlineStatus: 'idle',
+    control: original.control,
     threadId: original.threadId,
     workspace: original.workspace,
     channelId: original.channelId,
@@ -1248,7 +1252,7 @@ test('appends busy input through steer and displays pending delivery without sta
   await page.goto('/');
   const agent = await createAgent(page, '忙碌 steer 验证', true);
   await send(page, '保持执行以验证 steer');
-  await expect(page.getByTestId('agent-status')).toHaveText('执行中');
+  await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
   await send(page, '忙碌中的追加消息');
   const message = page
     .getByRole('article', { name: '你的消息', exact: true })
@@ -1262,7 +1266,7 @@ test('appends busy input through steer and displays pending delivery without sta
   await expect(page.locator('[data-sender="agent"]').last()).toContainText(
     'MCP steer 回复：忙碌中的追加消息',
   );
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   const detail = (await (await page.request.get(`/api/agents/${agent.id}`)).json()) as {
     agent: Agent;
     runs: { id: string; turnId: string; inputs: { channelId: string; messageSeqs: number[] }[] }[];
@@ -1332,9 +1336,10 @@ test('creates Claude with independent path/model settings and joins a Codex/Clau
   const claude = ((await created.json()) as { agents: Agent[] }).agents[0]!;
   await expect
     .poll(
-      async () => (await (await page.request.get(`/api/agents/${claude.id}`)).json()).agent.status,
+      async () =>
+        (await (await page.request.get(`/api/agents/${claude.id}`)).json()).agent.onlineStatus,
     )
-    .toBe('ready');
+    .toBe('idle');
   const binding = (await (await page.request.get(`/api/agents/${claude.id}`)).json()).agent
     .threadId;
   expect(
@@ -1348,7 +1353,7 @@ test('creates Claude with independent path/model settings and joins a Codex/Clau
   await page.getByRole('button', { name: '停止 Agent', exact: true }).click();
   await expect(page.getByTestId('agent-status')).toHaveText('已停止');
   await page.getByRole('button', { name: '恢复 Agent', exact: true }).click();
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   expect((await (await page.request.get(`/api/agents/${claude.id}`)).json()).agent.threadId).toBe(
     binding,
   );
@@ -1365,9 +1370,10 @@ test('creates Claude with independent path/model settings and joins a Codex/Clau
   ).json()) as Agent;
   await expect
     .poll(
-      async () => (await (await page.request.get(`/api/agents/${codex.id}`)).json()).agent.status,
+      async () =>
+        (await (await page.request.get(`/api/agents/${codex.id}`)).json()).agent.onlineStatus,
     )
-    .toBe('ready');
+    .toBe('idle');
   await page.getByRole('button', { name: '新建群聊', exact: true }).click();
   await page.getByLabel('群名').fill('浏览器混合群');
   await page.getByRole('checkbox', { name: claude.name }).check();
@@ -1409,9 +1415,9 @@ test('steers Claude busy input through the Web in the original run and persists 
   ]);
   const agent = ((await created.json()) as { agents: Agent[] }).agents[0]!;
   expect(agent.steerEnabled).toBe(true);
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   await send(page, '保持执行以验证 Claude steer');
-  await expect(page.getByTestId('agent-status')).toHaveText('执行中');
+  await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
   await send(page, 'Claude 当前执行中的补充指令');
   await expect(
     page
@@ -1421,7 +1427,7 @@ test('steers Claude busy input through the Web in the original run and persists 
   await expect(page.locator('[data-sender="agent"]').last()).toContainText(
     'Claude MCP 回复：Claude 当前执行中的补充指令',
   );
-  await expect(page.getByTestId('agent-status')).toHaveText('可用');
+  await expect(page.getByTestId('agent-status')).toHaveText('空闲');
   const detail = await (await page.request.get(`/api/agents/${agent.id}`)).json();
   expect(detail.runs).toHaveLength(1);
   expect(detail.runs[0].inputs).toEqual([{ channelId: agent.channelId, messageSeqs: [1, 2] }]);
@@ -1483,9 +1489,10 @@ test('creates Kimi Code, queues busy input and answers a native multi-select que
   const kimi = ((await created.json()) as { agents: Agent[] }).agents[0]!;
   await expect
     .poll(
-      async () => (await (await page.request.get(`/api/agents/${kimi.id}`)).json()).agent.status,
+      async () =>
+        (await (await page.request.get(`/api/agents/${kimi.id}`)).json()).agent.onlineStatus,
     )
-    .toBe('ready');
+    .toBe('idle');
   const binding = (await (await page.request.get(`/api/agents/${kimi.id}`)).json()).agent
     .threadId as string;
   expect(binding).toMatch(/^session_/);
@@ -1497,7 +1504,7 @@ test('creates Kimi Code, queues busy input and answers a native multi-select que
   );
   await input.fill('保持执行以验证 Kimi 排队');
   await page.getByRole('button', { name: '发送消息' }).click();
-  await expect(page.getByTestId('agent-status')).toHaveText('执行中');
+  await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
   await input.fill('排队的 Kimi 消息');
   await page.getByRole('button', { name: '发送消息' }).click();
   await expect(page.locator('[data-sender="agent"]').last()).toContainText(
@@ -1549,9 +1556,9 @@ test('steers Kimi within its original run and displays child progress and questi
   const agent = ((await created.json()) as { agents: Agent[] }).agents[0]!;
   try {
     expect(agent.steerEnabled).toBe(true);
-    await expect(page.getByTestId('agent-status')).toHaveText('可用');
+    await expect(page.getByTestId('agent-status')).toHaveText('空闲');
     await send(page, '保持执行以验证 Kimi steer');
-    await expect(page.getByTestId('agent-status')).toHaveText('执行中');
+    await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
     const before = (await (await page.request.get(`/api/agents/${agent.id}`)).json()).runs[0] as {
       id: string;
       turnId: string;
@@ -1635,9 +1642,10 @@ test('creates OpenCode with steer off, resumes its fixed session and answers a n
     });
     await expect
       .poll(
-        async () => (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.status,
+        async () =>
+          (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.onlineStatus,
       )
-      .toBe('ready');
+      .toBe('idle');
     const binding = (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent
       .threadId as string;
     expect(binding).toMatch(/^ses_/);
@@ -1648,7 +1656,7 @@ test('creates OpenCode with steer off, resumes its fixed session and answers a n
     await page.getByRole('button', { name: '停止 Agent', exact: true }).click();
     await expect(page.getByTestId('agent-status')).toHaveText('已停止');
     await page.getByRole('button', { name: '恢复 Agent', exact: true }).click();
-    await expect(page.getByTestId('agent-status')).toHaveText('可用');
+    await expect(page.getByTestId('agent-status')).toHaveText('空闲');
     expect((await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.threadId).toBe(
       binding,
     );
@@ -1698,9 +1706,9 @@ test('steers OpenCode busy input in its original native execution through the We
   const agent = ((await created.json()) as { agents: Agent[] }).agents[0]!;
   try {
     expect(agent.steerEnabled).toBe(true);
-    await expect(page.getByTestId('agent-status')).toHaveText('可用');
+    await expect(page.getByTestId('agent-status')).toHaveText('空闲');
     await send(page, '保持执行以验证 OpenCode steer');
-    await expect(page.getByTestId('agent-status')).toHaveText('执行中');
+    await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
     await expect
       .poll(
         async () =>
@@ -1762,9 +1770,10 @@ test('creates DSH with steer off, resumes its fixed session and answers a native
     });
     await expect
       .poll(
-        async () => (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.status,
+        async () =>
+          (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.onlineStatus,
       )
-      .toBe('ready');
+      .toBe('idle');
     const binding = (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent
       .threadId as string;
     expect(binding).toMatch(/^ses_isles_/);
@@ -1772,11 +1781,11 @@ test('creates DSH with steer off, resumes its fixed session and answers a native
     await expect(page.locator('[data-sender="agent"]').last()).toContainText(
       'DSH MCP 回复：浏览器 DSH 私聊',
     );
-    await expect(page.getByTestId('agent-status')).toHaveText('可用');
+    await expect(page.getByTestId('agent-status')).toHaveText('空闲');
     await page.getByRole('button', { name: '停止 Agent', exact: true }).click();
     await expect(page.getByTestId('agent-status')).toHaveText('已停止');
     await page.getByRole('button', { name: '恢复 Agent', exact: true }).click();
-    await expect(page.getByTestId('agent-status')).toHaveText('可用');
+    await expect(page.getByTestId('agent-status')).toHaveText('空闲');
     expect((await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.threadId).toBe(
       binding,
     );
@@ -1826,9 +1835,9 @@ test('steers DSH busy input in its original native execution through the Web', a
   try {
     expect(created.request().postDataJSON()).toMatchObject({ harness: 'dsh', steerEnabled: true });
     expect(agent.steerEnabled).toBe(true);
-    await expect(page.getByTestId('agent-status')).toHaveText('可用');
+    await expect(page.getByTestId('agent-status')).toHaveText('空闲');
     await send(page, '保持执行以验证 DSH steer');
-    await expect(page.getByTestId('agent-status')).toHaveText('执行中');
+    await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
     await expect
       .poll(
         async () =>
@@ -1843,7 +1852,7 @@ test('steers DSH busy input in its original native execution through the Web', a
     expect(before.turnId).toMatch(/^\d+$/);
     await send(page, 'DSH 忙碌追加消息');
     await expect(
-      page.locator('[data-sender="user"]').filter({ hasText: 'DSH 忙碌追加消息' }),
+      page.locator('[data-sender="admin"]').filter({ hasText: 'DSH 忙碌追加消息' }),
     ).toContainText('投递中');
     await expect(page.locator('[data-sender="agent"]').last()).toContainText(
       'DSH MCP 回复：DSH 忙碌追加消息',

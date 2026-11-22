@@ -167,7 +167,7 @@ async function fixture(
     steerEnabled: true,
   });
   const ready = (agent: Pick<Agent, 'id'>) =>
-    expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
   const create = async (workspacePaths: string[] = [], wait = true) => {
     const response = await app.inject({
       method: 'POST',
@@ -328,7 +328,7 @@ describe('workspace paths through HTTP and native runtime', () => {
     expect(f.paths(a)).toEqual([own, first]);
     expect(f.paths(stopped)).toEqual([first]);
     expect(f.paths(deleted)).toEqual([]);
-    expect(f.app.isles.store.publicAgent(stopped.id).status).toBe('stopped');
+    expect(f.app.isles.store.publicAgent(stopped.id).control).toBe('stopped');
     expect(f.connections(stopped)).toHaveLength(stoppedConnections);
     expect((await f.patch(a, [own])).statusCode).toBe(200);
     await f.ready(a);
@@ -368,7 +368,7 @@ describe('workspace paths through HTTP and native runtime', () => {
     await f.ready(a);
     await f.app.close();
     const restored = await f.open();
-    await expect.poll(() => restored.app.isles.store.publicAgent(a.id).status).toBe('ready');
+    await expect.poll(() => restored.app.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
     expect(
       (await restored.app.inject('/api/workspaces')).json<WorkspaceSettings>().workspacePaths,
     ).toEqual([second]);
@@ -487,7 +487,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       third,
     ]);
     f.send(a);
-    await expect.poll(() => f.deliveries(a)).toEqual(['accepted']);
+    await expect.poll(() => f.deliveries(a)).toEqual(['seen']);
     expect(f.latest(a).submissions[0]).toMatchObject({
       sessionId: a.threadId,
       workspace: a.workspace,
@@ -583,7 +583,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       const agent = await f.create([originalPath]);
       const original = f.latest(agent);
       f.send(agent, 'Start root work');
-      await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+      await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
       original.start('child-turn', 'child-session');
       if (source === 'agent') expect((await f.patch(agent, [nextPath])).statusCode).toBe(200);
       else if (source === 'global') expect((await f.save([nextPath])).statusCode).toBe(200);
@@ -591,20 +591,20 @@ describe('workspace paths through HTTP and native runtime', () => {
       const expected = source === 'agent' ? [nextPath] : [originalPath, nextPath];
       f.send(agent, 'Use the updated project');
       await nextTick();
-      expect(f.deliveries(agent)).toEqual(['accepted', 'queued']);
+      expect(f.deliveries(agent)).toEqual(['seen', 'pending']);
       expect(original.steers).toEqual([]);
       original.completeInput();
       await nextTick();
-      expect(f.app.isles.store.publicAgent(agent.id).status).toBe('running');
+      expect(f.app.isles.store.publicAgent(agent.id).onlineStatus).toBe('busy');
       expect(f.connections(agent)).toHaveLength(1);
       expect(original.closed).toBe(false);
       expect(original.agent.workspacePaths).toEqual([originalPath]);
-      expect(f.deliveries(agent)).toEqual(['accepted', 'queued']);
+      expect(f.deliveries(agent)).toEqual(['seen', 'pending']);
       const liveGuidance = await readFile(join(agent.workspace, 'AGENTS.md'), 'utf8');
       expect(liveGuidance).toContain(JSON.stringify(originalPath));
       expect(liveGuidance).not.toContain(JSON.stringify(nextPath));
       original.complete('child-turn', 'child-session');
-      await expect.poll(() => f.deliveries(agent)).toEqual(['accepted', 'accepted']);
+      await expect.poll(() => f.deliveries(agent)).toEqual(['seen', 'seen']);
       const refreshed = f.latest(agent);
       expect(original.closed).toBe(true);
       expect(original.submissions).toHaveLength(1);
@@ -650,9 +650,9 @@ describe('workspace paths through HTTP and native runtime', () => {
       const original = held!;
       expect((await f.patch(agent!, [second])).statusCode).toBe(200);
       f.send(agent!, 'Queued during initialization');
-      expect(f.deliveries(agent!)).toEqual(['queued']);
+      expect(f.deliveries(agent!)).toEqual(['pending']);
       gate.resolve();
-      await expect.poll(() => f.deliveries(agent!)).toEqual(['accepted']);
+      await expect.poll(() => f.deliveries(agent!)).toEqual(['seen']);
       const refreshed = f.latest(agent!);
       const sessionId = f.app.isles.store.publicAgent(agent!.id).threadId;
       expect(original.closed).toBe(true);
@@ -703,8 +703,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       if (stopped) {
         await nextTick();
         expect(f.app.isles.store.publicAgent(agent.id)).toMatchObject({
-          desiredState: 'stopped',
-          status: 'stopped',
+          control: 'stopped',
         });
         expect(f.connections(agent)).toHaveLength(2);
         await f.app.isles.runtime.resume(agent.id);
@@ -754,7 +753,9 @@ describe('workspace paths through HTTP and native runtime', () => {
       expect(secondResult.workspacePaths).toEqual([second]);
       await close;
       const restored = await f.open();
-      await expect.poll(() => restored.app.isles.store.publicAgent(agent.id).status).toBe('ready');
+      await expect
+        .poll(() => restored.app.isles.store.publicAgent(agent.id).onlineStatus)
+        .toBe('idle');
       expect(restored.config.current.sharedWorkspacePaths).toEqual([second]);
       expect(restored.app.isles.store.publicAgent(agent.id)).toMatchObject({
         workspacePaths: [first, second],

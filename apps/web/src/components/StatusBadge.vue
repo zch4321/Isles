@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import type { AgentStatus } from '@isles/contracts';
-import { agentStatusBadge, agentStatusLabels, agentStatusTone } from '@/lib/format';
+import {
+  agentStatusBadge,
+  agentStatusLabels,
+  agentStatusTone,
+  type AgentDisplayStatus,
+} from '@/lib/format';
 import { cn } from '@/lib/utils';
 
-defineProps<{ status: AgentStatus }>();
+defineProps<{ status: AgentDisplayStatus }>();
 </script>
 
 <template>
@@ -16,11 +20,7 @@ defineProps<{ status: AgentStatus }>();
     "
     ><span
       :class="
-        cn(
-          'size-1.5 rounded-full',
-          agentStatusTone[status],
-          status === 'running' && 'animate-pulse',
-        )
+        cn('size-1.5 rounded-full', agentStatusTone[status], status === 'busy' && 'animate-pulse')
       "
     />{{ agentStatusLabels[status] }}</span
   >

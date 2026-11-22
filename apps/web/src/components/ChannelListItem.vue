@@ -4,21 +4,25 @@ import { CircleAlert, Pause } from '@lucide/vue';
 import { computed } from 'vue';
 import GroupAvatar from './GroupAvatar.vue';
 import ParticipantAvatar from './ParticipantAvatar.vue';
-import { channelTitle, lastActivity, preview, type Directory } from '@/lib/channels';
-import { listTime } from '@/lib/format';
+import {
+  channelAgents,
+  directAgent,
+  lastActivity,
+  platformName,
+  preview,
+  workingIn,
+  type Directory,
+} from '@/lib/channels';
+import { agentDisplayStatus, listTime } from '@/lib/format';
 
 const props = defineProps<{ channel: Channel; directory: Directory; selected: boolean }>();
 
-const agent = computed(() =>
-  props.channel.kind === 'private' ? props.directory.get(props.channel.agentId ?? '') : undefined,
-);
-const members = computed(() =>
-  props.channel.memberIds.flatMap((id) => props.directory.get(id) ?? []),
-);
-const title = computed(() => channelTitle(props.channel, props.directory));
+const agent = computed(() => directAgent(props.channel, props.directory));
+const members = computed(() => channelAgents(props.channel, props.directory));
 const summary = computed(() => {
-  if (agent.value?.status === 'running') return { text: '正在处理…', active: true };
-  const running = members.value.filter((m) => m.status === 'running').length;
+  if (agent.value && workingIn(agent.value, props.channel.id))
+    return { text: '正在处理…', active: true };
+  const running = members.value.filter((member) => workingIn(member, props.channel.id)).length;
   if (
     props.channel.kind === 'group' &&
     running &&
@@ -28,15 +32,15 @@ const summary = computed(() => {
     return { text: `${running} 位成员正在处理…`, active: true };
   return {
     text:
-      preview(props.channel, props.directory) ??
-      (agent.value ? agent.value.model : `${members.value.length} 位成员`),
+      preview(props.channel) ??
+      (agent.value ? agent.value.model : `${props.channel.members.length} 位成员`),
     active: false,
   };
 });
 // Paused groups and stopped Agents both hold new messages until resumed.
 const held = computed(() =>
   agent.value
-    ? agent.value.status !== 'deleted' && agent.value.desiredState === 'stopped'
+    ? agentDisplayStatus(agent.value) === 'stopped'
     : props.channel.paused && !props.channel.deletedAt,
 );
 </script>
@@ -56,15 +60,19 @@ const held = computed(() =>
       v-if="agent"
       :name="agent.name"
       :identity="agent.id"
-      :status="agent.status"
+      :status="agentDisplayStatus(agent)"
     />
-    <GroupAvatar v-else :identity="channel.id" />
+    <GroupAvatar v-else-if="channel.kind === 'group'" :identity="channel.id" />
+    <ParticipantAvatar v-else :name="channel.name" :identity="channel.id" />
     <span class="min-w-0 flex-1">
       <span class="flex items-baseline gap-2">
         <span
           class="truncate text-[13px] font-semibold text-ink group-aria-[current=true]:text-primary-ink"
-          >{{ title }}</span
+          >{{ channel.name }}</span
         >
+        <span v-if="channel.platform !== 'isles'" class="shrink-0 text-[11px] text-ink-3">{{
+          platformName(channel.platform)
+        }}</span>
         <time class="ml-auto shrink-0 text-[11px] text-ink-3 tabular-nums">{{
           listTime(lastActivity(channel))
         }}</time>
@@ -78,16 +86,16 @@ const held = computed(() =>
           >{{ summary.text }}</span
         >
         <span class="flex min-w-3.5 shrink-0 items-center justify-end gap-1.5">
-          <span v-if="agent?.status === 'deleted' || channel.deletedAt">已删除</span>
+          <span v-if="agent?.lifecycle === 'deleted' || channel.deletedAt">已删除</span>
           <template v-if="held">
             <Pause class="size-3.5 shrink-0" aria-hidden="true" /><span class="sr-only">{{
               agent ? '已停止' : '已暂停'
             }}</span>
           </template>
-          <template v-else-if="agent?.status === 'error'">
+          <template v-else-if="agent?.onlineStatus === 'needs_attention'">
             <CircleAlert class="size-3.5 shrink-0 text-st-error" aria-hidden="true" /><span
               class="sr-only"
-              >异常</span
+              >需要处理</span
             >
           </template>
         </span>

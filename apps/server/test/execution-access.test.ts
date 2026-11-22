@@ -56,7 +56,7 @@ describe('Agent native execution access', () => {
       channelId: full.channelId,
     });
     store.updateAgent(full.id, { dangerFullAccess: false });
-    store.updateAgent(full.id, { name: 'Renamed', status: 'ready' });
+    store.updateAgent(full.id, { name: 'Renamed', lifecycle: 'active', health: 'ok' });
     reopen();
     expect(store.getAgent(full.id)).toMatchObject({ dangerFullAccess: false, name: 'Renamed' });
     expect(database.sqlite.prepare('SELECT * FROM __drizzle_migrations').all()).toEqual(baseline);
@@ -78,16 +78,14 @@ describe('Agent native execution access', () => {
       model: 'test-model',
       reasoningEffort: 'high',
     });
-    await expect.poll(() => app.isles.store.getAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     const fixed = app.isles.store.getAgent(agent.id).threadId;
     for (const mode of [true, false]) {
       app.isles.runtime.send(agent.channelId, {
         body: 'Start native execution',
         clientId: randomUUID(),
       });
-      await expect
-        .poll(() => app.isles.store.agentDetail(agent.id).runs[0]?.status)
-        .toBe('running');
+      await expect.poll(() => app.isles.store.agentDetail(agent.id).runs[0]?.phase).toBe('running');
       const before = harness.latest(agent.id);
       const currentMode = before.agent.dangerFullAccess;
       const response = await app.inject({
@@ -101,7 +99,7 @@ describe('Agent native execution access', () => {
       expect(before.agent.dangerFullAccess).toBe(currentMode);
       before.complete();
       await expect.poll(() => harness.latest(agent.id).agent.dangerFullAccess).toBe(mode);
-      await expect.poll(() => app.isles.store.getAgent(agent.id).status).toBe('ready');
+      await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
       expect(before.closed).toBe(true);
       expect(app.isles.store.getAgent(agent.id).threadId).toBe(fixed);
       const guidance = await readFile(join(agent.workspace, 'AGENTS.md'), 'utf8');
@@ -125,9 +123,9 @@ describe('Agent native execution access', () => {
       model: 'test-model',
       reasoningEffort: 'high',
     });
-    await expect.poll(() => app.isles.store.getAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     app.isles.runtime.send(agent.channelId, { body: 'Run command', clientId: randomUUID() });
-    await expect.poll(() => app.isles.store.agentDetail(agent.id).runs[0]?.status).toBe('running');
+    await expect.poll(() => app.isles.store.agentDetail(agent.id).runs[0]?.phase).toBe('running');
     const client = harness.latest(agent.id);
     const ask = (id: number) =>
       client.handlers.request(id, 'item/commandExecution/requestApproval', {

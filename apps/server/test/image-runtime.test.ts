@@ -61,7 +61,7 @@ async function fixture(catalog = testCatalog) {
       reasoningEffort: 'high',
       steerEnabled,
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     return app.isles.store.publicAgent(agent.id);
   };
   return { app, close, open, create, harness, root };
@@ -124,7 +124,7 @@ async function send(app: App, channelId: string, input: { body?: string; imageId
 function status(app: App, agent: Agent, message: Message) {
   return app.isles.store
     .listMessages(message.channelId, { after: message.seq - 1, limit: 1 })[0]!
-    .deliveries.find((delivery) => delivery.agentId === agent.id)?.status;
+    .deliveries?.find((delivery) => delivery.agentId === agent.id)?.status;
 }
 
 function blocks(result: unknown): Block[] {
@@ -137,7 +137,7 @@ function imageBlock(result: unknown, index = 0) {
 
 async function begin(app: App, harness: MockHarness, agent: Agent) {
   const initial = await send(app, agent.channelId, { body: 'Active turn' });
-  await expect.poll(() => status(app, agent, initial)).toBe('accepted');
+  await expect.poll(() => status(app, agent, initial)).toBe('seen');
   return harness.latest(agent.id);
 }
 
@@ -149,7 +149,7 @@ describe('image messaging runtime', () => {
     const image = await upload(app, agent.channelId, bytes, '示例.png');
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     expect(message.body).toBe('');
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
     const call = harness.latest(agent.id).calls.find((item) => item.method === 'turn/start')!;
     const input = call.params.input as { type: string; text?: string; path?: string }[];
     expect(input.map((item) => item.type)).toEqual(['text', 'text', 'localImage']);
@@ -191,8 +191,8 @@ describe('image messaging runtime', () => {
     const bytes = await sample();
     const image = await upload(app, agent.channelId, bytes, 'model.png');
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('error');
-    expect(status(app, agent, message)).toBe('queued');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).health).toBe('error');
+    expect(status(app, agent, message)).toBe('rejected');
     const firstRun = app.isles.store.agentDetail(agent.id).runs[0]!;
     expect(firstRun.inputs).toContainEqual({
       channelId: agent.channelId,
@@ -203,7 +203,7 @@ describe('image messaging runtime', () => {
     ).toHaveLength(0);
     await app.isles.runtime.updateAgent(agent.id, { model: 'image-model' });
     await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
     const turn = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
     expect(turn.params.model).toBe('image-model');
     const nativeImage = (turn.params.input as { type: string; path?: string }[]).find(
@@ -228,13 +228,13 @@ describe('image messaging runtime', () => {
     });
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     await entered.promise;
-    expect(status(app, agent, message)).toBe('submitting');
+    expect(status(app, agent, message)).toBe('in_flight');
     await app.isles.runtime.stop(agent.id);
     gate.resolve();
-    await expect.poll(() => status(app, agent, message)).toBe('queued');
+    await expect.poll(() => status(app, agent, message)).toBe('pending');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(0);
     await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
     const submitted = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
     expect(
       (submitted.params.input as { type: string }[]).some((item) => item.type === 'localImage'),
@@ -271,13 +271,13 @@ describe('image messaging runtime', () => {
     const image = await upload(app, agent.channelId, bytes, 'preflight-stop.png');
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     await entered.promise;
-    expect(status(app, agent, message)).toBe('submitting');
+    expect(status(app, agent, message)).toBe('in_flight');
     await app.isles.runtime.stop(agent.id);
-    expect(status(app, agent, message)).toBe('queued');
+    expect(status(app, agent, message)).toBe('pending');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(0);
     gate.resolve();
     await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
     const turn = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
     const nativeImage = (turn.params.input as { type: string; path?: string }[]).find(
       (item) => item.type === 'localImage',
@@ -289,7 +289,7 @@ describe('image messaging runtime', () => {
     const { app, create, harness } = await fixture();
     const agent = await create('Reader');
     const native = harness.latest(agent.id);
-    const room = app.isles.runtime.createGroup('user', { name: 'Review', memberIds: [agent.id] });
+    const room = app.isles.runtime.createGroup('admin', { name: 'Review', memberIds: [agent.id] });
     const entered = deferred();
     const gate = deferred();
     const request = MockClient.prototype.request;
@@ -311,13 +311,13 @@ describe('image messaging runtime', () => {
     const image = await upload(app, room.id, await sample(), 'preflight-group.png');
     const message = await send(app, room.id, { imageIds: [image.id] });
     await entered.promise;
-    expect(status(app, agent, message)).toBe('submitting');
+    expect(status(app, agent, message)).toBe('in_flight');
     app.isles.runtime.removeMember(room.id, agent.id);
-    app.isles.runtime.addMembers(room.id, 'user', [agent.id]);
-    expect(status(app, agent, message)).toBe('cancelled');
+    app.isles.runtime.addMembers(room.id, 'admin', [agent.id]);
+    expect(status(app, agent, message)).toBe('dropped');
     gate.resolve();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
-    expect(status(app, agent, message)).toBe('cancelled');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    expect(status(app, agent, message)).toBe('dropped');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(0);
   });
 
@@ -325,7 +325,7 @@ describe('image messaging runtime', () => {
     const { app, create, harness } = await fixture();
     const agent = await create('Reader');
     const native = harness.latest(agent.id);
-    const room = app.isles.runtime.createGroup('user', { name: 'Review', memberIds: [agent.id] });
+    const room = app.isles.runtime.createGroup('admin', { name: 'Review', memberIds: [agent.id] });
     const image = await upload(app, room.id, await sample(), 'removed.png');
     const entered = deferred();
     const gate = deferred();
@@ -337,14 +337,14 @@ describe('image messaging runtime', () => {
     });
     const message = await send(app, room.id, { imageIds: [image.id] });
     await entered.promise;
-    expect(status(app, agent, message)).toBe('submitting');
+    expect(status(app, agent, message)).toBe('in_flight');
     app.isles.runtime.removeMember(room.id, agent.id);
-    expect(status(app, agent, message)).toBe('cancelled');
-    app.isles.runtime.addMembers(room.id, 'user', [agent.id]);
+    expect(status(app, agent, message)).toBe('dropped');
+    app.isles.runtime.addMembers(room.id, 'admin', [agent.id]);
     gate.resolve();
-    await expect.poll(() => status(app, agent, message)).toBe('cancelled');
+    await expect.poll(() => status(app, agent, message)).toBe('dropped');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(0);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
   });
 
   it('steers a busy turn with a local image path and never an image block', async () => {
@@ -354,7 +354,7 @@ describe('image messaging runtime', () => {
     const bytes = await sample();
     const image = await upload(app, agent.channelId, bytes, 'steer.png');
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
     const call = native.calls.find((item) => item.method === 'turn/steer')!;
     const input = call.params.input as { type: string; text: string }[];
     expect(input).toHaveLength(1);
@@ -383,7 +383,7 @@ describe('image messaging runtime', () => {
     });
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     await entered.promise;
-    expect(status(app, agent, message)).toBe('steering');
+    expect(status(app, agent, message)).toBe('in_flight');
     native.complete();
     gate.resolve();
     await expect
@@ -396,7 +396,7 @@ describe('image messaging runtime', () => {
     expect(
       (next.params.input as { type: string }[]).some((item) => item.type === 'localImage'),
     ).toBe(true);
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
   });
 
   it('keeps an unsent image queued when the Agent stops during materialization', async () => {
@@ -414,12 +414,12 @@ describe('image messaging runtime', () => {
     });
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     await entered.promise;
-    expect(status(app, agent, message)).toBe('steering');
+    expect(status(app, agent, message)).toBe('in_flight');
     await app.isles.runtime.stop(agent.id);
     gate.resolve();
-    await expect.poll(() => status(app, agent, message)).toBe('queued');
+    await expect.poll(() => status(app, agent, message)).toBe('pending');
     expect(native.calls.filter((item) => item.method === 'turn/steer')).toHaveLength(0);
-    expect(app.isles.store.publicAgent(agent.id).status).toBe('stopped');
+    expect(app.isles.store.publicAgent(agent.id).control).toBe('stopped');
   });
 
   it('returns paired image labels and content, paginates, and confirms only returned messages', async () => {
@@ -465,9 +465,9 @@ describe('image messaging runtime', () => {
     expect(blocks(first)[3]!.text).toContain('photo-1.png');
     expect(imageBlock(first, 1).data).toBe(bytes[1]!.toString('base64'));
     expect(messages.map((message) => status(app, agent, message))).toEqual([
-      'received',
-      'queued',
-      'queued',
+      'seen',
+      'pending',
+      'pending',
     ]);
     const history = await client.callTool({
       name: 'read_messages',
@@ -478,9 +478,9 @@ describe('image messaging runtime', () => {
     expect(blocks(history)[1]!.text).toContain('photo-2.png');
     expect(imageBlock(history).data).toBe(bytes[2]!.toString('base64'));
     expect(messages.map((message) => status(app, agent, message))).toEqual([
-      'received',
-      'received',
-      'queued',
+      'seen',
+      'seen',
+      'pending',
     ]);
     const last = await client.callTool({
       name: 'receive_messages',
@@ -488,7 +488,7 @@ describe('image messaging runtime', () => {
     });
     expect(last.isError).not.toBe(true);
     expect(imageBlock(last).data).toBe(bytes[3]!.toString('base64'));
-    expect(status(app, agent, messages[2]!)).toBe('received');
+    expect(status(app, agent, messages[2]!)).toBe('seen');
   });
 
   it.each(['receive_messages', 'read_messages'])(
@@ -508,12 +508,12 @@ describe('image messaging runtime', () => {
         name === 'read_messages' ? { channelId: 'private', after: 0 } : { channelId: 'private' };
       const failed = await client.callTool({ name, arguments: args });
       expect(failed.isError).toBe(true);
-      expect(status(app, agent, message)).toBe('queued');
+      expect(status(app, agent, message)).toBe('pending');
       load.mockRestore();
       const retried = await client.callTool({ name, arguments: args });
       expect(retried.isError).not.toBe(true);
       expect(imageBlock(retried).data).toBe(bytes.toString('base64'));
-      expect(status(app, agent, message)).toBe('received');
+      expect(status(app, agent, message)).toBe('seen');
     },
   );
 
@@ -541,7 +541,7 @@ describe('image messaging runtime', () => {
     gate.resolve();
     const response = await pending;
     expect(response.isError).toBe(true);
-    expect(status(app, agent, message)).toBe('queued');
+    expect(status(app, agent, message)).toBe('pending');
   });
 
   it('does not start a duplicate turn while a history image is loading', async () => {
@@ -569,10 +569,10 @@ describe('image messaging runtime', () => {
     const whileLoading = status(app, agent, message);
     gate.resolve();
     const response = await pending;
-    expect(whileLoading).toBe('queued');
+    expect(whileLoading).toBe('pending');
     expect(response.isError).not.toBe(true);
     expect(imageBlock(response).mimeType).toBe('image/png');
-    expect(status(app, agent, message)).toBe('received');
+    expect(status(app, agent, message)).toBe('seen');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
   });
 
@@ -614,10 +614,7 @@ describe('image messaging runtime', () => {
     expect(responses.map((result) => imageBlock(result).data)).toEqual(
       bytes.map((value) => value.toString('base64')),
     );
-    expect(messages.map((message) => status(app, agent, message))).toEqual([
-      'received',
-      'received',
-    ]);
+    expect(messages.map((message) => status(app, agent, message))).toEqual(['seen', 'seen']);
   });
 
   it('reserves the next concurrent inbox page if the active turn ends during image loading', async () => {
@@ -660,8 +657,8 @@ describe('image messaging runtime', () => {
     expect(responses.map((result) => imageBlock(result).data)).toEqual(
       bytes.map((value) => value.toString('base64')),
     );
-    expect(status(app, agent, firstMessage)).toBe('received');
-    expect(status(app, agent, secondMessage)).toBe('received');
+    expect(status(app, agent, firstMessage)).toBe('seen');
+    expect(status(app, agent, secondMessage)).toBe('seen');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
   });
 
@@ -698,11 +695,11 @@ describe('image messaging runtime', () => {
     gate.resolve();
     const responses = await Promise.all([first, second]);
     expect(responses.every((result) => result.isError)).toBe(true);
-    expect(status(app, agent, firstMessage)).toBe('queued');
-    expect(status(app, agent, secondMessage)).toBe('queued');
+    expect(status(app, agent, firstMessage)).toBe('pending');
+    expect(status(app, agent, secondMessage)).toBe('pending');
     await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => status(app, agent, firstMessage)).toBe('accepted');
-    await expect.poll(() => status(app, agent, secondMessage)).toBe('accepted');
+    await expect.poll(() => status(app, agent, firstMessage)).toBe('seen');
+    await expect.poll(() => status(app, agent, secondMessage)).toBe('seen');
     const turn = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
     expect(
       (turn.params.input as { type: string }[]).filter((item) => item.type === 'localImage'),
@@ -740,14 +737,14 @@ describe('image messaging runtime', () => {
     await expect.poll(() => receive.mock.calls.length).toBe(2);
     await app.isles.runtime.stop(agent.id);
     await app.isles.runtime.resume(agent.id);
-    expect(status(app, agent, message)).toBe('queued');
-    expect(status(app, agent, secondMessage)).toBe('queued');
+    expect(status(app, agent, message)).toBe('pending');
+    expect(status(app, agent, secondMessage)).toBe('pending');
     gate.resolve();
     expect((await Promise.all([pending, waiting])).every((response) => response.isError)).toBe(
       true,
     );
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
-    await expect.poll(() => status(app, agent, secondMessage)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
+    await expect.poll(() => status(app, agent, secondMessage)).toBe('seen');
     const turn = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
     const imageItems = (turn.params.input as { type: string; path?: string }[]).filter(
       (item) => item.type === 'localImage',
@@ -780,14 +777,14 @@ describe('image messaging runtime', () => {
     const next = await send(app, agent.channelId, { body: 'Arrived during image read' });
     expect((await app.inject('/api/health')).statusCode).toBe(200);
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(1);
-    expect(status(app, agent, message)).toBe('queued');
-    expect(status(app, agent, next)).toBe('queued');
+    expect(status(app, agent, message)).toBe('pending');
+    expect(status(app, agent, next)).toBe('pending');
     gate.resolve();
     const response = await pending;
     expect(response.isError).not.toBe(true);
     expect(imageBlock(response).mimeType).toBe('image/png');
-    expect(status(app, agent, message)).toBe('received');
-    await expect.poll(() => status(app, agent, next)).toBe('accepted');
+    expect(status(app, agent, message)).toBe('seen');
+    await expect.poll(() => status(app, agent, next)).toBe('seen');
     const starts = native.calls.filter((call) => call.method === 'turn/start');
     expect(starts).toHaveLength(2);
     expect((starts[1]!.params.input as { text?: string }[])[0]!.text).toContain(
@@ -844,10 +841,10 @@ describe('image messaging runtime', () => {
       .calls.filter((call) => call.method === 'turn/start');
     loadGate.resolve();
     const response = await pending;
-    expect(whileLoading).toBe('queued');
+    expect(whileLoading).toBe('pending');
     expect(startsWhileLoading).toHaveLength(0);
     expect(response.isError).not.toBe(true);
-    expect(status(app, agent, message)).toBe('received');
+    expect(status(app, agent, message)).toBe('seen');
   });
 
   it('keeps session replacement unavailable while an inbox image is loading', async () => {
@@ -871,20 +868,20 @@ describe('image messaging runtime', () => {
     });
     await entered.promise;
     native.complete();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     expect(app.isles.store.hasActiveRun(agent.id)).toBe(false);
     await expect(app.isles.runtime.newSession(agent.id)).rejects.toMatchObject({ statusCode: 409 });
-    expect(status(app, agent, message)).toBe('queued');
+    expect(status(app, agent, message)).toBe('pending');
     gate.resolve();
     expect((await pending).isError).not.toBe(true);
-    expect(status(app, agent, message)).toBe('received');
+    expect(status(app, agent, message)).toBe('seen');
   });
 
   it('holds a new steer until an MCP image read completes', async () => {
     const { app, create, harness } = await fixture();
     const agent = await create('Reader', true);
     const native = await begin(app, harness, agent);
-    const room = app.isles.runtime.createGroup('user', { name: 'Paused', memberIds: [agent.id] });
+    const room = app.isles.runtime.createGroup('admin', { name: 'Paused', memberIds: [agent.id] });
     app.isles.runtime.updateChannel(room.id, { paused: true });
     const image = await upload(app, room.id, await sample(), 'held.png');
     const queued = await send(app, room.id, { imageIds: [image.id] });
@@ -905,11 +902,11 @@ describe('image messaging runtime', () => {
     const next = await send(app, agent.channelId, { body: 'Steer after image read' });
     expect((await app.inject('/api/health')).statusCode).toBe(200);
     expect(native.calls.filter((call) => call.method === 'turn/steer')).toHaveLength(0);
-    expect(status(app, agent, next)).toBe('queued');
+    expect(status(app, agent, next)).toBe('pending');
     gate.resolve();
     expect((await pending).isError).not.toBe(true);
-    expect(status(app, agent, queued)).toBe('received');
-    await expect.poll(() => status(app, agent, next)).toBe('accepted');
+    expect(status(app, agent, queued)).toBe('seen');
+    await expect.poll(() => status(app, agent, next)).toBe('seen');
     const steer = native.calls.find((call) => call.method === 'turn/steer')!;
     expect((steer.params.input as { text: string }[])[0]!.text).toContain('Steer after image read');
   });
@@ -918,7 +915,7 @@ describe('image messaging runtime', () => {
     const { app, create, harness } = await fixture();
     const agent = await create('Reader', true);
     const native = await begin(app, harness, agent);
-    const room = app.isles.runtime.createGroup('user', { name: 'Paused', memberIds: [agent.id] });
+    const room = app.isles.runtime.createGroup('admin', { name: 'Paused', memberIds: [agent.id] });
     app.isles.runtime.updateChannel(room.id, { paused: true });
     const inboxImage = await upload(app, room.id, await sample('#123456'), 'inbox.png');
     await send(app, room.id, { imageIds: [inboxImage.id] });
@@ -933,7 +930,7 @@ describe('image messaging runtime', () => {
     });
     const message = await send(app, agent.channelId, { imageIds: [steerImage.id] });
     await materializeEntered.promise;
-    expect(status(app, agent, message)).toBe('steering');
+    expect(status(app, agent, message)).toBe('in_flight');
     const { client } = await connect(app, agent);
     const loadEntered = deferred();
     const loadGate = deferred();
@@ -949,11 +946,11 @@ describe('image messaging runtime', () => {
     });
     await loadEntered.promise;
     materializeGate.resolve();
-    await expect.poll(() => status(app, agent, message)).toBe('queued');
+    await expect.poll(() => status(app, agent, message)).toBe('pending');
     expect(native.calls.filter((call) => call.method === 'turn/steer')).toHaveLength(0);
     loadGate.resolve();
     expect((await pending).isError).not.toBe(true);
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
     expect(native.calls.filter((call) => call.method === 'turn/steer')).toHaveLength(1);
   });
 
@@ -961,7 +958,7 @@ describe('image messaging runtime', () => {
     const { app, create, harness } = await fixture();
     const agent = await create('Reader');
     await begin(app, harness, agent);
-    const room = app.isles.runtime.createGroup('user', { name: 'Review', memberIds: [agent.id] });
+    const room = app.isles.runtime.createGroup('admin', { name: 'Review', memberIds: [agent.id] });
     const image = await upload(app, room.id, await sample(), 'protected.png');
     const message = await send(app, room.id, { imageIds: [image.id] });
     const { client } = await connect(app, agent);
@@ -981,14 +978,14 @@ describe('image messaging runtime', () => {
     app.isles.runtime.removeMember(room.id, agent.id);
     gate.resolve();
     expect((await pending).isError).toBe(true);
-    expect(status(app, agent, message)).toBe('cancelled');
+    expect(status(app, agent, message)).toBe('dropped');
   });
 
   it('publishes immutable local snapshots with stable retries to another Agent', async () => {
     const { app, create, harness, root } = await fixture();
     const author = await create('Author');
     const reader = await create('Reader');
-    const room = app.isles.runtime.createGroup('user', {
+    const room = app.isles.runtime.createGroup('admin', {
       name: 'Review',
       memberIds: [author.id, reader.id],
     });
@@ -1002,7 +999,7 @@ describe('image messaging runtime', () => {
     const seq = (JSON.parse(blocks(sent)[0]!.text!) as { seq: number }).seq;
     const message = app.isles.store.listMessages(room.id).find((entry) => entry.seq === seq)!;
     expect(message).toMatchObject({
-      sender: 'agent',
+      senderKind: 'agent',
       senderId: author.id,
       body: '',
       images: [{ name: 'diagram.png' }],
@@ -1010,7 +1007,7 @@ describe('image messaging runtime', () => {
     const retry = await client.callTool({ name: 'send_message', arguments: args });
     expect(retry.isError).not.toBe(true);
     expect(JSON.parse(blocks(retry)[0]!.text!)).toEqual({ seq });
-    await expect.poll(() => status(app, reader, message)).toBe('accepted');
+    await expect.poll(() => status(app, reader, message)).toBe('seen');
     const turn = harness.latest(reader.id).calls.find((item) => item.method === 'turn/start')!;
     const input = turn.params.input as { type: string; text?: string; path?: string }[];
     const native = input.find((item) => item.type === 'localImage')!;
@@ -1046,7 +1043,7 @@ describe('image messaging runtime', () => {
       ).isError,
     ).toBe(true);
     expect(
-      app.isles.store.listMessages(room.id).filter((entry) => entry.sender === 'agent'),
+      app.isles.store.listMessages(room.id).filter((entry) => entry.senderKind === 'agent'),
     ).toHaveLength(1);
   });
 
@@ -1054,7 +1051,7 @@ describe('image messaging runtime', () => {
     const { app, create } = await fixture();
     const author = await create('Author');
     const reader = await create('Reader');
-    const room = app.isles.runtime.createGroup('user', {
+    const room = app.isles.runtime.createGroup('admin', {
       name: 'Review',
       memberIds: [author.id, reader.id],
     });
@@ -1079,7 +1076,7 @@ describe('image messaging runtime', () => {
     gate.resolve();
     expect((await pending).isError).toBe(true);
     expect(
-      app.isles.store.listMessages(room.id).filter((entry) => entry.sender === 'agent'),
+      app.isles.store.listMessages(room.id).filter((entry) => entry.senderKind === 'agent'),
     ).toEqual([]);
   });
 
@@ -1089,12 +1086,14 @@ describe('image messaging runtime', () => {
     const bytes = await sample();
     const image = await upload(app, agent.channelId, bytes, 'history.png');
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
-    await expect.poll(() => status(app, agent, message)).toBe('accepted');
+    await expect.poll(() => status(app, agent, message)).toBe('seen');
     harness.latest(agent.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     await close();
     const reopened = await open();
-    await expect.poll(() => reopened.app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect
+      .poll(() => reopened.app.isles.store.publicAgent(agent.id).onlineStatus)
+      .toBe('idle');
     const saved = reopened.app.isles.store
       .listMessages(agent.channelId)
       .find((entry) => entry.seq === message.seq)!;

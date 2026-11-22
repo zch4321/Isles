@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { messageKey, type Agent, type Channel, type Message } from '@isles/contracts';
+import {
+  messageKey,
+  type Agent,
+  type Channel,
+  type DeliveryStatus,
+  type Message,
+} from '@isles/contracts';
 import { ArrowDown, LoaderCircle } from '@lucide/vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import GroupAvatar from './GroupAvatar.vue';
@@ -7,7 +13,7 @@ import MessageItem from './MessageItem.vue';
 import ParticipantAvatar from './ParticipantAvatar.vue';
 import { Button } from '@/components/ui/button';
 import { senderName, type Directory } from '@/lib/channels';
-import { dateLabel, deliveryLabels, formatTime, sameDay } from '@/lib/format';
+import { dateLabel, deliveryLabel, deliveryLabels, formatTime, sameDay } from '@/lib/format';
 
 const props = defineProps<{
   channel: Channel;
@@ -25,36 +31,56 @@ const emit = defineEmits<{ openInspector: [] }>();
 
 const GROUP_WINDOW = 5 * 60_000;
 
-const nameOf = (message: Message) => senderName(message, props.directory);
+const nameOf = (message: Message) => senderName(message, props.channel);
 const excerpt = (message: Message) =>
   message.body.replace(/\s+/g, ' ').trim().slice(0, 80) || (message.images.length ? '[图片]' : '');
 
-// Worst state first; a group message settles once no member is still waiting for it.
-const pending = ['uncertain', 'failed', 'queued', 'submitting', 'steering'] as const;
-const groupLabels = {
-  uncertain: '待核对',
-  failed: '部分投递失败',
-  queued: '等待投递',
-  submitting: '处理中',
-  steering: '投递中',
+// Highlight the receipts that still need the most attention.
+const deliveryPriority = [
+  'unknown',
+  'rejected',
+  'pending',
+  'in_flight',
+  'folded',
+  'dropped',
+  'seen',
+] as const;
+const groupLabels: Partial<Record<DeliveryStatus, string>> = {
+  unknown: '待核对',
+  rejected: '部分投递失败',
+  pending: '等待投递',
 };
 function deliveryOf(message: Message) {
-  if (message.sender !== 'user' || !message.deliveries.length) return undefined;
-  if (props.channel.kind === 'private') {
-    const status = message.deliveries[0]!.status;
-    return { status, label: deliveryLabels[status] };
+  if (props.channel.platform === 'isles' && message.senderKind !== 'admin') return undefined;
+  const deliveries = message.deliveries ?? [];
+  if (!deliveries.length) {
+    const summary = message.readSummary;
+    if (!summary?.total) return undefined;
+    if (summary.needsAttention) return { status: 'unknown' as const, label: '需要处理' };
+    return summary.seen === summary.total
+      ? { status: 'seen' as const, label: '已送达' }
+      : { status: 'pending' as const, label: '待接收' };
   }
-  const status = pending.find((s) => message.deliveries.some((d) => d.status === s));
-  if (!status)
-    return message.deliveries.every((delivery) =>
-      ['accepted', 'received'].includes(delivery.status),
-    )
-      ? { status: 'accepted' as const, label: '已送达' }
-      : undefined;
-  const detail = message.deliveries
-    .map((d) => `${props.directory.get(d.agentId)?.name ?? 'Agent'}：${deliveryLabels[d.status]}`)
+  if (props.channel.kind === 'direct' && deliveries.length === 1) {
+    const delivery = deliveries[0]!;
+    return {
+      status: delivery.status,
+      mode: delivery.mode,
+      label: deliveryLabel(delivery),
+      detail: delivery.reason ?? undefined,
+    };
+  }
+  const status = deliveryPriority.find((state) =>
+    deliveries.some((delivery) => delivery.status === state),
+  );
+  if (!status) return undefined;
+  const detail = deliveries
+    .map((delivery) => {
+      const name = props.directory.get(delivery.agentId)?.name ?? 'Agent';
+      return `${name}：${deliveryLabel(delivery)}${delivery.reason ? ` · ${delivery.reason}` : ''}`;
+    })
     .join('\n');
-  return { status, label: groupLabels[status], detail };
+  return { status, label: groupLabels[status] ?? deliveryLabels[status], detail };
 }
 
 type Entry =
@@ -80,7 +106,7 @@ const entries = computed(() => {
         key: `date-${messageKey(message)}`,
         label: dateLabel(message.createdAt),
       });
-    if (message.sender === 'system') {
+    if (message.senderKind === 'system') {
       list.push({ kind: 'system', key: messageKey(message), message });
       previous = message;
       continue;
@@ -92,7 +118,7 @@ const entries = computed(() => {
       message,
       continued:
         !newDay &&
-        previous?.sender === message.sender &&
+        previous?.senderKind === message.senderKind &&
         previous.senderId === message.senderId &&
         Date.parse(message.createdAt) - Date.parse(previous.createdAt) < GROUP_WINDOW,
       // A reply to the message right above it is clear from position alone.
@@ -108,8 +134,16 @@ const entries = computed(() => {
   }
   return list;
 });
+const participantNames = computed(
+  () =>
+    new Map(
+      props.channel.members.map(({ participant }) => [participant.id, participant.displayName]),
+    ),
+);
 const mentionNames = (message: Message) =>
-  message.mentions.flatMap((id) => props.directory.get(id)?.name ?? []);
+  message.mentions.flatMap(
+    (id) => participantNames.value.get(id) ?? props.directory.get(id)?.name ?? [],
+  );
 
 const scroller = ref<HTMLElement>();
 const content = ref<HTMLElement>();
@@ -134,7 +168,12 @@ onBeforeUnmount(() => resizes.disconnect());
 watch(
   () => props.messages.at(-1),
   async (last, previous) => {
-    if (!last || (previous && messageKey(last) === messageKey(previous)) || last.sender !== 'user')
+    if (
+      !last ||
+      props.channel.platform !== 'isles' ||
+      (previous && messageKey(last) === messageKey(previous)) ||
+      last.senderKind !== 'admin'
+    )
       return;
     await nextTick();
     scrollToBottom();
@@ -207,9 +246,13 @@ const workingNames = computed(() => props.working.map((a) => a.name).join('、')
           v-else-if="!agent && !hasOlder"
           class="flex flex-col items-center pt-8 pb-4 text-center"
         >
-          <GroupAvatar :identity="channel.id" size="lg" />
+          <GroupAvatar v-if="channel.kind === 'group'" :identity="channel.id" size="lg" />
+          <ParticipantAvatar v-else :name="channel.name" :identity="channel.id" size="lg" />
           <h2 class="mt-4 text-base font-semibold">{{ channel.name }}</h2>
-          <p class="mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-3">
+          <p
+            v-if="channel.platform === 'isles' && channel.kind === 'group'"
+            class="mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-3"
+          >
             群里的每条消息都对全体成员可见，并唤醒其他成员参与讨论。用 @ 标明你特意对谁说，与单个
             Agent 的交流可以通过私聊进行。
           </p>
@@ -238,7 +281,9 @@ const workingNames = computed(() => props.working.map((a) => a.name).join('、')
             v-else
             :message="entry.message"
             :sender-name="nameOf(entry.message)"
-            :sender-identity="entry.message.sender === 'agent' ? entry.message.senderId : undefined"
+            :sender-identity="
+              entry.message.senderKind === 'admin' ? undefined : entry.message.senderId
+            "
             :continued="entry.continued"
             :reply="entry.reply"
             :mentions="mentionNames(entry.message)"

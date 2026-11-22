@@ -114,21 +114,22 @@ async function until(predicate: () => boolean, label: string) {
   const deadline = Date.now() + 240_000;
   while (Date.now() < deadline) {
     for (const agent of current().isles.store.listAgents()) {
-      if (agent.status === 'error') throw new Error(agent.error ?? `Agent ${agent.id} failed`);
+      if (agent.health === 'error') throw new Error(agent.error ?? `Agent ${agent.id} failed`);
     }
     if (predicate()) return;
     await sleep(150);
   }
   throw new Error(`Timed out: ${label}`);
 }
-const ready = (agent: Agent) => current().isles.store.publicAgent(agent.id).status === 'ready';
+const ready = (agent: Agent) => current().isles.store.publicAgent(agent.id).onlineStatus === 'idle';
 async function ask(agent: Agent, body: string, expected: string) {
   current().isles.runtime.send(agent.channelId, { body, clientId: randomUUID() });
   await until(
     () =>
       current()
         .isles.store.listMessages(agent.channelId)
-        .some((message) => message.sender === 'agent' && message.body === expected) && ready(agent),
+        .some((message) => message.senderKind === 'agent' && message.body === expected) &&
+      ready(agent),
     expected,
   );
 }
@@ -297,7 +298,7 @@ try {
   report.checks.push(
     'native rename, model and effort edit reloads AGENTS.md and retains original thread/workspace',
   );
-  const group = app.isles.runtime.createGroup('user', {
+  const group = app.isles.runtime.createGroup('admin', {
     name: 'Deletion acceptance',
     memberIds: [writer.id, reader.id],
   });
@@ -315,12 +316,12 @@ try {
     () =>
       app!.isles.store
         .agentDetail(reader.id)
-        .runs.some((run) => run.status === 'running' && run.turnId !== null),
+        .runs.some((run) => run.phase === 'running' && run.turnId !== null),
     'native turn accepted before deletion',
   );
   const deletedResponse = await app.inject({ method: 'DELETE', url: `/api/agents/${reader.id}` });
   assert.equal(deletedResponse.statusCode, 200);
-  assert.equal(deletedResponse.json().status, 'deleted');
+  assert.equal(deletedResponse.json().lifecycle, 'deleted');
   assert.equal(app.isles.store.publicAgent(reader.id).threadId, beforeEdit.threadId);
   assert.deepEqual(app.isles.store.memberIds(group.id), [writer.id]);
   assert.equal(app.isles.store.agentDetail(reader.id).runs[0]!.status, 'interrupted');
@@ -373,7 +374,7 @@ try {
   await until(() => ready(writer), 'surviving Agent restored');
   assert.equal(app.isles.store.publicAgent(writer.id).threadId, report.agents[0]!.threadId);
   const afterRestart = app.isles.store.publicAgent(reader.id);
-  assert.equal(afterRestart.status, 'deleted');
+  assert.equal(afterRestart.lifecycle, 'deleted');
   assert.equal(afterRestart.name, editedName);
   assert.equal(afterRestart.model, alternate.model);
   assert.equal(afterRestart.reasoningEffort, editedEffort);

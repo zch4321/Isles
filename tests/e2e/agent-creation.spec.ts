@@ -66,9 +66,9 @@ test('creates numbered Agent batches with independent sessions and continues pas
       await expect
         .poll(
           async () =>
-            (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.status,
+            (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.onlineStatus,
         )
-        .toBe('ready');
+        .toBe('idle');
       const detail = await (await page.request.get(`/api/agents/${agent.id}`)).json();
       expect(detail.agent).toMatchObject({
         model: 'test-model',

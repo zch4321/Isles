@@ -11,14 +11,18 @@ import {
 import type {
   Agent,
   AgentDetail,
+  Attention,
   Channel,
   ChannelDetail,
   ContextUsage,
+  Delivery,
   DeliveryStatus,
   IslesEvent,
   Message,
   MessageImage,
   MessageRef,
+  Participant,
+  PendingItem,
   QuestionAnswer,
   QuestionDefinition,
   Run,
@@ -27,11 +31,13 @@ import type {
   UserQuestion,
   UpdateChannel,
 } from '@isles/contracts';
+import type { SQL } from 'drizzle-orm';
 import {
   and,
   asc,
   desc,
   eq,
+  exists,
   gt,
   inArray,
   isNull,
@@ -42,39 +48,43 @@ import {
   or,
   sql,
 } from 'drizzle-orm';
-import { EventEmitter } from 'node:events';
+import { alias } from 'drizzle-orm/sqlite-core';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { HttpError } from '../errors.js';
+import { EventsBus } from '../core/events-bus.js';
 import { mergeWorkspacePaths } from '../runtime/workspace-paths.js';
 import type { IslesDatabase } from './database.js';
 import {
+  accounts,
+  ADMIN_ID,
   agents,
+  attention,
   channelMembers,
   channels,
   deliveries,
   events,
   imageAssets,
   messages,
+  outboundMessages,
+  participants,
   questions,
   runItems,
   runs,
   steerBatches,
+  SYSTEM_ID,
 } from './schema.js';
 
-export type AgentRecord = typeof agents.$inferSelect & {
-  channelId: string;
-  dangerFullAccess: boolean;
-};
+export { ADMIN_ID, SYSTEM_ID } from './schema.js';
+export type AgentRecord = typeof agents.$inferSelect & { channelId: string };
 export type ChannelRecord = typeof channels.$inferSelect;
 export type ImageRecord = MessageImage & { sha256: string };
+export type StoredMessage = Message & { deliveries: Delivery[] };
+type AgentState = Pick<AgentRecord, 'lifecycle' | 'control' | 'health' | 'error'>;
 type AgentUpdate = Partial<
   Pick<
     AgentRecord,
-    | 'status'
-    | 'desiredState'
     | 'threadId'
-    | 'error'
     | 'threadCreationAttempted'
     | 'canCreateGroups'
     | 'steerEnabled'
@@ -83,10 +93,11 @@ type AgentUpdate = Partial<
     | 'model'
     | 'reasoningEffort'
     | 'workspacePaths'
-  >
+  > &
+    AgentState
 >;
-export type Sender = { type: 'user' } | { type: 'agent'; id: string };
-/** 'user' or the ID of the acting Agent. */
+export type Sender = { type: 'admin' } | { type: 'agent'; id: string };
+/** The Admin ID or the ID of the acting Agent. */
 export type Actor = string;
 export interface NewAgent {
   harness: string;
@@ -110,21 +121,32 @@ export interface MessageInput {
 /** One channel's share of a merged input. */
 export interface ClaimedChannel {
   channel: ChannelRecord;
-  messages: Message[];
-  /** Earlier unread messages marked skipped instead of being submitted. */
+  messages: StoredMessage[];
+  /** Earlier unread messages folded into a single count. */
   skipped: number;
 }
 
+export type AttentionNotice =
+  | { channelId: string; level: 'mentions'; until: string; unread: number }
+  | { channelId: string; level: 'all'; restored: true; expiredAt: string };
+
 export interface ChatExportSnapshot {
-  channel: Pick<ChannelRecord, 'id' | 'kind' | 'name' | 'agentId'>;
+  channel: Pick<ChannelRecord, 'id' | 'platform' | 'kind' | 'name' | 'agentId'>;
   exportedAt: string;
-  agents: { id: string; name: string }[];
+  participants: Participant[];
   messages: Omit<Message, 'channelId' | 'clientId' | 'deliveries'>[];
 }
 
-// Each channel contributes its most recent unread messages, plus every unread mention.
 const RECENT_PER_CHANNEL = 10;
-const USER = 'user';
+const QUERY_CHUNK_SIZE = 500;
+const MAX_MUTE_MS = 24 * 60 * 60 * 1000;
+const PROBLEM_DELIVERY_STATUSES = ['rejected', 'unknown'] as const;
+const PROBLEM_OUTBOUND_STATUSES = ['failed', 'unknown'] as const;
+const deliveryReasons = {
+  dropped: '本轮执行结束，待投递消息已取消。',
+  rejected: '原生接口拒绝了输入。',
+  unknown: '请核对原生会话中的接收结果。',
+};
 const now = () => new Date().toISOString();
 
 /** Keep complete messages within the image budget in the caller's pagination direction. */
@@ -148,63 +170,60 @@ const deliveryMessageJoin = and(
   eq(deliveries.channelId, messages.channelId),
   eq(deliveries.seq, messages.seq),
 );
-function deliveryRefs(refs: MessageRef[]) {
+const repliedMessage = alias(messages, 'replied_message');
+function messageReferences(
+  refs: MessageRef[],
+  fields: typeof deliveries | typeof outboundMessages = deliveries,
+) {
   const channels = new Map<string, number[]>();
-  for (const ref of refs)
-    channels.set(ref.channelId, [...(channels.get(ref.channelId) ?? []), ref.seq]);
+  for (const ref of refs) {
+    const seqs = channels.get(ref.channelId);
+    if (seqs) seqs.push(ref.seq);
+    else channels.set(ref.channelId, [ref.seq]);
+  }
   return or(
     ...[...channels].map(([channelId, seqs]) =>
-      and(eq(deliveries.channelId, channelId), inArray(deliveries.seq, seqs)),
+      and(eq(fields.channelId, channelId), inArray(fields.seq, seqs)),
     ),
   );
 }
 
+const deliveryAddress = {
+  agentId: deliveries.agentId,
+  channelId: deliveries.channelId,
+  seq: deliveries.seq,
+};
+
 export class Store {
-  private emitter = new EventEmitter();
-  /** Native execution policy is Agent configuration, recorded by the existing event log. */
-  private executionAccess = new Map<string, boolean>();
+  private eventQueue: IslesEvent[] = [];
+  private publishing = false;
   constructor(
     readonly database: IslesDatabase,
     private workspaceDir: string,
-  ) {
-    for (const row of this.db
-      .select({ agentId: events.agentId, data: events.data })
-      .from(events)
-      .where(
-        and(
-          eq(events.type, 'agent'),
-          sql`json_type(${events.data}, '$.dangerFullAccess') in ('true', 'false')`,
-        ),
-      )
-      .orderBy(asc(events.id))
-      .all()) {
-      if (row.agentId)
-        this.executionAccess.set(
-          row.agentId,
-          (JSON.parse(row.data) as { dangerFullAccess: boolean }).dangerFullAccess,
-        );
-    }
-  }
-  private get db() {
+    readonly events = new EventsBus(),
+  ) {}
+  get db() {
     return this.database.db;
   }
 
   // Transactions are strictly synchronous; no RPC or model wait belongs here.
-  private change<T>(fn: () => T): T {
+  change<T>(fn: () => T): T {
+    if (this.database.sqlite.inTransaction) return this.database.sqlite.transaction(fn)();
     const cursor = this.cursor();
     const result = this.database.sqlite.transaction(fn)();
-    const committed = this.eventsAfter(cursor);
-    for (const event of committed)
-      if (
-        event.type === 'agent' &&
-        event.agentId &&
-        typeof event.data.dangerFullAccess === 'boolean'
-      )
-        this.executionAccess.set(event.agentId, event.data.dangerFullAccess);
-    for (const event of committed) this.emitter.emit('event', event);
+    for (const event of this.eventsAfter(cursor, -1)) this.eventQueue.push(event);
+    if (!this.publishing) {
+      this.publishing = true;
+      try {
+        for (const event of this.eventQueue) this.events.publish(event);
+      } finally {
+        this.eventQueue.length = 0;
+        this.publishing = false;
+      }
+    }
     return result;
   }
-  private event(
+  event(
     type: IslesEvent['type'],
     scope: { agentId?: string | null; channelId?: string | null },
     data: IslesEvent['data'],
@@ -237,8 +256,7 @@ export class Store {
       .map((r) => ({ ...r, data: JSON.parse(r.data) as IslesEvent['data'] }));
   }
   subscribe(listener: (event: IslesEvent) => void): () => void {
-    this.emitter.on('event', listener);
-    return () => this.emitter.off('event', listener);
+    return this.events.subscribe(listener);
   }
 
   // Agents
@@ -247,20 +265,83 @@ export class Store {
     const agent = this.db.select().from(agents).where(eq(agents.id, id)).get();
     const channel = this.db.select().from(channels).where(eq(channels.agentId, id)).get();
     if (!agent || !channel) throw new HttpError(404, 'Agent 不存在');
-    return {
-      ...agent,
-      channelId: channel.id,
-      dangerFullAccess: this.executionAccess.get(id) ?? false,
-    };
+    return { ...agent, channelId: channel.id };
   }
   publicAgent(id: string): Agent {
-    return agentSchema.parse(this.getAgent(id));
+    const agent = this.getAgent(id);
+    const onlineStatus = this.onlineStatus(agent);
+    return agentSchema.parse({
+      ...agent,
+      onlineStatus,
+      activeChannels: onlineStatus === 'busy' ? this.activeChannels(id) : [],
+    });
+  }
+  private onlineStatus(agent: AgentRecord): Agent['onlineStatus'] {
+    if (agent.lifecycle === 'creating' || agent.health === 'recovering') return 'starting';
+    if (agent.health === 'error') return 'needs_attention';
+    const problem = this.db
+      .select({ seq: deliveries.seq })
+      .from(deliveries)
+      .where(
+        and(
+          eq(deliveries.agentId, agent.id),
+          inArray(deliveries.status, PROBLEM_DELIVERY_STATUSES),
+        ),
+      )
+      .get();
+    const unknown = this.db
+      .select({ id: runs.id })
+      .from(runs)
+      .where(and(eq(runs.agentId, agent.id), eq(runs.status, 'unknown')))
+      .get();
+    if (problem || unknown) return 'needs_attention';
+    if (agent.control === 'stopped' || agent.lifecycle === 'deleted') return 'stopped';
+    const question = this.db
+      .select({ id: questions.id })
+      .from(questions)
+      .where(and(eq(questions.agentId, agent.id), eq(questions.status, 'pending')))
+      .get();
+    if (question) return 'waiting_for_user';
+    return this.hasActiveRun(agent.id) ? 'busy' : 'idle';
+  }
+  private activeChannels(agentId: string): Agent['activeChannels'] {
+    const rows = this.db
+      .select({ id: runs.id, refs: runs.inputRefs })
+      .from(runs)
+      .where(and(eq(runs.agentId, agentId), eq(runs.status, 'active')))
+      .all();
+    const channelIds = new Set(rows.flatMap((row) => row.refs.map((ref) => ref.channelId)));
+    for (const row of this.db
+      .selectDistinct({ channelId: deliveries.channelId })
+      .from(deliveries)
+      .where(
+        and(
+          inArray(
+            deliveries.runId,
+            rows.map((run) => run.id),
+          ),
+          inArray(deliveries.status, ['in_flight', 'seen']),
+          sql`${deliveries.steerId} is not null`,
+        ),
+      )
+      .all())
+      channelIds.add(row.channelId);
+    return this.db
+      .select({
+        id: channels.id,
+        platform: channels.platform,
+        kind: channels.kind,
+        name: channels.name,
+      })
+      .from(channels)
+      .where(inArray(channels.id, [...channelIds]))
+      .all();
   }
   listAgents(includeDeleted = false): Agent[] {
     return this.db
       .select({ id: agents.id })
       .from(agents)
-      .where(includeDeleted ? undefined : ne(agents.status, 'deleted'))
+      .where(includeDeleted ? undefined : ne(agents.lifecycle, 'deleted'))
       .orderBy(asc(agents.createdAt))
       .all()
       .map((r) => this.publicAgent(r.id));
@@ -294,53 +375,113 @@ export class Store {
   private insertAgent(input: NewAgent): AgentRecord {
     const id = randomUUID();
     const channelId = randomUUID();
-    const { dangerFullAccess = false, ...record } = input;
     const root = join(this.workspaceDir, 'agents', id);
+    const timestamp = now();
+    this.db
+      .insert(participants)
+      .values({
+        id,
+        kind: 'agent',
+        displayName: input.name,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      })
+      .run();
     this.db
       .insert(agents)
       .values({
         id,
-        ...record,
+        ...input,
         workspacePaths: this.validWorkspacePaths(input.workspacePaths ?? []),
-        status: 'creating',
+        lifecycle: 'creating',
+        health: 'recovering',
         workspace: join(root, 'workspace'),
-        createdAt: now(),
-        updatedAt: now(),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      })
+      .run();
+    this.db
+      .insert(accounts)
+      .values({
+        id: randomUUID(),
+        agentId: id,
+        platform: 'isles',
+        externalId: id,
+        displayName: input.name,
+        status: 'connected',
+        createdAt: timestamp,
+        updatedAt: timestamp,
       })
       .run();
     this.db
       .insert(channels)
       .values({
         id: channelId,
-        kind: 'private',
+        platform: 'isles',
+        kind: 'direct',
+        name: input.name,
         agentId: id,
-        createdBy: USER,
-        createdAt: now(),
-        updatedAt: now(),
+        createdBy: ADMIN_ID,
+        createdAt: timestamp,
+        updatedAt: timestamp,
       })
       .run();
     this.db
       .insert(channelMembers)
-      .values({ channelId, agentId: id, addedBy: USER, joinedAt: now() })
+      .values(
+        [ADMIN_ID, id].map((participantId) => ({
+          channelId,
+          participantId,
+          addedBy: ADMIN_ID,
+          joinedAt: timestamp,
+        })),
+      )
       .run();
-    this.event('agent', { agentId: id }, { status: 'creating', dangerFullAccess });
+    this.event(
+      'agent',
+      { agentId: id },
+      { lifecycle: 'creating', dangerFullAccess: input.dangerFullAccess ?? false },
+    );
     this.event('channel', { channelId }, { created: true });
-    return { ...this.getAgent(id), dangerFullAccess };
+    return this.getAgent(id);
   }
-  updateAgent(id: string, update: AgentUpdate) {
+  updateAgent(id: string, update: AgentUpdate): void {
     const record = { ...update };
-    delete record.dangerFullAccess;
     if (record.workspacePaths !== undefined)
       record.workspacePaths = this.validWorkspacePaths(record.workspacePaths);
     this.change(() => {
-      if (this.getAgent(id).status === 'deleted') throw new HttpError(410, '该 Agent 已删除');
+      const agent = this.getAgent(id);
+      if (agent.lifecycle === 'deleted') throw new HttpError(410, '该 Agent 已删除');
+      const timestamp = now();
       this.db
         .update(agents)
-        .set({ ...record, updatedAt: now() })
+        .set({ ...record, updatedAt: timestamp })
         .where(eq(agents.id, id))
         .run();
-      this.event('agent', { agentId: id }, update);
+      if (record.name !== undefined && record.name !== agent.name) {
+        this.db
+          .update(participants)
+          .set({ displayName: record.name, updatedAt: timestamp })
+          .where(eq(participants.id, id))
+          .run();
+        this.db
+          .update(accounts)
+          .set({ displayName: record.name, updatedAt: timestamp })
+          .where(and(eq(accounts.agentId, id), eq(accounts.platform, 'isles')))
+          .run();
+        this.db
+          .update(channels)
+          .set({ name: record.name, updatedAt: timestamp })
+          .where(eq(channels.id, agent.channelId))
+          .run();
+        this.event('channel', { channelId: agent.channelId }, { name: record.name });
+      }
+      this.event('agent', { agentId: id }, record);
     });
+  }
+  setAgentState(id: string, state: Partial<AgentState>): Agent {
+    this.updateAgent(id, state);
+    return this.publicAgent(id);
   }
   private validWorkspacePaths(paths: readonly string[]): string[] {
     const result = workspacePathsSchema.safeParse(paths);
@@ -357,7 +498,7 @@ export class Store {
     const changed: string[] = [];
     for (const id of new Set(agentIds)) {
       const agent = this.getAgent(id);
-      if (agent.status === 'deleted') continue;
+      if (agent.lifecycle === 'deleted') continue;
       const workspacePaths = this.validWorkspacePaths(
         mergeWorkspacePaths(agent.workspacePaths, paths),
       );
@@ -398,7 +539,7 @@ export class Store {
     usage: Omit<ContextUsage, 'sessionId' | 'updatedAt'> | null,
   ) {
     const agent = this.getAgent(id);
-    if (agent.status === 'deleted' || agent.threadId !== sessionId) return;
+    if (agent.lifecycle === 'deleted' || agent.threadId !== sessionId) return;
     if (usage === null) {
       this.change(() => this.event('agent', { agentId: id }, { contextUsage: null }));
       return;
@@ -411,35 +552,22 @@ export class Store {
   beginNewSession(id: string) {
     this.change(() => {
       const agent = this.getAgent(id);
-      if (agent.status === 'deleted') throw new HttpError(410, '该 Agent 已删除');
-      const cancelled = this.db
-        .update(deliveries)
-        .set({ status: 'cancelled', updatedAt: now() })
-        .where(
-          and(
-            eq(deliveries.agentId, id),
-            inArray(deliveries.status, ['queued', 'submitting', 'steering']),
-          ),
-        )
-        .returning({ channelId: deliveries.channelId })
-        .all();
+      if (agent.lifecycle === 'deleted') throw new HttpError(410, '该 Agent 已删除');
+      const reason = '新建会话已取消待投递消息。';
+      this.dropDeliveries(eq(deliveries.agentId, id), reason);
       // Pending deliveries retain their original session binding for later native receipts.
       for (const batch of this.db
         .select({ runId: steerBatches.runId })
         .from(steerBatches)
         .where(and(eq(steerBatches.agentId, id), eq(steerBatches.status, 'pending')))
         .all())
-        this.settlePendingSteers(batch.runId, 'cancelled', '新建会话操作已取消待投递消息。');
-      const expired = this.db
-        .update(questions)
-        .set({ status: 'expired' })
-        .where(and(eq(questions.agentId, id), eq(questions.status, 'pending')))
-        .returning({ id: questions.id })
-        .all();
+        this.settlePendingSteers(batch.runId, 'dropped', reason);
+      this.expirePendingQuestions(eq(questions.agentId, id));
       const update = {
         threadId: null,
         threadCreationAttempted: false,
-        status: 'creating' as const,
+        lifecycle: 'creating' as const,
+        health: 'recovering' as const,
         error: null,
       };
       this.db
@@ -457,9 +585,6 @@ export class Store {
           sessionReset: 'started',
         },
       );
-      for (const channelId of new Set(cancelled.map((d) => d.channelId)))
-        this.event('delivery', { agentId: id, channelId }, { status: 'cancelled' });
-      if (expired.length) this.event('question', { agentId: id }, { status: 'expired' });
     });
   }
   completeNewSession(id: string, previousSessionId: string | null) {
@@ -481,11 +606,12 @@ export class Store {
   deleteAgent(id: string): Agent {
     return this.change(() => {
       const agent = this.getAgent(id);
-      if (agent.status === 'deleted') return this.publicAgent(id);
-      const joined = this.channelsOf(id);
+      if (agent.lifecycle === 'deleted') return this.publicAgent(id);
+      const joined = this.listLabelChannels(id);
       const update = {
-        status: 'deleted' as const,
-        desiredState: 'stopped' as const,
+        lifecycle: 'deleted' as const,
+        control: 'stopped' as const,
+        health: 'ok' as const,
         canCreateGroups: false,
         error: null,
       };
@@ -494,51 +620,36 @@ export class Store {
         .set({ ...update, updatedAt: now() })
         .where(eq(agents.id, id))
         .run();
-      this.db.delete(channelMembers).where(eq(channelMembers.agentId, id)).run();
-      const cancelled = this.db
-        .update(deliveries)
-        .set({ status: 'cancelled', updatedAt: now() })
-        .where(
-          and(
-            eq(deliveries.agentId, id),
-            inArray(deliveries.status, ['queued', 'skipped', 'submitting', 'steering']),
-          ),
-        )
-        .returning({ channelId: deliveries.channelId })
-        .all();
+      this.db.delete(channelMembers).where(eq(channelMembers.participantId, id)).run();
+      this.db.delete(attention).where(eq(attention.agentId, id)).run();
+      this.db
+        .update(accounts)
+        .set({ status: 'disabled', deletedAt: now(), updatedAt: now() })
+        .where(and(eq(accounts.agentId, id), eq(accounts.platform, 'isles')))
+        .run();
+      const reason = 'Agent 已删除。';
+      this.dropDeliveries(eq(deliveries.agentId, id), reason);
       const interrupted = this.db
         .update(runs)
-        .set({ status: 'interrupted', finishedAt: now() })
-        .where(and(eq(runs.agentId, id), inArray(runs.status, ['starting', 'running', 'waiting'])))
+        .set({ status: 'interrupted', phase: null, finishedAt: now() })
+        .where(and(eq(runs.agentId, id), eq(runs.status, 'active')))
         .returning({ id: runs.id })
         .all();
-      const expired = this.db
-        .update(questions)
-        .set({ status: 'expired' })
-        .where(and(eq(questions.agentId, id), eq(questions.status, 'pending')))
-        .returning({ id: questions.id })
-        .all();
+      this.expirePendingQuestions(eq(questions.agentId, id));
       for (const batch of this.db
         .select({ runId: steerBatches.runId })
         .from(steerBatches)
         .where(and(eq(steerBatches.agentId, id), eq(steerBatches.status, 'pending')))
         .all())
-        this.settlePendingSteers(
-          batch.runId,
-          'cancelled',
-          'Agent 已删除，未确认的 steer 不再投递。',
-        );
+        this.settlePendingSteers(batch.runId, 'dropped', reason);
       this.event('agent', { agentId: id }, update);
       for (const channel of joined) {
-        if (channel.kind === 'group')
-          this.systemMessage(channel.id, `用户删除了 ${agent.name}，该 Agent 已退出群聊。`);
+        if (channel.platform === 'isles' && channel.kind === 'group')
+          this.systemMessage(channel.id, `Admin 删除了 ${agent.name}，该 Agent 已退出群聊。`);
         this.event('channel', { agentId: id, channelId: channel.id }, { members: 'removed' });
       }
-      for (const channelId of new Set(cancelled.map((d) => d.channelId)))
-        this.event('delivery', { agentId: id, channelId }, { status: 'cancelled' });
       for (const run of interrupted)
         this.event('run', { agentId: id }, { runId: run.id, status: 'interrupted' });
-      if (expired.length) this.event('question', { agentId: id }, { status: 'expired' });
       return this.publicAgent(id);
     });
   }
@@ -546,7 +657,7 @@ export class Store {
     return this.db.select({ name: agents.name }).from(agents).where(eq(agents.id, id)).get()?.name;
   }
   private actorName(actor: Actor) {
-    return actor === USER ? '用户' : (this.agentName(actor) ?? '未知 Agent');
+    return actor === ADMIN_ID ? 'Admin' : (this.agentName(actor) ?? '未知 Agent');
   }
 
   // Channels
@@ -556,9 +667,15 @@ export class Store {
     if (!channel) throw new HttpError(404, '频道不存在');
     return channel;
   }
+  requireIslesChannel(channelOrId: ChannelRecord | string): ChannelRecord {
+    const channel = typeof channelOrId === 'string' ? this.getChannel(channelOrId) : channelOrId;
+    if (channel.platform !== 'isles') throw new HttpError(403, '请在该外部平台发言');
+    return channel;
+  }
   private group(id: string): ChannelRecord {
     const channel = this.getChannel(id);
-    if (channel.kind !== 'group') throw new HttpError(400, '私聊不能修改名称或成员');
+    if (channel.platform !== 'isles' || channel.kind !== 'group')
+      throw new HttpError(400, '请选择 Isles 群聊');
     if (this.groupDeletedAt(id)) throw new HttpError(410, '群聊已删除');
     return channel;
   }
@@ -584,19 +701,25 @@ export class Store {
   }
   memberIds(channelId: string): string[] {
     return this.db
-      .select({ agentId: channelMembers.agentId })
+      .select({ agentId: channelMembers.participantId })
       .from(channelMembers)
-      .where(eq(channelMembers.channelId, channelId))
+      .innerJoin(agents, eq(channelMembers.participantId, agents.id))
+      .where(and(eq(channelMembers.channelId, channelId), ne(agents.lifecycle, 'deleted')))
       .orderBy(asc(channelMembers.joinedAt))
       .all()
       .map((r) => r.agentId);
   }
-  isMember(channelId: string, agentId: string) {
+  isMember(channelId: string, participantId: string) {
     return Boolean(
       this.db
         .select()
         .from(channelMembers)
-        .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.agentId, agentId)))
+        .where(
+          and(
+            eq(channelMembers.channelId, channelId),
+            eq(channelMembers.participantId, participantId),
+          ),
+        )
         .get(),
     );
   }
@@ -612,7 +735,20 @@ export class Store {
     return channelSchema.parse({
       ...channel,
       deletedAt: channel.kind === 'group' ? this.groupDeletedAt(id) : null,
-      memberIds: this.memberIds(id),
+      members: this.db
+        .select({
+          participant: {
+            id: participants.id,
+            kind: participants.kind,
+            displayName: participants.displayName,
+          },
+          accountId: channelMembers.accountId,
+        })
+        .from(channelMembers)
+        .innerJoin(participants, eq(channelMembers.participantId, participants.id))
+        .where(eq(channelMembers.channelId, id))
+        .orderBy(asc(channelMembers.joinedAt), asc(participants.id))
+        .all(),
       lastMessage: this.withDeliveries(last)[0] ?? null,
     });
   }
@@ -625,14 +761,33 @@ export class Store {
       .all()
       .map((r) => this.publicChannel(r.id));
   }
-  channelsOf(agentId: string): Channel[] {
+  listLabelChannels(agentId: string) {
     return this.db
-      .select({ id: channelMembers.channelId })
-      .from(channelMembers)
-      .innerJoin(channels, eq(channelMembers.channelId, channels.id))
-      .where(and(eq(channelMembers.agentId, agentId), this.liveChannel()))
-      .all()
-      .map((r) => this.publicChannel(r.id));
+      .select({
+        id: channels.id,
+        platform: channels.platform,
+        kind: channels.kind,
+        name: channels.name,
+        agentId: channels.agentId,
+      })
+      .from(channels)
+      .innerJoin(channelMembers, this.recipientMembership(agentId))
+      .where(this.liveChannel())
+      .orderBy(asc(channels.createdAt), asc(channels.id))
+      .all();
+  }
+  listLabelParticipants(): Participant[] {
+    return this.db
+      .select({
+        id: participants.id,
+        kind: participants.kind,
+        displayName: participants.displayName,
+      })
+      .from(participants)
+      .all();
+  }
+  channelsOf(agentId: string): Channel[] {
+    return this.listLabelChannels(agentId).map(({ id }) => this.publicChannel(id));
   }
   private existingAgents(ids: string[]) {
     const unique = [...new Set(ids)];
@@ -640,7 +795,7 @@ export class Store {
     const found = this.db
       .select({ id: agents.id })
       .from(agents)
-      .where(and(inArray(agents.id, unique), ne(agents.status, 'deleted')))
+      .where(and(inArray(agents.id, unique), ne(agents.lifecycle, 'deleted')))
       .all();
     if (found.length !== unique.length) throw new HttpError(400, '只能添加已有的 Agent');
     return unique;
@@ -651,7 +806,7 @@ export class Store {
     memberIds: string[],
     workspacePaths: string[] = [],
   ): Channel {
-    const members = this.existingAgents(actor === USER ? memberIds : [actor, ...memberIds]);
+    const members = this.existingAgents(actor === ADMIN_ID ? memberIds : [actor, ...memberIds]);
     const paths = this.validWorkspacePaths(workspacePaths);
     const id = randomUUID();
     this.change(() => {
@@ -659,6 +814,7 @@ export class Store {
         .insert(channels)
         .values({
           id,
+          platform: 'isles',
           kind: 'group',
           name,
           workspacePaths: paths,
@@ -667,11 +823,17 @@ export class Store {
           updatedAt: now(),
         })
         .run();
-      for (const agentId of members)
-        this.db
-          .insert(channelMembers)
-          .values({ channelId: id, agentId, addedBy: actor, joinedAt: now() })
-          .run();
+      this.db
+        .insert(channelMembers)
+        .values(
+          [ADMIN_ID, ...members].map((participantId) => ({
+            channelId: id,
+            participantId,
+            addedBy: actor,
+            joinedAt: now(),
+          })),
+        )
+        .run();
       this.appendAgentWorkspacePaths(members, paths);
       const names = members.map((m) => this.agentName(m)).join('、');
       this.systemMessage(
@@ -686,36 +848,28 @@ export class Store {
   deleteGroup(id: string): Channel {
     return this.change(() => {
       const channel = this.getChannel(id);
-      if (channel.kind !== 'group') throw new HttpError(400, '私聊不能删除');
+      if (channel.platform !== 'isles' || channel.kind !== 'group')
+        throw new HttpError(400, '请选择 Isles 群聊');
       if (this.groupDeletedAt(id)) return this.publicChannel(id);
-      this.systemMessage(id, '用户删除了群聊，聊天历史已保留。');
+      this.systemMessage(id, 'Admin 删除了群聊，聊天历史已保留。');
       this.db
         .update(channels)
         .set({ paused: true, updatedAt: now() })
         .where(eq(channels.id, id))
         .run();
       this.db.delete(channelMembers).where(eq(channelMembers.channelId, id)).run();
-      const cancelled = this.db
-        .update(deliveries)
-        .set({ status: 'cancelled', updatedAt: now() })
-        .where(
-          and(
-            eq(deliveries.channelId, id),
-            inArray(deliveries.status, ['queued', 'skipped', 'submitting', 'steering']),
-          ),
-        )
-        .returning({ agentId: deliveries.agentId })
-        .all();
+      this.db.delete(attention).where(eq(attention.channelId, id)).run();
+      this.dropDeliveries(eq(deliveries.channelId, id), '群聊已删除。');
       this.event('group_deleted', { channelId: id }, { paused: true });
-      for (const agentId of new Set(cancelled.map((d) => d.agentId)))
-        this.event('delivery', { agentId, channelId: id }, { status: 'cancelled' });
       return this.publicChannel(id);
     });
   }
   updateChannel(id: string, update: UpdateChannel) {
-    const channel = this.group(id);
+    const channel = this.getChannel(id);
+    if (update.name !== undefined || update.workspacePaths !== undefined) this.group(id);
+    else if (this.groupDeletedAt(id)) throw new HttpError(410, '群聊已删除');
     this.change(() => {
-      const set: Partial<ChannelRecord> = {};
+      const set: Partial<Pick<ChannelRecord, 'workspacePaths' | 'name' | 'paused'>> = {};
       if (update.workspacePaths !== undefined) {
         const paths = this.validWorkspacePaths(update.workspacePaths);
         if (JSON.stringify(paths) !== JSON.stringify(channel.workspacePaths)) {
@@ -728,15 +882,13 @@ export class Store {
       }
       if (update.name !== undefined && update.name !== channel.name) {
         set.name = update.name;
-        this.systemMessage(id, `用户将群名改为“${update.name}”。`);
+        this.systemMessage(id, `Admin 将群名改为“${update.name}”。`);
       }
       if (update.paused !== undefined && update.paused !== channel.paused) {
         set.paused = update.paused;
         this.systemMessage(
           id,
-          update.paused
-            ? '用户暂停了群讨论：新消息会保存，但暂不自动投递给任何 Agent；主动读取仍然可用。'
-            : '用户继续了群讨论。',
+          update.paused ? 'Admin 暂停了频道。新消息继续保存，可主动读取。' : 'Admin 恢复了频道。',
         );
       }
       if (!Object.keys(set).length) return;
@@ -752,7 +904,7 @@ export class Store {
   /** Returns the Agents that were actually added. */
   addMembers(id: string, actor: Actor, agentIds: string[]): string[] {
     const channel = this.group(id);
-    if (actor !== USER && !this.isMember(id, actor))
+    if (actor !== ADMIN_ID && !this.isMember(id, actor))
       throw new HttpError(403, '只能邀请 Agent 加入自己所在的群');
     const added = this.existingAgents(agentIds).filter((a) => !this.isMember(id, a));
     if (!added.length) return [];
@@ -760,7 +912,7 @@ export class Store {
       for (const agentId of added)
         this.db
           .insert(channelMembers)
-          .values({ channelId: id, agentId, addedBy: actor, joinedAt: now() })
+          .values({ channelId: id, participantId: agentId, addedBy: actor, joinedAt: now() })
           .run();
       this.appendAgentWorkspacePaths(added, channel.workspacePaths);
       this.systemMessage(
@@ -773,36 +925,64 @@ export class Store {
   }
   removeMember(id: string, agentId: string) {
     this.group(id);
-    if (!this.isMember(id, agentId)) throw new HttpError(404, '该 Agent 不在群中');
+    if (agentId === ADMIN_ID || !this.isMember(id, agentId))
+      throw new HttpError(404, '该 Agent 不在群中');
     this.change(() => {
       this.db
         .delete(channelMembers)
-        .where(and(eq(channelMembers.channelId, id), eq(channelMembers.agentId, agentId)))
+        .where(and(eq(channelMembers.channelId, id), eq(channelMembers.participantId, agentId)))
         .run();
-      // A removed member no longer receives anything still waiting for it here.
-      this.db
-        .update(deliveries)
-        .set({ status: 'cancelled', updatedAt: now() })
-        .where(
-          and(
-            eq(deliveries.channelId, id),
-            eq(deliveries.agentId, agentId),
-            inArray(deliveries.status, ['queued', 'skipped', 'submitting', 'steering']),
-          ),
-        )
-        .run();
-      this.systemMessage(id, `用户将 ${this.agentName(agentId)} 移出了群聊。`);
+      this.dropChannelDeliveries(id, agentId, 'Agent 已移出群聊。');
+      this.systemMessage(id, `Admin 将 ${this.agentName(agentId)} 移出了群聊。`);
       this.event('channel', { channelId: id }, { members: 'removed' });
+    });
+  }
+  dropChannelDeliveries(channelId: string, agentId: string, reason: string): void {
+    this.change(() => {
+      this.db
+        .delete(attention)
+        .where(and(eq(attention.channelId, channelId), eq(attention.agentId, agentId)))
+        .run();
+      this.dropDeliveries(
+        and(eq(deliveries.channelId, channelId), eq(deliveries.agentId, agentId)),
+        reason,
+      );
     });
   }
 
   // Messages
 
+  private deliveryEvents(
+    rows: (MessageRef & { agentId: string })[],
+    status: DeliveryStatus,
+    data: IslesEvent['data'] = {},
+  ) {
+    const affected = new Map<string, { agentId: string; channelId: string; seqs: number[] }>();
+    for (const { agentId, channelId, seq } of rows) {
+      const key = `${agentId}:${channelId}`;
+      const entry = affected.get(key) ?? { agentId, channelId, seqs: [] };
+      entry.seqs.push(seq);
+      affected.set(key, entry);
+    }
+    for (const { agentId, channelId, seqs } of affected.values())
+      this.event('delivery', { agentId, channelId }, { ...data, status, seqs });
+  }
+  private dropDeliveries(scope: SQL | undefined, reason: string): void {
+    if (!scope) throw new Error('Delivery cancellation requires a scope.');
+    const dropped = this.db
+      .update(deliveries)
+      .set({ status: 'dropped', reason, updatedAt: now() })
+      .where(and(scope, inArray(deliveries.status, ['pending', 'in_flight', 'folded'])))
+      .returning(deliveryAddress)
+      .all();
+    this.deliveryEvents(dropped, 'dropped', { reason });
+  }
+
   private writableChannel(channelId: string): ChannelRecord {
     const channel = this.getChannel(channelId);
     if (channel.kind === 'group' && this.groupDeletedAt(channelId))
       throw new HttpError(409, '群聊已删除，历史只读');
-    if (channel.kind === 'private' && this.getAgent(channel.agentId!).status === 'deleted')
+    if (channel.agentId && this.getAgent(channel.agentId).lifecycle === 'deleted')
       throw new HttpError(409, '该 Agent 已删除，私聊历史只读');
     return channel;
   }
@@ -858,7 +1038,7 @@ export class Store {
     const ids = [...new Set(rows.flatMap((row) => row.imageIds))];
     const images = new Map<string, MessageImage>();
     // Bound each query's parameter count for histories with many images.
-    for (let index = 0; index < ids.length; index += 900) {
+    for (let index = 0; index < ids.length; index += QUERY_CHUNK_SIZE) {
       for (const image of this.db
         .select({
           id: imageAssets.id,
@@ -871,7 +1051,7 @@ export class Store {
           createdAt: imageAssets.createdAt,
         })
         .from(imageAssets)
-        .where(inArray(imageAssets.id, ids.slice(index, index + 900)))
+        .where(inArray(imageAssets.id, ids.slice(index, index + QUERY_CHUNK_SIZE)))
         .all())
         images.set(image.id, image);
     }
@@ -894,16 +1074,28 @@ export class Store {
       return {
         channel: {
           id: channel.id,
+          platform: channel.platform,
           kind: channel.kind,
           name: channel.name,
           agentId: channel.agentId,
         },
         exportedAt,
-        agents: this.db.select({ id: agents.id, name: agents.name }).from(agents).all(),
+        participants: this.listLabelParticipants(),
         messages: this.withImages(rows).map(
-          ({ seq, sender, senderId, body, replyTo, mentions, images, createdAt }) => ({
+          ({
             seq,
-            sender,
+            senderKind,
+            senderName,
+            senderId,
+            body,
+            replyTo,
+            mentions,
+            images,
+            createdAt,
+          }) => ({
+            seq,
+            senderKind,
+            senderName,
             senderId,
             body,
             replyTo,
@@ -918,43 +1110,103 @@ export class Store {
 
   private withImages(rows: (typeof messages.$inferSelect)[]): Omit<Message, 'deliveries'>[] {
     const images = this.messageImages(rows);
-    return rows.map(({ imageIds, ...row }) => ({
-      ...row,
-      mentions: JSON.parse(row.mentions) as string[],
-      images: imageIds.map((id) => {
-        const image = images.get(id);
-        if (!image || image.channelId !== row.channelId)
-          throw new Error('Invalid image reference ' + id + ' in message ' + messageKey(row));
-        return image;
-      }),
-    }));
+    const senderIds = [...new Set(rows.map((row) => row.senderId))];
+    const senders = new Map<string, Participant>();
+    for (let index = 0; index < senderIds.length; index += QUERY_CHUNK_SIZE)
+      for (const sender of this.db
+        .select()
+        .from(participants)
+        .where(inArray(participants.id, senderIds.slice(index, index + QUERY_CHUNK_SIZE)))
+        .all())
+        senders.set(sender.id, sender);
+    return rows.map(({ imageIds, ...row }) => {
+      const sender = senders.get(row.senderId);
+      if (!sender) throw new Error('Missing message participant ' + row.senderId);
+      return {
+        ...row,
+        senderKind: sender.kind,
+        senderName: sender.displayName,
+        images: imageIds.map((id) => {
+          const image = images.get(id);
+          if (!image || image.channelId !== row.channelId)
+            throw new Error('Invalid image reference ' + id + ' in message ' + messageKey(row));
+          return image;
+        }),
+      };
+    });
   }
-  private withDeliveries(rows: (typeof messages.$inferSelect)[]): Message[] {
-    const byMessage = new Map<string, Message['deliveries']>();
-    if (rows.length)
-      for (const d of this.db
+  private withDeliveries(rows: (typeof messages.$inferSelect)[]): StoredMessage[] {
+    if (!rows.length) return [];
+    const byMessage = new Map<string, Delivery[]>();
+    const outbound = new Map<string, NonNullable<Message['outbound']>>();
+    for (let index = 0; index < rows.length; index += QUERY_CHUNK_SIZE) {
+      const page = rows.slice(index, index + QUERY_CHUNK_SIZE);
+      for (const { mode, channelId, seq, ...row } of this.db
         .select({
-          channelId: deliveries.channelId,
-          seq: deliveries.seq,
-          agentId: deliveries.agentId,
+          ...deliveryAddress,
+          mode: deliveries.mode,
           status: deliveries.status,
+          reason: deliveries.reason,
+          runId: deliveries.runId,
+          turnId: deliveries.turnId,
+          steerId: deliveries.steerId,
         })
         .from(deliveries)
-        .where(deliveryRefs(rows))
+        .where(messageReferences(page))
+        .all()) {
+        const key = messageKey({ channelId, seq });
+        const entries = byMessage.get(key) ?? [];
+        entries.push({ ...row, ...(mode !== null && { mode }) });
+        byMessage.set(key, entries);
+      }
+      for (const job of this.db
+        .select({
+          channelId: outboundMessages.channelId,
+          seq: outboundMessages.seq,
+          accountId: outboundMessages.accountId,
+          status: outboundMessages.status,
+          externalMessageIds: outboundMessages.externalMessageIds,
+          attempts: outboundMessages.attempts,
+          error: outboundMessages.error,
+        })
+        .from(outboundMessages)
+        .where(messageReferences(page, outboundMessages))
         .all())
-        byMessage.set(messageKey(d), [
-          ...(byMessage.get(messageKey(d)) ?? []),
-          { agentId: d.agentId, status: d.status },
-        ]);
-    return this.withImages(rows).map((row) => ({
-      ...row,
-      deliveries: byMessage.get(messageKey(row)) ?? [],
-    }));
+        outbound.set(messageKey(job), job);
+    }
+    return this.withImages(rows).map((row) => {
+      const key = messageKey(row);
+      const receipts = byMessage.get(key) ?? [];
+      const job = outbound.get(key);
+      return {
+        ...row,
+        deliveries: receipts,
+        ...(job && { outbound: job }),
+        ...(receipts.length > 0 && {
+          readSummary: {
+            total: receipts.length,
+            seen: receipts.filter((delivery) => delivery.status === 'seen').length,
+            needsAttention: receipts.filter(
+              (delivery) => delivery.status === 'unknown' || delivery.status === 'rejected',
+            ).length,
+          },
+        }),
+      };
+    });
+  }
+  getMessage(channelId: string, seq: number): StoredMessage {
+    const row = this.db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.channelId, channelId), eq(messages.seq, seq)))
+      .get();
+    if (!row) throw new HttpError(404, '消息不存在');
+    return this.withDeliveries([row])[0]!;
   }
   listMessages(
     channelId: string,
     query: { after?: number; before?: number; limit?: number } = {},
-  ): Message[] {
+  ): StoredMessage[] {
     this.getChannel(channelId);
     const predicates = [eq(messages.channelId, channelId)];
     if (query.after !== undefined) predicates.push(gt(messages.seq, query.after));
@@ -977,26 +1229,25 @@ export class Store {
     if (!refs.length) return;
     const updated = this.db
       .update(deliveries)
-      .set({ status: 'received', updatedAt: now() })
+      .set({ status: 'seen', mode: 'mcp', reason: null, updatedAt: now() })
       .where(
         and(
           eq(deliveries.agentId, agentId),
-          deliveryRefs(refs),
-          inArray(deliveries.status, ['queued', 'skipped']),
+          messageReferences(refs),
+          inArray(deliveries.status, ['pending', 'folded']),
         ),
       )
-      .returning({ channelId: deliveries.channelId })
+      .returning(deliveryAddress)
       .all();
-    for (const channelId of new Set(updated.map((d) => d.channelId)))
-      this.event('delivery', { agentId, channelId }, { status: 'received' });
+    this.deliveryEvents(updated, 'seen', { mode: 'mcp' });
   }
   markMessagesReceived(agentId: string, refs: MessageRef[]) {
     this.change(() => this.recordReceipt(agentId, refs));
   }
-  /** Pull queued messages into the current native turn; pagination never discards unread. */
+  /** Pull pending messages into the current native turn. */
   receiveMessages(
     agentId: string,
-    query: { channelId?: string | undefined; limit: number },
+    query: { channelId?: string | undefined; platform?: string | undefined; limit: number },
     acknowledge = true,
   ): { input: ClaimedChannel[]; hasMore: boolean } {
     return this.change(() => {
@@ -1007,14 +1258,15 @@ export class Store {
         .innerJoin(channels, eq(deliveries.channelId, channels.id))
         .innerJoin(
           channelMembers,
-          and(eq(channelMembers.channelId, channels.id), eq(channelMembers.agentId, agentId)),
+          and(eq(channelMembers.channelId, channels.id), eq(channelMembers.participantId, agentId)),
         )
         .where(
           and(
             eq(deliveries.agentId, agentId),
-            eq(deliveries.status, 'queued'),
+            eq(deliveries.status, 'pending'),
             this.liveChannel(),
             query.channelId === undefined ? undefined : eq(channels.id, query.channelId),
+            query.platform === undefined ? undefined : eq(channels.platform, query.platform),
           ),
         )
         .orderBy(asc(messages.createdAt), asc(channels.id), asc(messages.seq))
@@ -1040,61 +1292,96 @@ export class Store {
       return { input: [...byChannel.values()], hasMore: rows.length > page.length };
     });
   }
-  private insertMessage(
+  /** Persist trusted Core input within a transaction. */
+  insertMessage(
     channelId: string,
-    sender: { type: 'user' | 'agent' | 'system'; id: string },
-    input: MessageInput & { mentions: string[] },
+    senderId: string,
+    input: MessageInput,
+    recipients: string[],
+  ): StoredMessage {
+    return this.change(() => {
+      const seq = this.db
+        .update(channels)
+        .set({ nextMessageSeq: sql`${channels.nextMessageSeq} + 1` })
+        .where(eq(channels.id, channelId))
+        .returning({ seq: sql<number>`${channels.nextMessageSeq} - 1` })
+        .get()!.seq;
+      const message = {
+        channelId,
+        seq,
+        senderId,
+        body: input.body,
+        clientId: input.clientId,
+        replyTo: input.replyTo ?? null,
+        mentions: input.mentions ?? [],
+        imageIds: input.imageIds ?? [],
+        createdAt: now(),
+      };
+      this.db.insert(messages).values(message).run();
+      const channel = this.getChannel(channelId);
+      this.event('message', { channelId, agentId: channel.agentId }, { seq, senderId });
+      this.addMessageDeliveries(message, recipients);
+      return this.withDeliveries([message])[0]!;
+    });
+  }
+  addMessageDelivery(channelId: string, seq: number, agentId: string): boolean {
+    return this.change(() => {
+      const message = this.db
+        .select({ senderId: messages.senderId })
+        .from(messages)
+        .where(and(eq(messages.channelId, channelId), eq(messages.seq, seq)))
+        .get();
+      if (!message) throw new Error('Delivery requires an existing message.');
+      return this.addMessageDeliveries({ channelId, seq, ...message }, [agentId]) > 0;
+    });
+  }
+  private addMessageDeliveries(
+    message: MessageRef & { senderId: string },
+    agentIds: string[],
+  ): number {
+    const recipients = [...new Set(agentIds)].filter((agentId) => agentId !== message.senderId);
+    if (!recipients.length) return 0;
+    const { seq, channelId } = message;
+    const updatedAt = now();
+    const inserted = this.db
+      .insert(deliveries)
+      .values(
+        recipients.map((agentId) => ({
+          seq,
+          agentId,
+          channelId,
+          status: 'pending' as const,
+          updatedAt,
+        })),
+      )
+      .onConflictDoNothing()
+      .returning(deliveryAddress)
+      .all();
+    this.deliveryEvents(inserted, 'pending');
+    return inserted.length;
+  }
+  systemMessage(
+    channelId: string,
+    body: string,
+    recipientIds: string[] = this.memberIds(channelId),
   ) {
-    const seq = this.db
-      .update(channels)
-      .set({ nextMessageSeq: sql`${channels.nextMessageSeq} + 1` })
-      .where(eq(channels.id, channelId))
-      .returning({ seq: sql<number>`${channels.nextMessageSeq} - 1` })
-      .get()!.seq;
-    const message = {
-      channelId,
-      seq,
-      sender: sender.type,
-      senderId: sender.id,
-      body: input.body,
-      clientId: input.clientId,
-      replyTo: input.replyTo ?? null,
-      mentions: JSON.stringify(input.mentions),
-      imageIds: input.imageIds ?? [],
-      createdAt: now(),
-    };
-    this.db.insert(messages).values(message).run();
-    // Every member except the sender receives it, whatever the mentions say.
-    for (const agentId of this.memberIds(channelId))
-      if (sender.type !== 'agent' || agentId !== sender.id)
-        this.db
-          .insert(deliveries)
-          .values({
-            seq,
-            agentId,
-            channelId,
-            status: 'queued',
-            updatedAt: now(),
-          })
-          .run();
-    const channel = this.getChannel(channelId);
-    this.event('message', { channelId, agentId: channel.agentId }, { seq });
-    return message;
+    return this.insertMessage(channelId, SYSTEM_ID, { body, clientId: randomUUID() }, recipientIds);
   }
-  private systemMessage(channelId: string, body: string) {
-    this.insertMessage(
-      channelId,
-      { type: 'system', id: 'system' },
-      { body, clientId: randomUUID(), mentions: [] },
-    );
-  }
-  saveMessage(channelId: string, sender: Sender, input: MessageInput): Message {
+  saveMessage(channelId: string, sender: Sender, input: MessageInput): StoredMessage {
     return this.change(() => {
       const channel = this.writableChannel(channelId);
-      const senderId = sender.type === 'user' ? USER : sender.id;
+      const senderId = sender.type === 'admin' ? ADMIN_ID : sender.id;
+      if (sender.type === 'admin') this.requireIslesChannel(channel);
       if (sender.type === 'agent' && !this.isMember(channelId, sender.id))
         throw new HttpError(403, '只能在自己所在的频道发言');
-      const members = new Set(this.memberIds(channelId));
+      const members = new Set(
+        this.db
+          .select({ id: channelMembers.participantId })
+          .from(channelMembers)
+          .where(eq(channelMembers.channelId, channelId))
+          .all()
+          .map((row) => row.id),
+      );
       const mentions = [...new Set(input.mentions ?? [])].filter((m) => m !== senderId);
       if (mentions.some((m) => !members.has(m))) throw new HttpError(400, '只能 @ 该频道的成员');
       const imageIds = input.imageIds ?? [];
@@ -1113,7 +1400,6 @@ export class Store {
         .where(
           and(
             eq(messages.channelId, channelId),
-            eq(messages.sender, sender.type),
             eq(messages.senderId, senderId),
             eq(messages.clientId, input.clientId),
           ),
@@ -1123,7 +1409,7 @@ export class Store {
         if (
           existing.body !== input.body ||
           existing.replyTo !== (input.replyTo ?? null) ||
-          existing.mentions !== JSON.stringify(mentions) ||
+          JSON.stringify(existing.mentions) !== JSON.stringify(mentions) ||
           JSON.stringify(existing.imageIds) !== JSON.stringify(imageIds)
         )
           throw new HttpError(409, '去重标识已用于不同内容');
@@ -1138,18 +1424,168 @@ export class Store {
         if (!parent || parent.channelId !== channel.id)
           throw new HttpError(400, '只能回复同一频道中的消息');
       }
-      const message = this.insertMessage(
+      return this.insertMessage(
         channelId,
-        { type: sender.type, id: senderId },
+        senderId,
         { ...input, mentions, imageIds },
+        this.memberIds(channelId),
       );
-      return this.withDeliveries([message])[0]!;
     });
   }
 
   // Scheduling
 
-  /** Include parked group messages as well as admissions whose outcome is still pending. */
+  getAttention(agentId: string, channelId: string): Attention {
+    const row = this.db
+      .select()
+      .from(attention)
+      .where(and(eq(attention.agentId, agentId), eq(attention.channelId, channelId)))
+      .get();
+    const until = row?.until && row.until > now() ? row.until : null;
+    return {
+      agentId,
+      channelId,
+      level: until ? 'mentions' : 'all',
+      until,
+      updatedBy: row?.updatedBy ?? 'admin',
+    };
+  }
+  listAttention(agentId: string): Attention[] {
+    return this.listLabelChannels(agentId).map(({ id }) => this.getAttention(agentId, id));
+  }
+  setAttention(
+    agentId: string,
+    channelId: string,
+    level: Attention['level'],
+    until?: string | null,
+    updatedBy: Attention['updatedBy'] = 'admin',
+  ): Attention {
+    return this.change(() => {
+      const channel = this.getChannel(channelId);
+      this.getAgent(agentId);
+      if (!this.isMember(channelId, agentId) || this.groupDeletedAt(channelId))
+        throw new HttpError(403, '请选择该 Agent 所在的频道');
+      const time = Date.now();
+      const expiry = until ? Date.parse(until) : NaN;
+      if (level === 'mentions') {
+        if (channel.kind === 'direct') throw new HttpError(400, '私聊始终接收全部消息');
+        if (!Number.isFinite(expiry) || expiry <= time || expiry - time > MAX_MUTE_MS)
+          throw new HttpError(400, '请设置未来 24 小时内的免打扰到期时间');
+      }
+      const updatedAt = new Date(time).toISOString();
+      this.restoreExpiredAttention(updatedAt);
+      const setting = {
+        level,
+        until: level === 'mentions' ? new Date(expiry).toISOString() : null,
+        updatedBy,
+      };
+      this.db
+        .insert(attention)
+        .values({ ...setting, channelId, agentId, updatedAt })
+        .onConflictDoUpdate({
+          target: [attention.channelId, attention.agentId],
+          set: { ...setting, updatedAt },
+        })
+        .run();
+      this.event('attention', { agentId, channelId }, setting);
+      return { channelId, agentId, ...setting };
+    });
+  }
+  nextAttentionExpiry(): string | null {
+    return (
+      this.db
+        .select({ until: attention.until })
+        .from(attention)
+        .where(eq(attention.level, 'mentions'))
+        .orderBy(asc(attention.until))
+        .limit(1)
+        .get()?.until ?? null
+    );
+  }
+  restoreExpiredAttention(at = now()): void {
+    if (
+      !this.db
+        .select({ agentId: attention.agentId })
+        .from(attention)
+        .where(and(eq(attention.level, 'mentions'), lte(attention.until, at)))
+        .get()
+    )
+      return;
+    this.change(() => {
+      const expired = this.db
+        .update(attention)
+        .set({ level: 'all', until: null, restoredAt: sql`${attention.until}`, updatedAt: at })
+        .where(and(eq(attention.level, 'mentions'), lte(attention.until, at)))
+        .returning({ agentId: attention.agentId, channelId: attention.channelId })
+        .all();
+      for (const scope of expired)
+        this.event('attention', scope, { level: 'all', until: null, restored: true });
+    });
+  }
+  attentionNotices(agentId: string): AttentionNotice[] {
+    const at = now();
+    const rows = this.db
+      .select()
+      .from(attention)
+      .innerJoin(channels, eq(attention.channelId, channels.id))
+      .innerJoin(
+        channelMembers,
+        and(eq(channelMembers.channelId, channels.id), eq(channelMembers.participantId, agentId)),
+      )
+      .where(and(eq(attention.agentId, agentId), this.liveChannel()))
+      .orderBy(asc(channels.createdAt), asc(channels.id))
+      .all();
+    const notices: AttentionNotice[] = [];
+    for (const { attention: row } of rows) {
+      const { channelId, until } = row;
+      const expiredAt = until && until <= at ? until : row.restoredAt;
+      if (expiredAt) notices.push({ channelId, level: 'all', restored: true, expiredAt });
+      if (until && until > at)
+        notices.push({
+          channelId,
+          level: 'mentions',
+          until,
+          unread: this.unreadCount(agentId, channelId),
+        });
+    }
+    return notices;
+  }
+  acknowledgeAttention(agentId: string, notices: AttentionNotice[]): void {
+    this.change(() => {
+      this.restoreExpiredAttention();
+      for (const notice of notices) {
+        if (notice.level === 'mentions') continue;
+        this.db
+          .update(attention)
+          .set({ restoredAt: null })
+          .where(
+            and(
+              eq(attention.agentId, agentId),
+              eq(attention.channelId, notice.channelId),
+              eq(attention.restoredAt, notice.expiredAt),
+            ),
+          )
+          .run();
+      }
+    });
+  }
+  unreadCount(agentId: string, channelId: string): number {
+    return this.db
+      .select({ count: sql<number>`count(*)` })
+      .from(deliveries)
+      .innerJoin(messages, deliveryMessageJoin)
+      .where(
+        and(
+          eq(deliveries.agentId, agentId),
+          eq(deliveries.channelId, channelId),
+          eq(deliveries.status, 'pending'),
+          ne(messages.senderId, SYSTEM_ID),
+        ),
+      )
+      .get()!.count;
+  }
+
+  /** Include pending messages in paused channels and native admissions in flight. */
   pendingMessageCount(agentId: string): number {
     return this.db
       .select({ count: sql<number>`count(*)` })
@@ -1159,9 +1595,9 @@ export class Store {
       .where(
         and(
           eq(deliveries.agentId, agentId),
-          inArray(deliveries.status, ['queued', 'submitting', 'steering']),
+          inArray(deliveries.status, ['pending', 'in_flight']),
           this.liveChannel(),
-          ne(messages.sender, 'system'),
+          ne(messages.senderId, SYSTEM_ID),
         ),
       )
       .get()!.count;
@@ -1171,14 +1607,50 @@ export class Store {
       this.db
         .select({ id: runs.id })
         .from(runs)
-        .where(
-          and(eq(runs.agentId, agentId), inArray(runs.status, ['starting', 'running', 'waiting'])),
-        )
+        .where(and(eq(runs.agentId, agentId), eq(runs.status, 'active')))
         .limit(1)
         .get(),
     );
   }
-  /** Unread user or Agent messages in unpaused channels; system notices never wake anyone. */
+  private priorityMessage(agentId: string) {
+    return sql<boolean>`(
+      ${channels.kind} = 'direct'
+      or ${messages.senderId} in (${ADMIN_ID}, ${SYSTEM_ID})
+      or exists (select 1 from json_each(${messages.mentions}) where value = ${agentId})
+      or ${exists(
+        this.db
+          .select({ seq: repliedMessage.seq })
+          .from(repliedMessage)
+          .where(
+            and(
+              eq(repliedMessage.channelId, messages.channelId),
+              eq(repliedMessage.seq, messages.replyTo),
+              eq(repliedMessage.senderId, agentId),
+            ),
+          ),
+      )}
+    )`;
+  }
+  private automaticEligibility(priority: SQL, at: string) {
+    return and(
+      eq(channels.paused, false),
+      this.liveChannel(),
+      or(
+        priority,
+        sql`not coalesce(${attention.level} = 'mentions' and ${attention.until} > ${at}, 0)`,
+      ),
+    );
+  }
+  private recipientMembership(agentId: string) {
+    return and(
+      eq(channelMembers.channelId, channels.id),
+      eq(channelMembers.participantId, agentId),
+    );
+  }
+  private attentionSetting(agentId: string) {
+    return and(eq(attention.channelId, channels.id), eq(attention.agentId, agentId));
+  }
+  /** Return whether pending input warrants waking this Agent. */
   hasPendingMessages(agentId: string): boolean {
     return Boolean(
       this.db
@@ -1186,62 +1658,64 @@ export class Store {
         .from(deliveries)
         .innerJoin(messages, deliveryMessageJoin)
         .innerJoin(channels, eq(deliveries.channelId, channels.id))
+        .innerJoin(channelMembers, this.recipientMembership(agentId))
+        .leftJoin(attention, this.attentionSetting(agentId))
         .where(
           and(
             eq(deliveries.agentId, agentId),
-            eq(deliveries.status, 'queued'),
-            eq(channels.paused, false),
-            this.liveChannel(),
-            ne(messages.sender, 'system'),
+            eq(deliveries.status, 'pending'),
+            this.automaticEligibility(this.priorityMessage(agentId), now()),
+            ne(messages.senderId, SYSTEM_ID),
           ),
         )
         .limit(1)
         .get(),
     );
   }
-  /** Read only queued deliveries; initial turns and steering share the same trim policy. */
-  private selectQueued(agentId: string) {
+  /** Initial turns and steering share the same selection and folding policy. */
+  private selectAutomaticInput(agentId: string) {
+    const at = now();
+    this.restoreExpiredAttention(at);
+    const priority = this.priorityMessage(agentId);
     const rows = this.db
-      .select({ message: messages, channel: channels })
+      .select({ message: messages, channel: channels, priority })
       .from(deliveries)
       .innerJoin(messages, deliveryMessageJoin)
       .innerJoin(channels, eq(deliveries.channelId, channels.id))
-      .innerJoin(
-        channelMembers,
-        and(eq(channelMembers.channelId, channels.id), eq(channelMembers.agentId, agentId)),
-      )
+      .innerJoin(channelMembers, this.recipientMembership(agentId))
+      .leftJoin(attention, this.attentionSetting(agentId))
       .where(
         and(
           eq(deliveries.agentId, agentId),
-          eq(deliveries.status, 'queued'),
-          eq(channels.paused, false),
-          this.liveChannel(),
+          eq(deliveries.status, 'pending'),
+          this.automaticEligibility(priority, at),
         ),
       )
       .orderBy(asc(channels.createdAt), asc(messages.seq))
       .all();
-    if (!rows.length) return undefined;
+    if (!rows.some(({ message }) => message.senderId !== SYSTEM_ID)) return undefined;
     const byChannel = new Map<string, { channel: ChannelRecord; rows: typeof rows }>();
     for (const row of rows) {
       const entry = byChannel.get(row.channel.id) ?? { channel: row.channel, rows: [] };
       entry.rows.push(row);
       byChannel.set(row.channel.id, entry);
     }
-    const included: MessageRef[] = [];
+    const included: (typeof messages.$inferSelect)[] = [];
     const skipped: MessageRef[] = [];
     const claims: { channel: ChannelRecord; refs: MessageRef[]; skipped: number }[] = [];
     const images = this.messageImages(rows.map((row) => row.message));
     let imageBytes = 0;
     let budgetFull = false;
     for (const { channel, rows: unread } of byChannel.values()) {
-      const refs: MessageRef[] = [];
+      const refs: (typeof messages.$inferSelect)[] = [];
       const skippedHere: MessageRef[] = [];
-      unread.forEach(({ message }, index) => {
-        const addressed =
-          channel.kind === 'private'
-            ? message.sender === 'user'
-            : (JSON.parse(message.mentions) as string[]).includes(agentId);
-        if (addressed || index >= unread.length - RECENT_PER_CHANNEL) {
+      const cutoff =
+        unread.filter(({ message }) => message.senderId !== SYSTEM_ID).length - RECENT_PER_CHANNEL;
+      let messageIndex = 0;
+      unread.forEach(({ message, priority }) => {
+        const recent = messageIndex >= cutoff;
+        if (message.senderId !== SYSTEM_ID) messageIndex++;
+        if (priority || recent) {
           const size = message.imageIds.reduce((total, id) => {
             const image = images.get(id);
             if (!image || image.channelId !== channel.id)
@@ -1260,33 +1734,48 @@ export class Store {
           skippedHere.push(message);
         }
       });
-      // Keep the channel's older messages queued until at least one of its messages is claimed.
+      // Fold older unread only when the channel contributes messages to this input.
       if (!refs.length) continue;
       included.push(...refs);
       skipped.push(...skippedHere);
       claims.push({ channel, refs, skipped: skippedHere.length });
     }
-    return { rows, included, skipped, claims };
+    return { included, skipped, claims };
   }
   private markClaim(
     agentId: string,
     refs: MessageRef[],
-    set: Partial<typeof deliveries.$inferInsert>,
+    set: Partial<typeof deliveries.$inferInsert> & { status: DeliveryStatus },
   ) {
-    if (refs.length)
-      this.db
-        .update(deliveries)
-        .set({ ...set, updatedAt: now() })
-        .where(
-          and(eq(deliveries.agentId, agentId), eq(deliveries.status, 'queued'), deliveryRefs(refs)),
-        )
-        .run();
+    const changed: (MessageRef & { agentId: string })[] = [];
+    for (let index = 0; index < refs.length; index += QUERY_CHUNK_SIZE) {
+      const page = refs.slice(index, index + QUERY_CHUNK_SIZE);
+      changed.push(
+        ...this.db
+          .update(deliveries)
+          .set({ ...set, updatedAt: now() })
+          .where(
+            and(
+              eq(deliveries.agentId, agentId),
+              eq(deliveries.status, 'pending'),
+              messageReferences(page),
+            ),
+          )
+          .returning(deliveryAddress)
+          .all(),
+      );
+    }
+    this.deliveryEvents(changed, set.status, {
+      runId: set.runId ?? undefined,
+      steerId: set.steerId ?? undefined,
+      mode: set.mode ?? undefined,
+    });
   }
   private claimedInput(
-    selection: NonNullable<ReturnType<Store['selectQueued']>>,
+    selection: NonNullable<ReturnType<Store['selectAutomaticInput']>>,
   ): ClaimedChannel[] {
     const messagesByKey = new Map(
-      this.withDeliveries(selection.rows.map((r) => r.message)).map((m) => [messageKey(m), m]),
+      this.withDeliveries(selection.included).map((m) => [messageKey(m), m]),
     );
     return selection.claims.map((claim) => ({
       channel: claim.channel,
@@ -1297,7 +1786,7 @@ export class Store {
   /** Atomically claim one initial input using the same policy as in-turn steering. */
   startRun(agentId: string, threadId: string): { run: Run; input: ClaimedChannel[] } | undefined {
     return this.change(() => {
-      const selection = this.selectQueued(agentId);
+      const selection = this.selectAutomaticInput(agentId);
       if (!selection) return undefined;
       const id = randomUUID();
       this.db
@@ -1307,15 +1796,14 @@ export class Store {
           agentId,
           threadId,
           inputRefs: selection.included.map(({ channelId, seq }) => ({ channelId, seq })),
-          status: 'starting',
+          status: 'active',
+          phase: 'starting',
           createdAt: now(),
         })
         .run();
-      this.markClaim(agentId, selection.included, { status: 'submitting', runId: id });
-      this.markClaim(agentId, selection.skipped, { status: 'skipped' });
-      this.event('run', { agentId }, { runId: id });
-      for (const claim of selection.claims)
-        this.event('delivery', { agentId, channelId: claim.channel.id }, { runId: id });
+      this.markClaim(agentId, selection.included, { status: 'in_flight', mode: 'turn', runId: id });
+      this.markClaim(agentId, selection.skipped, { status: 'folded', runId: id });
+      this.event('run', { agentId }, { runId: id, status: 'active', phase: 'starting' });
       return {
         run: this.getRun(id),
         input: this.claimedInput(selection),
@@ -1343,7 +1831,8 @@ export class Store {
           agentId,
           threadId: sessionId,
           turnId,
-          status: 'running',
+          status: 'active',
+          phase: 'running',
           createdAt: now(),
         })
         .run();
@@ -1361,16 +1850,17 @@ export class Store {
       const run = this.db.select().from(runs).where(eq(runs.id, runId)).get();
       if (
         !agent.steerEnabled ||
-        agent.desiredState !== 'running' ||
-        agent.status !== 'running' ||
+        agent.control !== 'running' ||
+        agent.lifecycle !== 'active' ||
+        agent.health !== 'ok' ||
         !run ||
         run.agentId !== agentId ||
         run.turnId !== turnId ||
-        run.finishedAt ||
-        !['running', 'waiting'].includes(run.status)
+        run.status !== 'active' ||
+        run.phase === 'starting'
       )
         return undefined;
-      const selection = this.selectQueued(agentId);
+      const selection = this.selectAutomaticInput(agentId);
       if (!selection) return undefined;
       const id = randomUUID();
       // Persist only addressing metadata, never a second copy of message bodies or credentials.
@@ -1389,18 +1879,13 @@ export class Store {
         })
         .run();
       this.markClaim(agentId, selection.included, {
-        status: 'steering',
+        status: 'in_flight',
+        mode: 'steer',
         runId,
         turnId,
         steerId: id,
       });
-      this.markClaim(agentId, selection.skipped, { status: 'skipped', runId, turnId, steerId: id });
-      for (const claim of selection.claims)
-        this.event(
-          'delivery',
-          { agentId, channelId: claim.channel.id },
-          { runId, steerId: id, status: 'steering' },
-        );
+      this.markClaim(agentId, selection.skipped, { status: 'folded', runId, turnId, steerId: id });
       return { id, input: this.claimedInput(selection) };
     });
   }
@@ -1417,7 +1902,7 @@ export class Store {
     id: string,
     status: 'accepted' | 'rejected' | 'uncertain',
     error: string | null,
-    delivery: DeliveryStatus,
+    delivery: 'seen' | 'pending' | 'dropped' | 'unknown' | 'rejected',
     acceptedRun?: { id: string; turnId: string },
   ) {
     const batch = this.getSteer(id);
@@ -1428,37 +1913,42 @@ export class Store {
       .set({ status, error, finishedAt: now() })
       .where(eq(steerBatches.id, id))
       .run();
-    const restored = status === 'rejected';
+    const batchDelivery = eq(deliveries.steerId, id);
+    if (status === 'rejected')
+      this.restoreClaim(and(batchDelivery, eq(deliveries.status, 'folded')), {
+        runId: batch.runId,
+        steerId: id,
+      });
+    if (delivery === 'pending') {
+      this.restoreClaim(and(batchDelivery, eq(deliveries.status, 'in_flight')), {
+        runId: batch.runId,
+        steerId: id,
+      });
+      return;
+    }
     const changed = this.db
       .update(deliveries)
       .set({
         status: delivery,
-        ...(acceptedRun ? { runId: acceptedRun.id, turnId: acceptedRun.turnId } : {}),
-        ...(restored ? { runId: null, turnId: null, steerId: null } : {}),
+        reason: error ?? (delivery === 'seen' ? null : deliveryReasons[delivery]),
+        ...(acceptedRun
+          ? { mode: 'accepted', runId: acceptedRun.id, turnId: acceptedRun.turnId }
+          : {}),
         updatedAt: now(),
       })
       .where(
         and(
-          eq(deliveries.steerId, id),
+          batchDelivery,
+          eq(deliveries.mode, 'steer'),
           inArray(
             deliveries.status,
-            restored
-              ? ['steering', 'skipped']
-              : status === 'accepted'
-                ? ['steering', 'uncertain', 'cancelled', 'failed']
-                : ['steering'],
+            status === 'accepted' ? ['in_flight', 'unknown', 'dropped', 'rejected'] : ['in_flight'],
           ),
-          status === 'accepted' ? deliveryRefs(batch.included) : undefined,
         ),
       )
-      .returning({ channelId: deliveries.channelId })
+      .returning(deliveryAddress)
       .all();
-    for (const channelId of new Set(changed.map((d) => d.channelId)))
-      this.event(
-        'delivery',
-        { agentId: batch.agentId, channelId },
-        { runId: acceptedRun?.id ?? batch.runId, steerId: id, status: delivery },
-      );
+    this.deliveryEvents(changed, delivery, { runId: acceptedRun?.id ?? batch.runId, steerId: id });
   }
   acceptSteer(id: string, acceptedTurnId: string, acceptedRunId?: string) {
     this.change(() => {
@@ -1473,7 +1963,7 @@ export class Store {
         (!acceptedRunId && batch.turnId !== acceptedTurnId)
       )
         throw new HttpError(409, 'Steer 确认的原生 turn 与执行不符');
-      this.settleSteer(id, 'accepted', null, 'accepted', {
+      this.settleSteer(id, 'accepted', null, 'seen', {
         id: accepted.id,
         turnId: acceptedTurnId,
       });
@@ -1483,15 +1973,15 @@ export class Store {
       }
     });
   }
-  rejectSteer(id: string, error: string) {
-    this.change(() => this.settleSteer(id, 'rejected', error, 'queued'));
+  rejectSteer(id: string, error: string, outcome: 'pending' | 'rejected' = 'pending') {
+    this.change(() => this.settleSteer(id, 'rejected', error, outcome));
   }
   uncertainSteer(id: string, error: string) {
-    this.change(() => this.settleSteer(id, 'uncertain', error, 'uncertain'));
+    this.change(() => this.settleSteer(id, 'uncertain', error, 'unknown'));
   }
   private settlePendingSteers(
     runId: string,
-    delivery: 'cancelled' | 'uncertain',
+    delivery: 'dropped' | 'unknown',
     error: string | null,
   ) {
     const batches = this.db
@@ -1502,58 +1992,71 @@ export class Store {
     for (const batch of batches) this.settleSteer(batch.id, 'uncertain', error, delivery);
   }
 
-  /** Restore only unsent initial input, leaving cancelled or revoked deliveries cancelled. */
+  private restoreClaim(scope: SQL | undefined, eventData: IslesEvent['data'] = {}): void {
+    if (!scope) throw new Error('Delivery restoration requires a scope.');
+    const liveMember = exists(
+      this.db
+        .select({ id: channels.id })
+        .from(channels)
+        .innerJoin(
+          channelMembers,
+          and(
+            eq(channelMembers.channelId, channels.id),
+            eq(channelMembers.participantId, deliveries.agentId),
+          ),
+        )
+        .where(and(eq(deliveries.channelId, channels.id), this.liveChannel())),
+    );
+    const restored = this.db
+      .update(deliveries)
+      .set({
+        status: 'pending',
+        mode: null,
+        reason: null,
+        runId: null,
+        turnId: null,
+        steerId: null,
+        updatedAt: now(),
+      })
+      .where(and(scope, liveMember))
+      .returning(deliveryAddress)
+      .all();
+    this.deliveryEvents(restored, 'pending', eventData);
+  }
+  private initialRunDeliveries(runId: string) {
+    return and(eq(deliveries.runId, runId), isNull(deliveries.steerId));
+  }
+  /** Restore only input that never crossed the native submission boundary. */
   requeueRunInput(runId: string): void {
     this.change(() => {
-      const run = this.db
-        .select({ agentId: runs.agentId })
+      this.getRun(runId);
+      this.restoreClaim(
+        and(this.initialRunDeliveries(runId), inArray(deliveries.status, ['in_flight', 'folded'])),
+        { runId },
+      );
+    });
+  }
+  requeueUnsupportedImageDeliveries(agentId: string): void {
+    this.change(() => {
+      const agent = this.getAgent(agentId);
+      if (!agent.threadId || agent.lifecycle === 'deleted') return;
+      const failedRuns = this.db
+        .select({ id: runs.id })
         .from(runs)
-        .where(eq(runs.id, runId))
-        .get();
-      if (!run) throw new HttpError(404, '执行不存在');
-      const pending = this.db
-        .select({ channelId: deliveries.channelId, seq: deliveries.seq })
-        .from(deliveries)
-        .where(and(eq(deliveries.runId, runId), eq(deliveries.status, 'submitting')))
-        .all();
-      const queued: MessageRef[] = [];
-      const cancelled: MessageRef[] = [];
-      for (const ref of pending) {
-        if (!this.groupDeletedAt(ref.channelId) && this.isMember(ref.channelId, run.agentId))
-          queued.push(ref);
-        else cancelled.push(ref);
-      }
-      const updatedAt = now();
-      if (queued.length)
-        this.db
-          .update(deliveries)
-          .set({ status: 'queued', runId: null, turnId: null, steerId: null, updatedAt })
-          .where(
-            and(
-              eq(deliveries.runId, runId),
-              eq(deliveries.status, 'submitting'),
-              deliveryRefs(queued),
-            ),
-          )
-          .run();
-      if (cancelled.length)
-        this.db
-          .update(deliveries)
-          .set({ status: 'cancelled', updatedAt })
-          .where(
-            and(
-              eq(deliveries.runId, runId),
-              eq(deliveries.status, 'submitting'),
-              deliveryRefs(cancelled),
-            ),
-          )
-          .run();
-      for (const [status, refs] of [
-        ['queued', queued],
-        ['cancelled', cancelled],
-      ] as const)
-        for (const channelId of new Set(refs.map((ref) => ref.channelId)))
-          this.event('delivery', { agentId: run.agentId, channelId }, { runId, status });
+        .where(
+          and(
+            eq(runs.agentId, agentId),
+            eq(runs.threadId, agent.threadId),
+            ne(runs.rejectedImageModel, agent.model),
+          ),
+        );
+      this.restoreClaim(
+        and(
+          eq(deliveries.agentId, agentId),
+          eq(deliveries.status, 'rejected'),
+          inArray(deliveries.runId, failedRuns),
+        ),
+      );
     });
   }
 
@@ -1569,19 +2072,19 @@ export class Store {
     const found = this.db
       .select({ channelId: deliveries.channelId, seq: deliveries.seq })
       .from(deliveries)
+      .innerJoin(messages, deliveryMessageJoin)
       .innerJoin(channels, eq(deliveries.channelId, channels.id))
-      .innerJoin(
-        channelMembers,
-        and(eq(channelMembers.channelId, channels.id), eq(channelMembers.agentId, run.agentId)),
-      )
+      .innerJoin(channelMembers, this.recipientMembership(run.agentId))
+      .leftJoin(attention, this.attentionSetting(run.agentId))
       .where(
         and(
           eq(deliveries.agentId, run.agentId),
           eq(deliveries.runId, runId),
-          eq(deliveries.status, steerId === undefined ? 'submitting' : 'steering'),
+          eq(deliveries.status, 'in_flight'),
+          eq(deliveries.mode, steerId === undefined ? 'turn' : 'steer'),
           steerId === undefined ? isNull(deliveries.steerId) : eq(deliveries.steerId, steerId),
-          deliveryRefs(refs),
-          this.liveChannel(),
+          messageReferences(refs),
+          this.automaticEligibility(this.priorityMessage(run.agentId), now()),
         ),
       )
       .all();
@@ -1598,66 +2101,90 @@ export class Store {
         .update(runs)
         .set({
           turnId,
-          ...(!run.finishedAt
-            ? { status: run.status === 'waiting' ? ('waiting' as const) : ('running' as const) }
+          ...(run.status === 'active'
+            ? { phase: run.phase === 'waiting' ? ('waiting' as const) : ('running' as const) }
             : {}),
         })
         .where(eq(runs.id, runId))
         .run();
       const accepted = this.db
         .update(deliveries)
-        .set({ turnId, status: 'accepted', updatedAt: now() })
+        .set({ turnId, status: 'seen', mode: 'accepted', reason: null, updatedAt: now() })
         .where(
           and(
-            eq(deliveries.runId, runId),
-            isNull(deliveries.steerId),
-            inArray(deliveries.status, ['submitting', 'uncertain', 'cancelled', 'failed']),
+            this.initialRunDeliveries(runId),
+            eq(deliveries.mode, 'turn'),
+            inArray(deliveries.status, ['in_flight', 'unknown', 'dropped', 'rejected']),
           ),
         )
-        .returning({ channelId: deliveries.channelId })
+        .returning(deliveryAddress)
         .all();
-      for (const channelId of new Set(accepted.map((d) => d.channelId)))
-        this.event('delivery', { agentId: run.agentId, channelId }, { runId, status: 'accepted' });
+      this.deliveryEvents(accepted, 'seen', { runId, mode: 'accepted' });
       this.event('run', { agentId: run.agentId }, { runId });
+    });
+  }
+  setRunPhase(runId: string, phase: NonNullable<Run['phase']>): void {
+    this.change(() => {
+      const updated = this.db
+        .update(runs)
+        .set({ phase })
+        .where(and(eq(runs.id, runId), eq(runs.status, 'active'), ne(runs.phase, phase)))
+        .returning({ agentId: runs.agentId })
+        .get();
+      if (updated) this.event('run', updated, { runId, phase });
     });
   }
   finishRun(
     runId: string,
-    status: RunStatus,
-    delivery: 'failed' | 'cancelled' | 'uncertain',
+    status: Exclude<RunStatus, 'active'>,
+    delivery: 'rejected' | 'dropped' | 'unknown',
     error: string | null = null,
+    rejectedImageModel?: string,
   ) {
     this.change(() => {
       const run = this.getRun(runId);
       // Completion cannot acknowledge a pending steer. Stop/shutdown must settle it,
       // including when the native completion arrived before its submission ACK.
-      if (status === 'interrupted' || status === 'uncertain')
-        this.settlePendingSteers(runId, 'uncertain', error);
+      if (status === 'interrupted' || status === 'unknown')
+        this.settlePendingSteers(runId, 'unknown', error);
       if (run.finishedAt) return;
       this.db
         .update(runs)
-        .set({ status, error, finishedAt: now() })
+        .set({ status, phase: null, error, rejectedImageModel, finishedAt: now() })
         .where(eq(runs.id, runId))
         .run();
       const finished = this.db
         .update(deliveries)
-        .set({ status: delivery, updatedAt: now() })
-        .where(and(eq(deliveries.runId, runId), eq(deliveries.status, 'submitting')))
-        .returning({ channelId: deliveries.channelId })
+        .set({ status: delivery, reason: error ?? deliveryReasons[delivery], updatedAt: now() })
+        .where(and(this.initialRunDeliveries(runId), eq(deliveries.status, 'in_flight')))
+        .returning(deliveryAddress)
         .all();
-      this.db
-        .update(questions)
-        .set({ status: 'expired' })
-        .where(and(eq(questions.runId, runId), eq(questions.status, 'pending')))
-        .run();
+      if (delivery === 'rejected')
+        this.restoreClaim(and(this.initialRunDeliveries(runId), eq(deliveries.status, 'folded')), {
+          runId,
+        });
+      this.expirePendingQuestions(eq(questions.runId, runId));
       this.event('run', { agentId: run.agentId }, { runId, status });
-      for (const channelId of new Set(finished.map((d) => d.channelId)))
-        this.event('delivery', { agentId: run.agentId, channelId }, { runId, status: delivery });
-      this.event('question', { agentId: run.agentId }, { runId });
+      this.deliveryEvents(finished, delivery, { runId });
     });
   }
   getRun(id: string): Run {
-    const row = this.db.select().from(runs).where(eq(runs.id, id)).get();
+    const row = this.db
+      .select({
+        id: runs.id,
+        agentId: runs.agentId,
+        threadId: runs.threadId,
+        turnId: runs.turnId,
+        status: runs.status,
+        phase: runs.phase,
+        error: runs.error,
+        createdAt: runs.createdAt,
+        finishedAt: runs.finishedAt,
+        inputRefs: runs.inputRefs,
+      })
+      .from(runs)
+      .where(eq(runs.id, id))
+      .get();
     if (!row) throw new HttpError(404, '执行不存在');
     const { inputRefs, ...run } = row;
     const inputs: Run['inputs'] = [];
@@ -1681,7 +2208,7 @@ export class Store {
       .from(deliveries)
       .innerJoin(messages, deliveryMessageJoin)
       .leftJoin(steerBatches, eq(steerBatches.id, deliveries.steerId))
-      .where(eq(deliveries.runId, id))
+      .where(and(eq(deliveries.runId, id), sql`${deliveries.steerId} is not null`))
       .orderBy(asc(messages.createdAt), asc(messages.seq))
       .all()) {
       if (
@@ -1726,6 +2253,16 @@ export class Store {
 
   // Native questions
 
+  private expirePendingQuestions(scope: SQL): void {
+    const expired = this.db
+      .update(questions)
+      .set({ status: 'expired' })
+      .where(and(scope, eq(questions.status, 'pending')))
+      .returning({ questionId: questions.id, agentId: questions.agentId, runId: questions.runId })
+      .all();
+    for (const { agentId, ...data } of expired)
+      this.event('question', { agentId }, { ...data, status: 'expired' });
+  }
   createQuestion(
     agentId: string,
     runId: string,
@@ -1748,8 +2285,8 @@ export class Store {
           createdAt: now(),
         })
         .run();
-      this.db.update(runs).set({ status: 'waiting' }).where(eq(runs.id, runId)).run();
-      this.event('question', { agentId }, { questionId: id });
+      this.setRunPhase(runId, 'waiting');
+      this.event('question', { agentId }, { questionId: id, runId, status: 'pending' });
       return id;
     });
   }
@@ -1774,13 +2311,12 @@ export class Store {
         .from(questions)
         .where(and(eq(questions.runId, q.runId), eq(questions.status, 'pending')))
         .get();
-      if (!pending)
-        this.db
-          .update(runs)
-          .set({ status: 'running' })
-          .where(and(eq(runs.id, q.runId), eq(runs.status, 'waiting'), isNull(runs.finishedAt)))
-          .run();
-      this.event('question', { agentId: q.agentId }, { questionId: id });
+      if (!pending) this.setRunPhase(q.runId, 'running');
+      this.event(
+        'question',
+        { agentId: q.agentId },
+        { questionId: id, runId: q.runId, status: 'answered' },
+      );
     });
   }
   /** A native phase can release an interaction while its public execution continues. */
@@ -1795,22 +2331,12 @@ export class Store {
         .where(and(eq(questions.runId, question.runId), eq(questions.status, 'pending')))
         .limit(1)
         .get();
-      if (!pending) {
-        const changed = this.db
-          .update(runs)
-          .set({ status: 'running' })
-          .where(
-            and(
-              eq(runs.id, question.runId),
-              eq(runs.status, 'waiting'),
-              sql`${runs.finishedAt} is null`,
-            ),
-          )
-          .returning({ id: runs.id })
-          .get();
-        if (changed) this.event('run', { agentId: question.agentId }, { runId: question.runId });
-      }
-      this.event('question', { agentId: question.agentId }, { questionId: id, status: 'expired' });
+      if (!pending) this.setRunPhase(question.runId, 'running');
+      this.event(
+        'question',
+        { agentId: question.agentId },
+        { questionId: id, runId: question.runId, status: 'expired' },
+      );
     });
   }
   private pendingQuestions(agentIds: string[]): UserQuestion[] {
@@ -1836,6 +2362,93 @@ export class Store {
 
   // Snapshots
 
+  listPending(): PendingItem[] {
+    const liveAgents = this.db
+      .select({ id: agents.id })
+      .from(agents)
+      .where(ne(agents.lifecycle, 'deleted'));
+    const items: PendingItem[] = [];
+    for (const row of this.db
+      .select({
+        agentId: questions.agentId,
+        questionId: questions.id,
+        runId: questions.runId,
+        createdAt: questions.createdAt,
+      })
+      .from(questions)
+      .where(and(eq(questions.status, 'pending'), inArray(questions.agentId, liveAgents)))
+      .all())
+      items.push({ type: 'question', ...row });
+    for (const row of this.db
+      .select({
+        ...deliveryAddress,
+        status: deliveries.status,
+        error: deliveries.reason,
+        createdAt: deliveries.updatedAt,
+      })
+      .from(deliveries)
+      .where(
+        and(
+          inArray(deliveries.status, PROBLEM_DELIVERY_STATUSES),
+          inArray(deliveries.agentId, liveAgents),
+        ),
+      )
+      .all()) {
+      if (row.status === 'rejected' || row.status === 'unknown')
+        items.push({ type: 'delivery', ...row, status: row.status });
+    }
+    for (const row of this.db
+      .select({
+        agentId: runs.agentId,
+        runId: runs.id,
+        error: runs.error,
+        createdAt: runs.createdAt,
+      })
+      .from(runs)
+      .where(and(eq(runs.status, 'unknown'), inArray(runs.agentId, liveAgents)))
+      .all())
+      items.push({ type: 'run', ...row });
+    for (const row of this.db
+      .select({
+        agentId: accounts.agentId,
+        channelId: outboundMessages.channelId,
+        seq: outboundMessages.seq,
+        accountId: outboundMessages.accountId,
+        error: outboundMessages.error,
+        status: outboundMessages.status,
+        createdAt: outboundMessages.createdAt,
+      })
+      .from(outboundMessages)
+      .innerJoin(accounts, eq(outboundMessages.accountId, accounts.id))
+      .where(
+        and(
+          inArray(outboundMessages.status, PROBLEM_OUTBOUND_STATUSES),
+          inArray(accounts.agentId, liveAgents),
+        ),
+      )
+      .all()) {
+      if (row.status === 'failed' || row.status === 'unknown')
+        items.push({ type: 'outbound', ...row, status: row.status });
+    }
+    for (const row of this.db
+      .select({
+        agentId: accounts.agentId,
+        accountId: accounts.id,
+        error: accounts.error,
+        createdAt: accounts.updatedAt,
+      })
+      .from(accounts)
+      .where(
+        and(
+          eq(accounts.status, 'disconnected'),
+          isNull(accounts.deletedAt),
+          inArray(accounts.agentId, liveAgents),
+        ),
+      )
+      .all())
+      items.push({ type: 'account', ...row });
+    return items.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
   agentDetail(id: string): AgentDetail {
     const agent = this.publicAgent(id);
     const history = this.db
@@ -1859,7 +2472,7 @@ export class Store {
     return {
       channel,
       messages: this.listMessages(id),
-      questions: this.pendingQuestions(channel.memberIds),
+      questions: this.pendingQuestions(this.memberIds(id)),
       cursor: this.cursor(),
     };
   }
@@ -1876,31 +2489,30 @@ export class Store {
         this.settleSteer(
           batch.id,
           'uncertain',
-          '服务在 steer 确认持久化前退出，原生结果待核对；不会自动重投。',
-          'uncertain',
+          '服务在 steer 确认前退出，请核对原生执行结果。',
+          'unknown',
         );
     });
     const active = this.db
       .select({ id: runs.id, agentId: runs.agentId })
       .from(runs)
-      .where(inArray(runs.status, ['starting', 'running', 'waiting']))
+      .where(eq(runs.status, 'active'))
       .all();
     for (const r of active) {
-      if (this.getAgent(r.agentId).status === 'deleted') {
-        this.finishRun(r.id, 'interrupted', 'cancelled');
+      if (this.getAgent(r.agentId).lifecycle === 'deleted') {
+        this.finishRun(r.id, 'interrupted', 'dropped');
         continue;
       }
-      this.finishRun(
-        r.id,
-        'uncertain',
-        'uncertain',
-        '服务在执行结束前退出，原生结果待核对；不会自动重投。',
-      );
+      this.finishRun(r.id, 'unknown', 'unknown', '服务在执行结束前退出，请核对原生执行结果。');
     }
     // Retry each running Agent's connection once on boot; only queued input is scheduled.
-    for (const agent of this.listAgents()) {
-      if (agent.desiredState === 'stopped') this.updateAgent(agent.id, { status: 'stopped' });
-      else this.updateAgent(agent.id, { status: 'recovering', error: null });
+    for (const { id, control, health } of this.db
+      .select({ id: agents.id, control: agents.control, health: agents.health })
+      .from(agents)
+      .where(ne(agents.lifecycle, 'deleted'))
+      .all()) {
+      if (control === 'running') this.updateAgent(id, { health: 'recovering', error: null });
+      else if (health === 'recovering') this.updateAgent(id, { health: 'ok' });
     }
   }
 }

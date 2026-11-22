@@ -40,9 +40,12 @@ async function fixture() {
     });
     expect(result.statusCode).toBe(201);
     const agent = result.json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'), {
-      timeout: 5_000,
-    });
+    await vi.waitFor(
+      () => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'),
+      {
+        timeout: 5_000,
+      },
+    );
     return agent;
   };
   const send = (agent: Agent, body: string) =>
@@ -123,7 +126,9 @@ describe('Kimi Code application integration', () => {
     });
     expect(steered.statusCode).toBe(201);
     const enabled = steered.json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(enabled.id).status).toBe('ready'));
+    await vi.waitFor(() =>
+      expect(app.isles.store.publicAgent(enabled.id).onlineStatus).toBe('idle'),
+    );
     expect(enabled.steerEnabled).toBe(true);
   });
 
@@ -143,12 +148,10 @@ describe('Kimi Code application integration', () => {
     expect(run!.items).toMatchObject([
       { type: 'agentMessage', status: 'completed', text: expect.stringContaining('Reply: ') },
     ]);
-    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
-      'accepted',
-    );
+    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen');
     await app.inject({ method: 'POST', url: `/api/agents/${agent.id}/stop`, payload: {} });
     await app.inject({ method: 'POST', url: `/api/agents/${agent.id}/resume`, payload: {} });
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'));
     expect(app.isles.store.publicAgent(agent.id).threadId).toBe(binding);
     expect(await frames(`/sessions/${binding}`, 'GET')).toHaveLength(1);
     expect(await frames('/sessions')).toHaveLength(1);
@@ -159,10 +162,10 @@ describe('Kimi Code application integration', () => {
     const agent = await create();
     await cli.set({ holdTurn: true });
     await send(agent, 'initial');
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('running'));
-    await send(agent, 'queued');
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('busy'));
+    await send(agent, 'pending');
     expect(app.isles.store.listMessages(agent.channelId).at(-1)!.deliveries[0]!.status).toBe(
-      'queued',
+      'pending',
     );
     await vi.waitFor(async () => expect(await frames('/prompts')).toHaveLength(1));
     await cli.set({ holdTurn: true, releaseHeld: true });
@@ -182,12 +185,10 @@ describe('Kimi Code application integration', () => {
     await cli.set({ loseBeforeAcceptance: true });
     await send(agent, 'invalid response');
     await vi.waitFor(() =>
-      expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([{ status: 'uncertain' }]),
+      expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([{ status: 'unknown' }]),
     );
-    expect(app.isles.store.publicAgent(agent.id).status).toBe('error');
-    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
-      'uncertain',
-    );
+    expect(app.isles.store.publicAgent(agent.id).health).toBe('error');
+    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('unknown');
     expect((await app.inject('/api/health')).statusCode).toBe(200);
   });
 
@@ -196,7 +197,7 @@ describe('Kimi Code application integration', () => {
     const agent = await create({ steerEnabled: true });
     await cli.set({ holdTurn: true });
     await send(agent, 'initial');
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('running'));
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('busy'));
     await send(agent, 'append');
     await vi.waitFor(async () => expect(await frames(':steer')).toHaveLength(1));
     await cli.finish(app.isles.store.publicAgent(agent.id).threadId!);
@@ -206,7 +207,7 @@ describe('Kimi Code application integration', () => {
     expect(app.isles.store.agentDetail(agent.id).runs).toHaveLength(1);
     expect(
       app.isles.store.listMessages(agent.channelId).map((message) => message.deliveries[0]!.status),
-    ).toEqual(['accepted', 'accepted']);
+    ).toEqual(['seen', 'seen']);
     expect(await frames('/prompts')).toHaveLength(2);
   });
 
@@ -232,11 +233,11 @@ describe('Kimi Code application integration', () => {
           app.isles.store
             .listMessages(agent.channelId)
             .map((message) => message.deliveries[0]!.status),
-        ).toEqual(['accepted', 'accepted']),
+        ).toEqual(['seen', 'seen']),
       );
-      expect(app.isles.store.publicAgent(agent.id).status).toBe('running');
+      expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('busy');
       expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([
-        { turnId: '2', status: 'running' },
+        { turnId: '2', status: 'active', phase: 'running' },
         { id: runId, turnId: '1', status: 'completed' },
       ]);
       const continuationId = app.isles.store.agentDetail(agent.id).runs[0]!.id;
@@ -253,7 +254,7 @@ describe('Kimi Code application integration', () => {
           app.isles.store
             .listMessages(agent.channelId)
             .map((message) => message.deliveries[0]!.status),
-        ).toEqual(['accepted', 'accepted', 'accepted']),
+        ).toEqual(['seen', 'seen', 'seen']),
       );
       const receipts = (await cli.records()).filter(
         (record) => record.type === 'event' && record.frame?.type === 'prompt.steered',
@@ -279,7 +280,9 @@ describe('Kimi Code application integration', () => {
         ).toHaveLength(1),
       );
       await cli.finish(nativeId);
-      await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+      await vi.waitFor(() =>
+        expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'),
+      );
       const detail = app.isles.store.agentDetail(agent.id);
       expect(detail.runs).toHaveLength(2);
       expect(detail.runs[0]).toMatchObject({
@@ -304,7 +307,7 @@ describe('Kimi Code application integration', () => {
         app.isles.store
           .listMessages(agent.channelId)
           .map((message) => message.deliveries[0]!.status),
-      ).toEqual(['accepted', 'accepted', 'accepted']);
+      ).toEqual(['seen', 'seen', 'seen']);
       expect(await frames('/prompts')).toHaveLength(3);
       expect(await frames(':abort')).toHaveLength(0);
       expect((await app.inject('/api/health')).statusCode).toBe(200);
@@ -328,7 +331,7 @@ describe('Kimi Code application integration', () => {
         app.isles.store
           .listMessages(agent.channelId)
           .map((message) => message.deliveries[0]!.status),
-      ).toEqual(['accepted', 'accepted']),
+      ).toEqual(['seen', 'seen']),
     );
     await cli.set({ manualOutput: true, holdTurn: true, queuedPromptResponseDelayMs: 150 });
     await send(agent, 'cancel pending batch');
@@ -344,20 +347,25 @@ describe('Kimi Code application integration', () => {
       (record) => record.type === 'event' && record.frame?.type === 'turn.started',
     );
     expect(starts).toHaveLength(2);
-    expect(app.isles.store.publicAgent(agent.id).status).toBe('stopped');
+    expect(app.isles.store.publicAgent(agent.id).control).toBe('stopped');
     expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([
       { turnId: '2', status: 'interrupted' },
       { turnId: '1', status: 'completed' },
     ]);
     expect(
       app.isles.store.listMessages(agent.channelId).map((message) => message.deliveries[0]!.status),
-    ).toEqual(['accepted', 'accepted', 'uncertain']);
+    ).toEqual(['seen', 'seen', 'unknown']);
     expect(await frames('/prompts')).toHaveLength(3);
     await app.isles.runtime.resume(agent.id);
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await vi.waitFor(() =>
+      expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
+        onlineStatus: 'needs_attention',
+        health: 'ok',
+      }),
+    );
     expect(await frames('/prompts')).toHaveLength(3);
     expect(app.isles.store.listMessages(agent.channelId).at(-1)!.deliveries[0]!.status).toBe(
-      'uncertain',
+      'unknown',
     );
   });
 
@@ -383,11 +391,14 @@ describe('Kimi Code application integration', () => {
         app.isles.store
           .listMessages(agent.channelId)
           .map((message) => message.deliveries[0]!.status),
-      ).toEqual(['accepted', 'accepted']),
+      ).toEqual(['seen', 'seen']),
     );
     expect(app.isles.store.getQuestion(old.id).status).toBe('expired');
     expect(app.isles.store.agentDetail(agent.id).questions).toEqual([]);
-    expect(app.isles.store.agentDetail(agent.id).runs[0]!.status).toBe('running');
+    expect(app.isles.store.agentDetail(agent.id).runs[0]).toMatchObject({
+      status: 'active',
+      phase: 'running',
+    });
     const stale = await app.inject({
       method: 'POST',
       url: `/api/agents/${agent.id}/questions/${old.id}/answer`,
@@ -408,7 +419,7 @@ describe('Kimi Code application integration', () => {
     });
     expect(result.statusCode).toBe(200);
     await cli.finish(nativeId);
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'));
     expect(app.isles.store.getQuestion(old.id).status).toBe('expired');
     expect(app.isles.store.getQuestion(current.id).status).toBe('answered');
   });
@@ -425,12 +436,12 @@ describe('Kimi Code application integration', () => {
         app.isles.store
           .listMessages(agent.channelId)
           .map((message) => message.deliveries[0]!.status),
-      ).toEqual(['accepted', 'accepted']),
+      ).toEqual(['seen', 'seen']),
     );
     const nativeId = app.isles.store.publicAgent(agent.id).threadId!;
     await cli.emit(nativeId, 'assistant.delta', { turnId: 2, delta: 'Partial continuation' });
     await cli.finish(nativeId, 'failed', 'Fixture native failure');
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('error'));
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).health).toBe('error'));
     const run = app.isles.store.agentDetail(agent.id).runs[0]!;
     expect(run).toMatchObject({ turnId: '2', status: 'failed', error: 'Fixture native failure' });
     expect(app.isles.store.agentDetail(agent.id).runs[1]).toMatchObject({
@@ -447,7 +458,7 @@ describe('Kimi Code application integration', () => {
     );
     expect(
       app.isles.store.listMessages(agent.channelId).map((message) => message.deliveries[0]!.status),
-    ).toEqual(['accepted', 'accepted']);
+    ).toEqual(['seen', 'seen']);
     expect(await frames('/prompts')).toHaveLength(2);
     expect((await app.inject('/api/health')).statusCode).toBe(200);
   });
@@ -474,7 +485,7 @@ describe('Kimi Code application integration', () => {
       payload: {},
     });
     expect(response.statusCode).toBe(200);
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'));
     const newId = app.isles.store.publicAgent(agent.id).threadId!;
     expect(newId).not.toBe(firstId);
     expect(app.isles.store.agentDetail(agent.id).contextUsage).toMatchObject({

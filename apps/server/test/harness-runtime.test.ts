@@ -228,7 +228,7 @@ async function fixture(overrides: Partial<HarnessCapabilities> = {}) {
     });
     expect(response.statusCode).toBe(201);
     const agent = response.json<Agent>();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     return app.isles.store.publicAgent(agent.id);
   };
   const send = (agent: Agent, body: string) =>
@@ -236,7 +236,7 @@ async function fixture(overrides: Partial<HarnessCapabilities> = {}) {
   const delivery = (agent: Agent) =>
     app.isles.store
       .listMessages(agent.channelId)
-      .map((message) => message.deliveries.find((entry) => entry.agentId === agent.id)!.status);
+      .map((message) => message.deliveries?.find((entry) => entry.agentId === agent.id)!.status);
   return { root, config, app, open, a: a!, b: b!, payload, create, send, delivery };
 }
 
@@ -331,14 +331,14 @@ describe('runtime with independent semantic harness adapters', () => {
     const response = await app.inject({ method: 'POST', url: '/api/agents', payload: payload(a) });
     expect(response.statusCode).toBe(201);
     const agentA = response.json<Agent>();
-    await expect.poll(() => app.isles.store.publicAgent(agentA.id).status).toBe('error');
+    await expect.poll(() => app.isles.store.publicAgent(agentA.id).health).toBe('error');
     expect(app.isles.store.publicAgent(agentA.id).threadId).toBe(nativeId);
     const agentB = await create(b);
     expect(agentB.threadId).toBe(nativeId);
     expect(a.nativeHome).toBe(b.nativeHome);
     a.creationFailure = undefined;
     await app.isles.runtime.resume(agentA.id);
-    await expect.poll(() => app.isles.store.publicAgent(agentA.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agentA.id).onlineStatus).toBe('idle');
     send(agentA, 'Only adapter A');
     send(agentB, 'Only adapter B');
     await expect.poll(() => a.inputs(agentA.id).length + b.inputs(agentB.id).length).toBe(2);
@@ -347,12 +347,12 @@ describe('runtime with independent semantic harness adapters', () => {
     expect(b.inputs(agentB.id)[0]!.model).toBe(b.model.model);
     a.latest(agentA.id).complete();
     b.latest(agentB.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(agentA.id).status).toBe('ready');
-    await expect.poll(() => app.isles.store.publicAgent(agentB.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agentA.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.publicAgent(agentB.id).onlineStatus).toBe('idle');
     await app.close();
     const restarted = await open();
-    await expect.poll(() => restarted.isles.store.publicAgent(agentA.id).status).toBe('ready');
-    await expect.poll(() => restarted.isles.store.publicAgent(agentB.id).status).toBe('ready');
+    await expect.poll(() => restarted.isles.store.publicAgent(agentA.id).onlineStatus).toBe('idle');
+    await expect.poll(() => restarted.isles.store.publicAgent(agentB.id).onlineStatus).toBe('idle');
     expect(a.latest(agentA.id).resumed).toEqual([nativeId]);
     expect(b.latest(agentB.id).resumed).toEqual([nativeId]);
     expect(a.creations).toBe(1);
@@ -366,7 +366,7 @@ describe('runtime with independent semantic harness adapters', () => {
       const adapter = harnessId === 'fake-a' ? a : b;
       const agent = await create(adapter);
       send(agent, 'Stream without refresh');
-      await expect.poll(() => delivery(agent)).toEqual(['accepted']);
+      await expect.poll(() => delivery(agent)).toEqual(['seen']);
       const session = adapter.latest(agent.id);
       const emit = (
         type: 'item' | 'item_delta',
@@ -424,7 +424,7 @@ describe('runtime with independent semantic harness adapters', () => {
       emit('item', 'answer', 'Final answer', false, 'completed');
       emit('item', 'command', '', true, 'completed', 'toolCall');
       session.complete();
-      await expect.poll(() => store.publicAgent(agent.id).status).toBe('ready');
+      await expect.poll(() => store.publicAgent(agent.id).onlineStatus).toBe('idle');
       const items = store.agentDetail(agent.id).runs[0]!.items;
       expect(items).toContainEqual({
         id: 'answer',
@@ -452,7 +452,7 @@ describe('runtime with independent semantic harness adapters', () => {
       const { app, a, create, send, delivery, open } = await fixture();
       const agent = await create(a);
       send(agent, 'Save partial output');
-      await expect.poll(() => delivery(agent)).toEqual(['accepted']);
+      await expect.poll(() => delivery(agent)).toEqual(['seen']);
       const session = a.latest(agent.id);
       app.isles.runtime.workspace.redactor.add('fixture-output-secret');
       const cursor = app.isles.store.cursor();
@@ -482,7 +482,7 @@ describe('runtime with independent semantic harness adapters', () => {
       const run = observed.isles.store.agentDetail(agent.id).runs[0]!;
       expect(run.status).toBe(
         boundary === 'exit' || boundary === 'shutdown'
-          ? 'uncertain'
+          ? 'unknown'
           : boundary === 'stop'
             ? 'interrupted'
             : boundary,
@@ -516,11 +516,11 @@ describe('runtime with independent semantic harness adapters', () => {
       const { app, a, create, send, delivery } = await fixture();
       const agent = await create(a);
       send(agent, 'First turn');
-      await expect.poll(() => delivery(agent)).toEqual(['accepted']);
+      await expect.poll(() => delivery(agent)).toEqual(['seen']);
       const session = a.latest(agent.id);
       const oldTurnId = session.turnId;
       session.complete();
-      await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+      await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
       let release!: () => void;
       const ack = new Promise<void>((resolve) => {
         release = resolve;
@@ -561,7 +561,7 @@ describe('runtime with independent semantic harness adapters', () => {
           turnId: session.turnId,
         });
       release();
-      await expect.poll(() => delivery(agent)).toEqual(['accepted', 'accepted']);
+      await expect.poll(() => delivery(agent)).toEqual(['seen', 'seen']);
       const confirmed = app.isles.store.agentDetail(agent.id).runs[0]!;
       expect(confirmed.items).toEqual([
         {
@@ -575,7 +575,7 @@ describe('runtime with independent semantic harness adapters', () => {
       emit('item_delta', session.turnId, 'answer', 'Late duplicate');
       expect(app.isles.store.cursor()).toBe(completedItemCursor);
       session.complete();
-      await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+      await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
       expect(app.isles.store.agentDetail(agent.id).runs[0]!.items).toEqual(confirmed.items);
     },
   );
@@ -586,7 +586,7 @@ describe('runtime with independent semantic harness adapters', () => {
       const { app, a, create, send, delivery } = await fixture();
       const agent = await create(a);
       send(agent, 'Long output');
-      await expect.poll(() => delivery(agent)).toEqual(['accepted']);
+      await expect.poll(() => delivery(agent)).toEqual(['seen']);
       const session = a.latest(agent.id);
       const text = 'x'.repeat(length - 4) + 'TAIL';
       session.emit({
@@ -607,7 +607,7 @@ describe('runtime with independent semantic harness adapters', () => {
     const { app, a, create, send, delivery } = await fixture();
     const agent = await create(a);
     send(agent, 'Native interaction release');
-    await expect.poll(() => delivery(agent)).toEqual(['accepted']);
+    await expect.poll(() => delivery(agent)).toEqual(['seen']);
     const session = a.latest(agent.id);
     session.question('expired-request');
     session.question('answered-request');
@@ -622,11 +622,17 @@ describe('runtime with independent semantic harness adapters', () => {
     expire('expired-request', 'obsolete-turn');
     expire('expired-request', session.turnId, 'obsolete-session');
     expect(app.isles.store.agentDetail(agent.id).questions).toHaveLength(2);
-    expect(app.isles.store.agentDetail(agent.id).runs[0]!.status).toBe('waiting');
+    expect(app.isles.store.agentDetail(agent.id).runs[0]).toMatchObject({
+      status: 'active',
+      phase: 'waiting',
+    });
     expire('expired-request');
     expect(app.isles.store.getQuestion(questions[0]!.id).status).toBe('expired');
     expect(app.isles.store.agentDetail(agent.id).questions).toHaveLength(1);
-    expect(app.isles.store.agentDetail(agent.id).runs[0]!.status).toBe('waiting');
+    expect(app.isles.store.agentDetail(agent.id).runs[0]).toMatchObject({
+      status: 'active',
+      phase: 'waiting',
+    });
     app.isles.runtime.answer(agent.id, questions[1]!.id, {
       answers: { choice: { answers: ['Continue'] } },
     });
@@ -635,7 +641,10 @@ describe('runtime with independent semantic harness adapters', () => {
     expire('expired-request');
     expect(app.isles.store.cursor()).toBe(cursor);
     expect(app.isles.store.getQuestion(questions[1]!.id).status).toBe('answered');
-    expect(app.isles.store.agentDetail(agent.id).runs[0]!.status).toBe('running');
+    expect(app.isles.store.agentDetail(agent.id).runs[0]).toMatchObject({
+      status: 'active',
+      phase: 'running',
+    });
     expect(app.isles.store.agentDetail(agent.id).questions).toEqual([]);
     expect(session.answers).toHaveLength(1);
     session.complete();
@@ -651,7 +660,7 @@ describe('runtime with independent semantic harness adapters', () => {
     });
     const close = vi.spyOn(session, 'close').mockImplementation(() => terminated);
     session.handlers.exit(new Error('Native connection lost'));
-    expect(app.isles.store.publicAgent(agent.id).status).toBe('error');
+    expect(app.isles.store.publicAgent(agent.id).health).toBe('error');
     let closed = false;
     const shutdown = app.close().then(() => {
       closed = true;
@@ -673,8 +682,8 @@ describe('runtime with independent semantic harness adapters', () => {
     const second = await create(b);
     send(first, 'Stop A');
     send(second, 'Stop B');
-    await expect.poll(() => delivery(first)).toEqual(['accepted']);
-    await expect.poll(() => delivery(second)).toEqual(['accepted']);
+    await expect.poll(() => delivery(first)).toEqual(['seen']);
+    await expect.poll(() => delivery(second)).toEqual(['seen']);
     const sessionA = a.latest(first.id);
     const sessionB = b.latest(second.id);
     await app.isles.runtime.stop(first.id);
@@ -687,26 +696,31 @@ describe('runtime with independent semantic harness adapters', () => {
     await sessionB.close();
     expect(sessionA.closes).toBe(1);
     expect(sessionB.closes).toBe(1);
-    expect(delivery(first)).toEqual(['accepted']);
-    expect(delivery(second)).toEqual(['accepted']);
+    expect(delivery(first)).toEqual(['seen']);
+    expect(delivery(second)).toEqual(['seen']);
     await app.isles.runtime.resume(first.id);
-    await expect.poll(() => app.isles.store.publicAgent(first.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(first.id).onlineStatus).toBe('idle');
     send(first, 'Shutdown in flight');
-    await expect.poll(() => delivery(first)).toEqual(['accepted', 'accepted']);
+    await expect.poll(() => delivery(first)).toEqual(['seen', 'seen']);
     await app.close();
     const restarted = await open();
-    await expect.poll(() => restarted.isles.store.publicAgent(first.id).status).toBe('ready');
+    await expect
+      .poll(() => restarted.isles.store.publicAgent(first.id))
+      .toMatchObject({
+        health: 'ok',
+        onlineStatus: 'needs_attention',
+      });
     expect(restarted.isles.store.publicAgent(first.id)).toMatchObject({
       threadId: first.threadId,
       error: null,
     });
     expect(a.latest(first.id).resumed).toEqual([nativeId]);
-    expect(restarted.isles.store.publicAgent(second.id).status).toBe('stopped');
+    expect(restarted.isles.store.publicAgent(second.id).control).toBe('stopped');
     expect(
       restarted.isles.store
         .listMessages(first.channelId)
         .map((message) => message.deliveries[0]!.status),
-    ).toEqual(['accepted', 'accepted']);
+    ).toEqual(['seen', 'seen']);
     expect(a.inputs(first.id)).toHaveLength(2);
     expect(b.inputs(second.id)).toHaveLength(1);
   });
@@ -754,26 +768,25 @@ describe('runtime with independent semantic harness adapters', () => {
       await close();
     };
     send(agent, 'Stop before acknowledgment');
-    await expect.poll(() => delivery(agent)).toEqual(['submitting']);
+    await expect.poll(() => delivery(agent)).toEqual(['in_flight']);
     const stopping = app.isles.runtime.stop(agent.id);
     try {
       await expect.poll(() => lateEventSent).toBe(true);
       expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
-        status: 'stopped',
-        desiredState: 'stopped',
+        control: 'stopped',
         error: null,
       });
       expect(app.isles.store.agentDetail(agent.id).runs[0]).toMatchObject({
         status: 'interrupted',
         items: [],
       });
-      expect(delivery(agent)).toEqual(['cancelled']);
+      expect(delivery(agent)).toEqual(['unknown']);
     } finally {
       releaseAck();
       releaseInterrupt();
       await stopping;
     }
-    await expect.poll(() => delivery(agent)).toEqual(['accepted']);
+    await expect.poll(() => delivery(agent)).toEqual(['seen']);
   });
 
   it('gates native questions by capabilities and records each permitted question on its native activity', async () => {
@@ -820,10 +833,10 @@ describe('runtime with independent semantic harness adapters', () => {
     await expect.poll(() => a.inputs(agent.id).length).toBe(1);
     const old = a.latest(agent.id);
     old.complete();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     await app.isles.runtime.stop(agent.id);
     await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     send(agent, 'New connection');
     await expect.poll(() => a.inputs(agent.id).length).toBe(2);
     const current = a.latest(agent.id);
@@ -845,13 +858,13 @@ describe('runtime with independent semantic harness adapters', () => {
       item: { id: 'stale-item', type: 'text', status: 'completed', text: 'obsolete' },
     });
     const detail = app.isles.store.agentDetail(agent.id);
-    expect(detail.agent.status).toBe('running');
+    expect(detail.agent.onlineStatus).toBe('busy');
     expect(
       detail.runs.find((run) => run.turnId === current.turnId && !run.finishedAt),
-    ).toMatchObject({ status: 'running', items: [] });
+    ).toMatchObject({ status: 'active', phase: 'running', items: [] });
     expect(detail.questions).toEqual([]);
     current.complete();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
   });
 
   it('separates definite refusal from uncertain submissions and never replays either input on explicit recovery', async () => {
@@ -862,26 +875,30 @@ describe('runtime with independent semantic harness adapters', () => {
     b.failure = new Error('Transport result unknown');
     send(first, 'Rejected');
     send(second, 'Uncertain');
-    await expect.poll(() => delivery(first)).toEqual(['failed']);
-    await expect.poll(() => delivery(second)).toEqual(['uncertain']);
+    await expect.poll(() => delivery(first)).toEqual(['rejected']);
+    await expect.poll(() => delivery(second)).toEqual(['unknown']);
     expect(app.isles.store.agentDetail(first.id).runs[0]!.status).toBe('failed');
-    expect(app.isles.store.agentDetail(second.id).runs[0]!.status).toBe('uncertain');
+    expect(app.isles.store.agentDetail(second.id).runs[0]!.status).toBe('unknown');
     a.failure = undefined;
     b.failure = undefined;
     await app.isles.runtime.resume(first.id);
     await app.isles.runtime.resume(second.id);
-    await expect.poll(() => app.isles.store.publicAgent(first.id).status).toBe('ready');
-    await expect.poll(() => app.isles.store.publicAgent(second.id).status).toBe('ready');
+    await expect
+      .poll(() => app.isles.store.publicAgent(first.id))
+      .toMatchObject({ health: 'ok', onlineStatus: 'needs_attention' });
+    await expect
+      .poll(() => app.isles.store.publicAgent(second.id))
+      .toMatchObject({ health: 'ok', onlineStatus: 'needs_attention' });
     expect(a.inputs(first.id)).toHaveLength(1);
     expect(b.inputs(second.id)).toHaveLength(1);
     a.failure = new Error('Transport uncertainty after native start');
     a.startedBeforeFailure = true;
     send(first, 'Already accepted');
-    await expect.poll(() => delivery(first)).toEqual(['failed', 'uncertain']);
+    await expect.poll(() => delivery(first)).toEqual(['rejected', 'unknown']);
     expect(
       app.isles.store
         .agentDetail(first.id)
-        .runs.find((run) => run.status === 'uncertain' && run.inputs.length)!.turnId,
+        .runs.find((run) => run.status === 'unknown' && run.inputs.length)!.turnId,
     ).toBeNull();
     expect(
       app.isles.store.agentDetail(first.id).runs.some((run) => !run.inputs.length && run.turnId),

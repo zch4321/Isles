@@ -18,7 +18,7 @@ import { computed, ref, type Component } from 'vue';
 import {
   formatDuration,
   formatTime,
-  isActiveRun,
+  runDisplayStatus,
   runStatusLabels,
   runStatusTone,
 } from '@/lib/format';
@@ -31,7 +31,8 @@ const props = defineProps<{
 }>();
 
 // Runs still in progress start expanded so their activity is visible.
-const open = ref(isActiveRun(props.run.status));
+const open = ref(props.run.status === 'active');
+const status = computed(() => runDisplayStatus(props.run));
 const duration = computed(() =>
   props.run.finishedAt ? formatDuration(props.run.createdAt, props.run.finishedAt) : undefined,
 );
@@ -77,12 +78,12 @@ const itemStatus = (status: string) =>
         :class="
           cn(
             'size-2 shrink-0 rounded-full',
-            runStatusTone[run.status],
-            isActiveRun(run.status) && 'animate-pulse',
+            runStatusTone[status],
+            run.status === 'active' && 'animate-pulse',
           )
         "
       />
-      <span class="font-medium">{{ runStatusLabels[run.status] }}</span>
+      <span class="font-medium">{{ runStatusLabels[status] }}</span>
       <time :datetime="run.createdAt" class="text-ink-3 tabular-nums">{{
         formatTime(run.createdAt)
       }}</time>

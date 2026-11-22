@@ -128,7 +128,7 @@ async function until(predicate: () => boolean, label: string) {
   let progressAt = Date.now() + 15_000;
   while (Date.now() < deadline) {
     for (const agent of current().isles.store.listAgents())
-      if (agent.status === 'error') throw new Error(agent.error ?? 'Native Agent failed');
+      if (agent.health === 'error') throw new Error(agent.error ?? 'Native Agent failed');
     if (predicate()) return;
     if (Date.now() >= progressAt) {
       stage(`waiting: ${label}`);
@@ -138,7 +138,7 @@ async function until(predicate: () => boolean, label: string) {
   }
   throw new Error(`Timed out: ${label}`);
 }
-const ready = (id: string) => current().isles.store.publicAgent(id).status === 'ready';
+const ready = (id: string) => current().isles.store.publicAgent(id).onlineStatus === 'idle';
 const say = (channelId: string, body: string) =>
   current().isles.runtime.send(channelId, { body, clientId: randomUUID() });
 const official = (agent: Agent, body: string) =>
@@ -213,7 +213,7 @@ try {
   report.sessionId = binding;
   assert.equal(current().isles.store.agentDetail(reader.id).runs.length, 0);
   assert.equal(current().isles.store.listMessages(reader.channelId).length, 0);
-  const group = current().isles.runtime.createGroup('user', {
+  const group = current().isles.runtime.createGroup('admin', {
     name: `Claude steer group ${nonce}`,
     memberIds: [reader.id, peer.id],
   });
@@ -281,7 +281,7 @@ try {
   for (const value of Object.values(markers))
     assert.ok(steers.some((input) => input.text.includes(value)));
   for (const message of appended) {
-    assert.equal(delivery(reader, message).status, 'completed');
+    assert.equal(delivery(reader, message).status, 'seen');
     assert.ok(
       runs[0]!.inputs.some(
         (input) => input.channelId === message.channelId && input.messageSeqs.includes(message.seq),
@@ -346,7 +346,7 @@ try {
   );
   await until(
     () =>
-      delivery(reader, pending).status === 'steering' &&
+      delivery(reader, pending).status === 'in_flight' &&
       report.frames.some(
         (frame) =>
           frame.agentId === reader.id &&
@@ -359,8 +359,8 @@ try {
     'native queued steer input',
   );
   await current().isles.runtime.stop(reader.id);
-  assert.equal(delivery(reader, pending).status, 'cancelled');
-  assert.equal(current().isles.store.publicAgent(reader.id).status, 'stopped');
+  assert.equal(delivery(reader, pending).status, 'unknown');
+  assert.equal(current().isles.store.publicAgent(reader.id).control, 'stopped');
   await current().isles.runtime.resume(reader.id);
   await until(() => ready(reader.id), 'fixed-session resume');
   assert.equal(current().isles.store.publicAgent(reader.id).threadId, binding);

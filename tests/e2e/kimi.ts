@@ -85,7 +85,7 @@ export function kimiBrowserAdapter(
         channels: database.listChannels(),
       });
       for (const channel of envelope.channels) {
-        const latest = channel.messages.filter((message) => message.sender.type === 'user').at(-1);
+        const latest = channel.messages.filter((message) => message.sender.type === 'admin').at(-1);
         if (!latest || closed) continue;
         const response = await fetch(mcp.url, {
           method: 'POST',

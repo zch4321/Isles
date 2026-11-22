@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { messageKey, type DeliveryStatus, type Message, type MessageImage } from '@isles/contracts';
+import {
+  messageKey,
+  type DeliveryMode,
+  type DeliveryStatus,
+  type Message,
+  type MessageImage,
+  type OutboundStatus,
+} from '@isles/contracts';
 import {
   AtSign,
   Ban,
@@ -22,60 +29,74 @@ import { cn } from '@/lib/utils';
 const props = defineProps<{
   message: Message;
   senderName: string;
-  /** Agent ID for tinting; undefined for the user. */
+  /** Stable participant ID for tinting; omitted for Admin. */
   senderIdentity: string | undefined;
   /** Continues the previous sender's group, so the avatar and name are omitted. */
   continued: boolean;
   /** Set when the message replies to something other than the message right above it. */
   reply: { label: string; targetId: string | undefined } | undefined;
-  /** Names of the Agents this message addresses. */
+  /** Names of the participants this message addresses. */
   mentions: string[];
-  /** Delivery state worth showing; undefined once everything is settled. */
-  delivery: { status: DeliveryStatus; label: string; detail?: string } | undefined;
+  delivery:
+    | {
+        status: DeliveryStatus;
+        label: string;
+        mode?: DeliveryMode | undefined;
+        detail?: string | undefined;
+      }
+    | undefined;
   highlighted: boolean;
 }>();
 defineEmits<{ jump: [id: string]; inspect: [] }>();
 
-const deliveryStyles: Partial<
-  Record<DeliveryStatus, { icon: Component; class: string; spin?: boolean; hint?: string }>
+const deliveryStyles: Record<
+  DeliveryStatus,
+  { icon: Component; class: string; spin?: boolean; hint?: string }
 > = {
-  queued: { icon: Clock3, class: 'text-st-queued' },
-  submitting: { icon: LoaderCircle, class: 'text-st-running', spin: true },
-  steering: {
-    icon: LoaderCircle,
-    class: 'text-st-steering',
-    spin: true,
-    hint: '正在向当前执行追加消息。',
-  },
-  accepted: { icon: Check, class: 'text-ink-3' },
-  cancelled: { icon: Ban, class: 'text-ink-3' },
-  failed: { icon: CircleAlert, class: 'text-st-error' },
-  uncertain: {
+  pending: { icon: Clock3, class: 'text-st-queued' },
+  in_flight: { icon: LoaderCircle, class: 'text-st-running', spin: true },
+  seen: { icon: Check, class: 'text-ink-3' },
+  folded: { icon: Clock3, class: 'text-ink-3' },
+  dropped: { icon: Ban, class: 'text-ink-3' },
+  rejected: { icon: CircleAlert, class: 'text-st-error' },
+  unknown: {
     icon: CircleAlert,
     class: 'text-attention-ink',
     hint: '投递结果待核对，请在执行记录里确认是否已送达。',
   },
 };
-const style = computed(() => (props.delivery ? deliveryStyles[props.delivery.status] : undefined));
+const style = computed(() => {
+  const delivery = props.delivery;
+  if (!delivery) return undefined;
+  const base = deliveryStyles[delivery.status];
+  return delivery.status === 'in_flight' && delivery.mode === 'steer'
+    ? { ...base, class: 'text-st-steering', hint: '正在向当前执行追加消息。' }
+    : base;
+});
 const title = computed(
   () => [props.delivery?.detail, style.value?.hint].filter(Boolean).join('\n') || undefined,
 );
-// User messages carry their @names in the text; Agents name recipients through the tool.
-const segments = computed(() =>
-  props.message.sender === 'user' ? mentionSegments(props.message.body, props.mentions) : [],
-);
+const outboundLabels: Record<OutboundStatus, string> = {
+  queued: '发送中',
+  sending: '发送中',
+  retrying: '发送中',
+  sent: '已发出',
+  failed: '发送失败',
+  unknown: '需要处理',
+};
+const segments = computed(() => mentionSegments(props.message.body, props.mentions));
 const selectedImage = ref<MessageImage>();
 </script>
 
 <template>
   <article
     :id="`message-${messageKey(message)}`"
-    :data-sender="message.sender"
+    :data-sender="message.senderKind"
     :aria-label="`${senderName}的消息`"
     :class="
       cn(
         'group relative -mx-2 flex gap-3 rounded-lg px-2 transition-colors duration-500',
-        message.sender === 'user' ? 'hover:bg-transparent' : 'hover:bg-surface-2/70',
+        message.senderKind === 'admin' ? 'hover:bg-transparent' : 'hover:bg-surface-2/70',
         continued ? 'py-0.5' : 'mt-3 pt-1.5 pb-0.5',
         highlighted && 'bg-primary/10 hover:bg-primary/10',
       )
@@ -95,7 +116,7 @@ const selectedImage = ref<MessageImage>();
         cn(
           'min-w-0 flex-1',
           // The human's words get a quiet panel; Agent replies stay open text.
-          message.sender === 'user' && 'rounded-lg bg-surface-2 px-3 py-2',
+          message.senderKind === 'admin' && 'rounded-lg bg-surface-2 px-3 py-2',
         )
       "
     >
@@ -118,7 +139,7 @@ const selectedImage = ref<MessageImage>();
         <CornerDownRight class="size-3 shrink-0" aria-hidden="true" />
         <span class="truncate">回复 {{ reply.label }}</span>
       </button>
-      <template v-if="message.sender === 'agent'">
+      <template v-if="message.senderKind === 'agent'">
         <p v-if="mentions.length" class="mt-0.5 flex flex-wrap items-center gap-1 text-xs">
           <AtSign class="size-3 text-ink-3" aria-label="提及" />
           <span v-for="name in mentions" :key="name" class="mention">@{{ name }}</span>
@@ -190,7 +211,7 @@ const selectedImage = ref<MessageImage>();
           aria-hidden="true"
         />{{ delivery.label }}
         <button
-          v-if="delivery.status === 'uncertain'"
+          v-if="delivery.status === 'unknown' || delivery.status === 'rejected'"
           type="button"
           class="inline-flex items-center gap-1 rounded-sm border border-line-strong bg-surface px-1.5 py-0.5 font-medium text-ink hover:bg-surface-hover"
           @click="$emit('inspect')"
@@ -198,6 +219,14 @@ const selectedImage = ref<MessageImage>();
           <SquareTerminal class="size-3" aria-hidden="true" />查看执行记录
         </button>
       </div>
+      <p
+        v-if="message.outbound"
+        :title="message.outbound.error ?? undefined"
+        class="mt-1 text-xs"
+        :class="message.outbound.status === 'failed' ? 'text-st-error' : 'text-ink-3'"
+      >
+        {{ outboundLabels[message.outbound.status] }}
+      </p>
     </div>
   </article>
 </template>

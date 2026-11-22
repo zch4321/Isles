@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { AgentDetail, Channel, Message } from '@isles/contracts';
+import type { Agent, AgentDetail, Channel, Message } from '@isles/contracts';
 
 const agentId = 'b3b1bbc2-738c-49ea-9bba-202f296a2089';
 const channelId = 'd6fc4986-c852-4b3e-af1c-25ce3f595408';
@@ -21,8 +21,11 @@ async function contextFixture(page: Page) {
       canCreateGroups: false,
       steerEnabled: false,
       dangerFullAccess: false,
-      desiredState: 'running',
-      status: 'ready',
+      lifecycle: 'active',
+      control: 'running',
+      health: 'ok',
+      onlineStatus: 'idle',
+      activeChannels: [],
       error: null,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -42,8 +45,9 @@ async function contextFixture(page: Page) {
   const message = (channelId: string, body: string, seq = 1): Message => ({
     channelId,
     seq,
-    sender: 'user',
-    senderId: 'user',
+    senderKind: 'admin',
+    senderId: 'admin',
+    senderName: 'Admin',
     body,
     images: [],
     clientId: `context-${seq}`,
@@ -54,31 +58,51 @@ async function contextFixture(page: Page) {
   });
   const privateMessages = [message(channelId, '已有私聊记录')];
   const groupMessages = [message(groupId, '已有群聊记录')];
+  const messagesByChannel = new Map([
+    [channelId, privateMessages],
+    [groupId, groupMessages],
+  ]);
+  const members: Channel['members'] = [
+    {
+      participant: { id: 'admin', kind: 'admin', displayName: 'Admin' },
+      accountId: null,
+    },
+    {
+      participant: { id: agentId, kind: 'agent', displayName: detail.agent.name },
+      accountId: null,
+    },
+  ];
   const channels: Channel[] = [
     {
       id: channelId,
-      kind: 'private',
-      name: null,
+      platform: 'isles',
+      kind: 'direct',
+      name: detail.agent.name,
       agentId,
+      accountId: null,
+      externalId: null,
       paused: false,
       workspacePaths: [],
       deletedAt: null,
-      createdBy: 'user',
-      memberIds: [agentId],
+      createdBy: 'admin',
+      members,
       lastMessage: privateMessages[0]!,
       createdAt: timestamp,
       updatedAt: timestamp,
     },
     {
       id: groupId,
+      platform: 'isles',
       kind: 'group',
       name: '上下文群聊',
       agentId: null,
+      accountId: null,
+      externalId: null,
       paused: true,
       workspacePaths: [],
       deletedAt: null,
-      createdBy: 'user',
-      memberIds: [agentId],
+      createdBy: 'admin',
+      members,
       lastMessage: groupMessages[0]!,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -102,8 +126,9 @@ async function contextFixture(page: Page) {
         detail.pendingMessageCount = 0;
         privateMessages.push({
           ...message(channelId, '已新建会话，后续消息使用新的上下文。', 2),
-          sender: 'system',
+          senderKind: 'system',
           senderId: 'system',
+          senderName: 'Isles',
         });
         return route.fulfill({ json: detail.agent });
       }
@@ -126,7 +151,7 @@ async function contextFixture(page: Page) {
         return route.fulfill({
           json: {
             channel,
-            messages: channel.kind === 'private' ? privateMessages : groupMessages,
+            messages: messagesByChannel.get(channel.id) ?? [],
             questions: [],
             cursor: 0,
           },
@@ -176,6 +201,7 @@ async function contextFixture(page: Page) {
     detail,
     requests,
     channels,
+    messagesByChannel,
     fail: (error: string) => {
       failure = error;
     },
@@ -195,6 +221,68 @@ async function openContext(page: Page) {
   await expect(dialog.getByRole('button', { name: '新建会话', exact: true })).toBeVisible();
   return dialog;
 }
+
+test('shows an external direct chat with its sender and membership, and keeps chat read-only', async ({
+  page,
+}) => {
+  const fixture = await contextFixture(page);
+  const id = '478ccbc8-8033-4fb6-9d90-5a261885c8be';
+  const accountId = '577a36f6-f7c2-46aa-8f82-45e5ea194da3';
+  const person = {
+    id: '53261717-b8d6-4270-8c29-e27e247a5e31',
+    kind: 'person',
+    displayName: '小王',
+  } as const;
+  const incoming: Message = {
+    channelId: id,
+    seq: 1,
+    senderKind: person.kind,
+    senderId: person.id,
+    senderName: person.displayName,
+    body: '外部私聊消息',
+    images: [],
+    clientId: 'external-message',
+    replyTo: null,
+    mentions: [],
+    createdAt: timestamp,
+    readSummary: { seen: 1, total: 1, needsAttention: 0 },
+  };
+  fixture.channels.push({
+    ...fixture.channels[0]!,
+    id,
+    platform: 'telegram',
+    name: person.displayName,
+    agentId: null,
+    accountId,
+    externalId: 'telegram-chat',
+    createdBy: person.id,
+    members: [
+      { participant: person, accountId: null },
+      {
+        participant: { id: agentId, kind: 'agent', displayName: fixture.detail.agent.name },
+        accountId,
+      },
+    ],
+    lastMessage: incoming,
+  });
+  fixture.messagesByChannel.set(id, [incoming]);
+  await page.goto('/');
+  await page
+    .getByRole('navigation', { name: '外部频道' })
+    .getByRole('button', { name: /小王/ })
+    .click();
+  await expect(page.getByRole('heading', { name: '小王', level: 1 })).toBeVisible();
+  const article = page.getByRole('article', { name: '小王的消息' });
+  await expect(article).toContainText('外部私聊消息');
+  await expect(article).toContainText('已送达');
+  await expect(page.getByText('在 Telegram 中发言。')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '消息输入' })).toHaveCount(0);
+  await page.getByRole('button', { name: '频道详情' }).click();
+  const inspector = page.getByRole('complementary', { name: '频道详情' });
+  await expect(inspector.getByRole('list', { name: '频道成员' })).toContainText('小王');
+  await expect(inspector.getByRole('button', { name: '添加成员' })).toHaveCount(0);
+  expect(fixture.requests).toEqual([]);
+});
 
 test('context shows native usage and percentage independently of the same real model name', async ({
   page,
@@ -232,20 +320,21 @@ test('context shows native usage and percentage independently of the same real m
 for (const state of ['running', 'deleted', 'waiting'] as const) {
   test(`context blocks a new session while ${state}`, async ({ page }) => {
     const fixture = await contextFixture(page);
-    if (state === 'waiting')
+    if (state === 'deleted') fixture.detail.agent.lifecycle = 'deleted';
+    else
       fixture.detail.runs.push({
         id: 'a3b1bbc2-738c-49ea-9bba-202f296a2089',
         agentId,
         threadId: 'session-before',
         turnId: 'turn-1',
-        status: 'waiting',
+        status: 'active',
+        phase: state,
         error: null,
         createdAt: timestamp,
         finishedAt: null,
         inputs: [],
         items: [],
       });
-    else fixture.detail.agent.status = state;
     const dialog = await openContext(page);
     await expect(dialog.getByRole('button', { name: '新建会话', exact: true })).toBeDisabled();
     await expect(
@@ -255,10 +344,17 @@ for (const state of ['running', 'deleted', 'waiting'] as const) {
   });
 }
 
-for (const state of ['ready', 'stopped', 'error', 'creating', 'recovering'] as const) {
+const inactiveStates = {
+  idle: {},
+  stopped: { control: 'stopped', onlineStatus: 'stopped' },
+  error: { health: 'error', onlineStatus: 'needs_attention' },
+  creating: { lifecycle: 'creating', onlineStatus: 'starting' },
+  recovering: { health: 'recovering', onlineStatus: 'starting' },
+} satisfies Record<string, Partial<Agent>>;
+for (const [state, fields] of Object.entries(inactiveStates)) {
   test(`context allows clearing queued input from an inactive ${state} Agent`, async ({ page }) => {
     const fixture = await contextFixture(page);
-    fixture.detail.agent.status = state;
+    Object.assign(fixture.detail.agent, fields);
     fixture.detail.pendingMessageCount = 2;
     const dialog = await openContext(page);
     await expect(dialog.getByRole('button', { name: '新建会话', exact: true })).toBeEnabled();
@@ -275,8 +371,7 @@ test('context confirms and creates a session while preserving stopped intent, hi
   page,
 }) => {
   const fixture = await contextFixture(page);
-  fixture.detail.agent.status = 'stopped';
-  fixture.detail.agent.desiredState = 'stopped';
+  Object.assign(fixture.detail.agent, inactiveStates.stopped);
   fixture.hold();
   const dialog = await openContext(page);
   await expect(dialog.getByRole('button', { name: '新建会话', exact: true })).toBeEnabled();
@@ -297,14 +392,17 @@ test('context confirms and creates a session while preserving stopped intent, hi
   await expect(dialog.getByRole('status')).toHaveText('新会话已建立。');
   await expect(dialog.getByText('等待用量更新')).toBeVisible();
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(page.locator('[data-sender="user"]')).toContainText('已有私聊记录');
+  await expect(page.getByRole('article', { name: '你的消息' })).toContainText('已有私聊记录');
   await expect(page.getByText('已新建会话，后续消息使用新的上下文。')).toBeVisible();
   await expect(page.getByRole('button', { name: '恢复 Agent', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /上下文群聊/ }).click();
-  await expect(page.locator('[data-sender="user"]')).toContainText('已有群聊记录');
-  await expect(page.getByText('1 位成员')).toBeVisible();
+  await expect(page.getByRole('article', { name: '你的消息' })).toContainText('已有群聊记录');
+  await expect(page.getByText('2 位成员', { exact: true })).toBeVisible();
   expect(fixture.detail.agent.workspace).toBe('/isles/agents/context/workspace');
-  expect(fixture.channels[1]!.memberIds).toEqual([agentId]);
+  expect(fixture.channels[1]!.members.map(({ participant }) => participant.id)).toEqual([
+    'admin',
+    agentId,
+  ]);
   expect(fixture.requests).toEqual([`POST /api/agents/${agentId}/new-session`]);
 });
 
@@ -312,7 +410,7 @@ test('context reports session creation failure and allows retry from Agent detai
   page,
 }) => {
   const fixture = await contextFixture(page);
-  fixture.detail.agent.status = 'error';
+  Object.assign(fixture.detail.agent, inactiveStates.error);
   fixture.fail('原生会话正在初始化，请稍后重试');
   await page.goto('/');
   await page.getByRole('button', { name: 'Agent 详情', exact: true }).click();

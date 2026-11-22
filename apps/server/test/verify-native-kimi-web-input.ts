@@ -193,8 +193,8 @@ try {
   const id = (created.json() as { id: string }).id;
   const agent = await until('agent ready', () => {
     const current = app.isles.store.publicAgent(id);
-    check(current.status !== 'error', current.error ?? 'Agent failed');
-    return current.status === 'ready' ? current : undefined;
+    check(current.health !== 'error', current.error ?? 'Agent failed');
+    return current.onlineStatus === 'idle' ? current : undefined;
   });
   check(agent.threadId, 'Native session missing');
   const executable = await environment!.executable();
@@ -407,8 +407,8 @@ try {
   const textOnlyId = (textOnlyCreated.json() as { id: string }).id;
   const textOnly = await until('text-only agent ready', () => {
     const current = app.isles.store.publicAgent(textOnlyId);
-    check(current.status !== 'error', current.error ?? 'Text-only Agent failed');
-    return current.status === 'ready' ? current : undefined;
+    check(current.health !== 'error', current.error ?? 'Text-only Agent failed');
+    return current.onlineStatus === 'idle' ? current : undefined;
   });
   check(textOnly.threadId, 'Text-only native session missing');
   let imageRefusal: unknown;

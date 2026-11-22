@@ -26,6 +26,7 @@ import {
   settle,
   useDraft,
 } from '@/composables/useDraft';
+import { channelAgents, directAgent, isIslesDirect, platformName, workingIn } from '@/lib/channels';
 import { errorMessage } from '@/lib/format';
 import { findMentions } from '@/lib/mentions';
 
@@ -39,21 +40,20 @@ const detail = useChannelDetail(() => props.channelId);
 const agents = useAgents();
 const directory = useDirectory();
 const channel = computed(() => detail.data.value?.channel);
-const agent = computed(() =>
-  channel.value?.kind === 'private' ? directory.value.get(channel.value.agentId ?? '') : undefined,
-);
+const agent = computed(() => channel.value && directAgent(channel.value, directory.value));
 const members = computed(() =>
-  (channel.value?.memberIds ?? []).flatMap((id) => directory.value.get(id) ?? []),
+  channel.value ? channelAgents(channel.value, directory.value) : [],
 );
-const ready = computed(() => channel.value && (channel.value.kind === 'group' || agent.value));
-const deletedGroup = computed(
-  () => channel.value?.kind === 'group' && Boolean(channel.value.deletedAt),
+const ready = computed(() => channel.value && (!isIslesDirect(channel.value) || agent.value));
+const canSend = computed(
+  () =>
+    channel.value?.platform === 'isles' &&
+    !channel.value.deletedAt &&
+    agent.value?.lifecycle !== 'deleted',
 );
 const questions = computed(() => detail.data.value?.questions ?? []);
 const working = computed(() =>
-  members.value.filter(
-    (m) => m.status === 'running' && !questions.value.some((q) => q.agentId === m.id),
-  ),
+  members.value.filter((member) => workingIn(member, props.channelId)),
 );
 
 // The detail snapshot carries the latest page; older pages are merged in on demand.
@@ -112,7 +112,7 @@ const exporting = useMutation({
 
 const draft = useDraft(() => props.channelId);
 async function submit() {
-  if (deletedGroup.value || agent.value?.status === 'deleted') return;
+  if (!canSend.value) return;
   const id = props.channelId;
   const current = draft.value;
   const body = current.body.trim();
@@ -143,7 +143,7 @@ async function submit() {
 
 const placeholder = computed(() => {
   if (agent.value)
-    return agent.value.desiredState === 'stopped'
+    return agent.value.control === 'stopped'
       ? `给 ${agent.value.name} 留言，恢复后处理…`
       : `给 ${agent.value.name} 发消息…`;
   return channel.value?.paused
@@ -151,18 +151,31 @@ const placeholder = computed(() => {
     : `在 ${channel.value?.name ?? '群聊'} 中发言，输入 @ 提及成员…`;
 });
 const notice = computed(() => {
-  if (deletedGroup.value)
-    return { held: true, text: '群聊已删除，聊天历史和工作文件已保留。当前对话仅供查看。' };
-  if (agent.value?.status === 'deleted')
+  if (agent.value?.lifecycle === 'deleted')
     return { held: true, text: 'Agent 已删除，聊天历史和工作文件已保留。当前对话仅供查看。' };
+  if (channel.value?.deletedAt)
+    return {
+      held: true,
+      text:
+        channel.value.kind === 'group'
+          ? '群聊已删除，聊天历史和工作文件已保留。'
+          : '频道已归档，聊天历史可查看。',
+    };
+  if (channel.value && channel.value.platform !== 'isles')
+    return { held: true, text: `在 ${platformName(channel.value.platform)} 中发言。` };
   if (channel.value?.paused)
     return { held: true, text: '讨论已暂停：新消息会保存，继续后汇总剩余未读。' };
   const current = agent.value;
   if (!current) return undefined;
-  const queued = messages.value.filter((m) => m.deliveries[0]?.status === 'queued').length;
-  const steering = messages.value.filter((m) => m.deliveries[0]?.status === 'steering').length;
+  const deliveries = messages.value.flatMap((message) =>
+    (message.deliveries ?? []).filter((delivery) => delivery.agentId === current.id),
+  );
+  const queued = deliveries.filter((delivery) => delivery.status === 'pending').length;
+  const steering = deliveries.filter(
+    (delivery) => delivery.status === 'in_flight' && delivery.mode === 'steer',
+  ).length;
   const count = queued ? `${queued} 条消息排队中。` : '';
-  if (current.desiredState === 'stopped')
+  if (current.control === 'stopped')
     return { held: true, text: `Agent 已停止，新消息会排队，恢复后处理。${count}` };
   if (steering)
     return {
@@ -170,15 +183,12 @@ const notice = computed(() => {
       text: `${steering} 条消息正在投递到当前执行。${count}`,
     };
   if (!count) return undefined;
-  return {
-    held: false,
-    text:
-      current.status === 'error'
-        ? `${count}恢复 Agent 后继续处理。`
-        : current.steerEnabled && current.status === 'running'
-          ? `${count}已开启实时接收，等待向当前执行追加消息。`
-          : `${count}当前执行结束后处理。`,
-  };
+  if (current.health === 'error') return { held: false, text: `${count}恢复 Agent 后继续处理。` };
+  if (current.onlineStatus === 'busy' && current.steerEnabled)
+    return { held: false, text: `${count}已开启实时接收，等待向当前执行追加消息。` };
+  if (current.onlineStatus === 'busy' || current.onlineStatus === 'waiting_for_user')
+    return { held: false, text: `${count}当前执行结束后处理。` };
+  return { held: false, text: count };
 });
 const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent';
 </script>
@@ -244,7 +254,7 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
           </Button>
         </div>
         <section
-          v-if="questions.length && !deletedGroup"
+          v-if="questions.length && canSend"
           aria-label="等待回答的问题"
           class="max-h-[45dvh] space-y-3 overflow-y-auto pr-1"
         >
@@ -268,7 +278,7 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
           <Clock3 v-else class="size-3.5 shrink-0" aria-hidden="true" />{{ notice.text }}
         </p>
         <MessageComposer
-          v-if="!deletedGroup && agent?.status !== 'deleted'"
+          v-if="canSend"
           v-model="draft.body"
           :placeholder="placeholder"
           :sending="draft.sending"

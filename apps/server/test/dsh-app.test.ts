@@ -45,7 +45,7 @@ async function fixture(injectAdapter = true) {
     });
     expect(result.statusCode).toBe(201);
     const agent = result.json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'));
     return agent;
   };
   return { root, config, binary, native, app, create };
@@ -119,22 +119,18 @@ describe('DSH application integration', () => {
     expect(sent.statusCode).toBe(201);
     await vi.waitFor(() => expect(messageId).not.toBe(''));
     expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
-      'submitting',
+      'in_flight',
     );
     const turnId = native.start(stored.threadId!);
     native.accept(stored.threadId!, messageId, turnId);
     await vi.waitFor(() =>
-      expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
-        'accepted',
-      ),
+      expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen'),
     );
     expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([{ turnId }]);
     native.complete(stored.threadId!, turnId);
     await vi.waitFor(() =>
       expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([{ status: 'completed' }]),
     );
-    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
-      'accepted',
-    );
+    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen');
   });
 });

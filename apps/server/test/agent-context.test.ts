@@ -178,7 +178,7 @@ async function fixture() {
   });
   expect(response.statusCode).toBe(201);
   const agent = response.json<Agent>();
-  await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+  await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
   const reset = () => app.inject({ method: 'POST', url: `/api/agents/${agent.id}/new-session` });
   const detail = () => app.isles.store.agentDetail(agent.id);
   const send = (body: string) =>
@@ -217,7 +217,7 @@ describe('Agent context and explicit new sessions', () => {
   it('creates a distinct session while retaining messages, execution history, memberships and workspace files', async () => {
     const f = await fixture();
     const old = f.adapter.latest();
-    const group = f.app.isles.runtime.createGroup('user', {
+    const group = f.app.isles.runtime.createGroup('admin', {
       name: 'Kept group',
       memberIds: [f.agent.id],
     });
@@ -227,7 +227,7 @@ describe('Agent context and explicit new sessions', () => {
     await expect.poll(() => old.submissions.length).toBe(1);
     old.context({ usedTokens: 1100, maxTokens: 20_000, estimated: false });
     old.complete();
-    await expect.poll(() => f.detail().agent.status).toBe('ready');
+    await expect.poll(() => f.detail().agent.onlineStatus).toBe('idle');
     const history = f.detail().runs;
     const response = await f.reset();
     expect(response.statusCode).toBe(200);
@@ -237,8 +237,8 @@ describe('Agent context and explicit new sessions', () => {
       workspace: f.detail().agent.workspace,
       model: 'context-model',
       canCreateGroups: true,
-      desiredState: 'running',
-      status: 'ready',
+      control: 'running',
+      onlineStatus: 'idle',
     });
     const current = f.adapter.latest();
     expect(current.id).not.toBe(old.id);
@@ -246,17 +246,17 @@ describe('Agent context and explicit new sessions', () => {
     expect(f.adapter.persisted.has(old.id)).toBe(true);
     expect(f.detail().contextUsage).toBeNull();
     expect(f.detail().runs).toEqual(history);
-    expect(f.app.isles.store.publicChannel(group.id).memberIds).toContain(f.agent.id);
+    expect(f.app.isles.store.memberIds(group.id)).toContain(f.agent.id);
     expect(await readFile(file, 'utf8')).toBe('kept');
     expect(f.app.isles.store.listMessages(f.agent.channelId)).toMatchObject([
-      { sender: 'user', body: 'Earlier conversation' },
-      { sender: 'system', body: '已新建会话，后续消息使用新的上下文。' },
+      { senderKind: 'admin', body: 'Earlier conversation' },
+      { senderKind: 'system', body: '已新建会话，后续消息使用新的上下文。' },
     ]);
     expect(f.detail().pendingMessageCount).toBe(0);
     old.context({ usedTokens: 99_999, maxTokens: 100_000, estimated: false });
     old.handlers.exit(new Error('Late old process exit'));
     expect(f.detail().contextUsage).toBeNull();
-    expect(f.detail().agent.status).toBe('ready');
+    expect(f.detail().agent.onlineStatus).toBe('idle');
     f.send('Fresh conversation');
     await expect.poll(() => current.submissions.length).toBe(1);
     expect(current.submissions[0]!.sessionId).toBe(current.id);
@@ -288,7 +288,7 @@ describe('Agent context and explicit new sessions', () => {
         },
       ],
     });
-    expect(f.detail().runs[0]!.status).toBe('waiting');
+    expect(f.detail().runs[0]).toMatchObject({ status: 'active', phase: 'waiting' });
     expect((await f.reset()).statusCode).toBe(409);
     expect(f.detail().agent.threadId).toBe(old.id);
     expect(old.closed).toBe(false);
@@ -301,7 +301,7 @@ describe('Agent context and explicit new sessions', () => {
     await f.app.isles.runtime.stop(f.agent.id);
     f.send('Queued private message');
     expect(f.detail().pendingMessageCount).toBe(1);
-    const group = f.app.isles.runtime.createGroup('user', {
+    const group = f.app.isles.runtime.createGroup('admin', {
       name: 'Paused group',
       memberIds: [f.agent.id],
     });
@@ -310,24 +310,22 @@ describe('Agent context and explicit new sessions', () => {
     expect(f.detail().pendingMessageCount).toBe(2);
     expect((await f.reset()).statusCode).toBe(200);
     expect(f.detail().pendingMessageCount).toBe(0);
-    expect(f.detail().agent).toMatchObject({ desiredState: 'stopped', status: 'stopped' });
+    expect(f.detail().agent).toMatchObject({ control: 'stopped', onlineStatus: 'stopped' });
     for (const [channelId, body] of [
       [f.agent.channelId, 'Queued private message'],
       [group.id, 'Parked group message'],
     ])
-      expect(f.app.isles.store.listMessages(channelId!)).toContainEqual(
-        expect.objectContaining({
-          body,
-          deliveries: [{ agentId: f.agent.id, status: 'cancelled' }],
-        }),
-      );
-    expect(f.app.isles.store.publicChannel(group.id)).toMatchObject({
-      paused: true,
-      memberIds: [f.agent.id],
-    });
+      expect(
+        f.app.isles.store.listMessages(channelId!).find((message) => message.body === body),
+      ).toMatchObject({ deliveries: [{ agentId: f.agent.id, status: 'dropped' }] });
+    const channel = f.app.isles.store.publicChannel(group.id);
+    expect(channel.paused).toBe(true);
+    expect(channel.members.map(({ participant }) => participant.id).sort()).toEqual(
+      ['admin', f.agent.id].sort(),
+    );
     expect(f.adapter.creations).toBe(2);
     await f.app.isles.runtime.resume(f.agent.id);
-    await expect.poll(() => f.detail().agent.status).toBe('ready');
+    await expect.poll(() => f.detail().agent.onlineStatus).toBe('idle');
     f.app.isles.runtime.updateChannel(group.id, { paused: false });
     f.send('After clearing queued messages');
     const current = f.adapter.latest();
@@ -343,65 +341,62 @@ describe('Agent context and explicit new sessions', () => {
     await f.app.isles.runtime.stop(f.agent.id);
     const claimedMessage = f.send('Claimed before execution');
     const claimed = f.app.isles.store.startRun(f.agent.id, f.detail().agent.threadId!);
-    expect(claimed!.input[0]!.messages[0]!.deliveries).toEqual([
-      { agentId: f.agent.id, status: 'submitting' },
+    expect(claimed!.input[0]!.messages[0]!.deliveries).toMatchObject([
+      { agentId: f.agent.id, status: 'in_flight' },
     ]);
     f.send('Queued before the boundary');
     f.app.isles.store.beginNewSession(f.agent.id);
     const later = f.send('Queued after the boundary');
     expect(f.detail().pendingMessageCount).toBe(1);
     expect(f.app.isles.store.listMessages(f.agent.channelId)).toMatchObject([
-      { seq: claimedMessage.seq, deliveries: [{ status: 'cancelled' }] },
-      { deliveries: [{ status: 'cancelled' }] },
-      { seq: later.seq, deliveries: [{ status: 'queued' }] },
+      { seq: claimedMessage.seq, deliveries: [{ status: 'dropped' }] },
+      { deliveries: [{ status: 'dropped' }] },
+      { seq: later.seq, deliveries: [{ status: 'pending' }] },
     ]);
     // The receipt confirms the original input while the later message stays queued.
     f.app.isles.store.acceptRun(claimed!.run.id, 'late-old-turn');
-    expect(f.app.isles.store.listMessages(f.agent.channelId)[0]!.deliveries).toEqual([
-      { agentId: f.agent.id, status: 'accepted' },
+    expect(f.app.isles.store.listMessages(f.agent.channelId)[0]!.deliveries).toMatchObject([
+      { agentId: f.agent.id, status: 'seen', mode: 'accepted' },
     ]);
     expect(f.app.isles.store.listMessages(f.agent.channelId)[2]!).toMatchObject({
       seq: later.seq,
-      deliveries: [{ status: 'queued' }],
+      deliveries: [{ status: 'pending' }],
     });
   });
 
   it('settles old steer admissions and expires their native questions at the boundary', async () => {
     const f = await fixture();
     await f.app.isles.runtime.stop(f.agent.id);
-    f.send('Initial stored claim');
-    const claimed = f.app.isles.store.startRun(f.agent.id, f.detail().agent.threadId!)!;
-    f.app.isles.store.acceptRun(claimed.run.id, 'stored-turn');
-    f.app.isles.store.updateAgent(f.agent.id, {
-      steerEnabled: true,
-      desiredState: 'running',
-      status: 'running',
+    const store = f.app.isles.store;
+    // Reproduce a persisted admission and reset without starting a live native turn.
+    const { batch, questionId } = store.change(() => {
+      f.send('Initial stored claim');
+      const claimed = store.startRun(f.agent.id, f.detail().agent.threadId!)!;
+      store.acceptRun(claimed.run.id, 'stored-turn');
+      store.updateAgent(f.agent.id, { control: 'running', steerEnabled: true });
+      f.send('Pending old steer');
+      const batch = store.claimSteer(f.agent.id, claimed.run.id, 'stored-turn')!;
+      const questionId = store.createQuestion(
+        f.agent.id,
+        claimed.run.id,
+        'stored-turn',
+        'stale-request',
+        [
+          {
+            id: 'choice',
+            header: 'Choice',
+            question: 'Choose',
+            isOther: true,
+            isSecret: false,
+            multiSelect: false,
+            options: null,
+          },
+        ],
+      );
+      store.beginNewSession(f.agent.id);
+      store.updateAgent(f.agent.id, { control: 'stopped' });
+      return { batch, questionId };
     });
-    // Save through Store so this isolated admission never invokes a harness turn.
-    f.app.isles.store.saveMessage(
-      f.agent.channelId,
-      { type: 'user' },
-      { body: 'Pending old steer', clientId: randomUUID() },
-    );
-    const batch = f.app.isles.store.claimSteer(f.agent.id, claimed.run.id, 'stored-turn')!;
-    const questionId = f.app.isles.store.createQuestion(
-      f.agent.id,
-      claimed.run.id,
-      'stored-turn',
-      'stale-request',
-      [
-        {
-          id: 'choice',
-          header: 'Choice',
-          question: 'Choose',
-          isOther: true,
-          isSecret: false,
-          multiSelect: false,
-          options: null,
-        },
-      ],
-    );
-    f.app.isles.store.beginNewSession(f.agent.id);
     expect(f.detail().pendingMessageCount).toBe(0);
     expect(f.detail().questions).toEqual([]);
     expect(f.app.isles.store.getQuestion(questionId).status).toBe('expired');
@@ -417,16 +412,16 @@ describe('Agent context and explicit new sessions', () => {
     expect(f.app.isles.store.getSteer(batch.id).status).toBe('uncertain');
     f.app.isles.store.rejectSteer(batch.id, 'Late refusal');
     f.app.isles.store.acceptSteer(batch.id, 'stored-turn');
-    expect(f.app.isles.store.listMessages(f.agent.channelId)[1]!.deliveries).toEqual([
-      { agentId: f.agent.id, status: 'accepted' },
+    expect(f.app.isles.store.listMessages(f.agent.channelId)[1]!.deliveries).toMatchObject([
+      { agentId: f.agent.id, status: 'seen', mode: 'accepted' },
     ]);
   });
 
-  it.each(['creating', 'recovering'] as const)(
-    'allows replacement when displayed %s status has no actual initialization task',
-    async (status) => {
+  it.each([{ lifecycle: 'creating' }, { health: 'recovering' }] as const)(
+    'allows replacement during startup without an actual initialization task (%j)',
+    async (state) => {
       const f = await fixture();
-      f.app.isles.store.updateAgent(f.agent.id, { status });
+      f.app.isles.store.updateAgent(f.agent.id, state);
       expect((await f.reset()).statusCode).toBe(200);
       expect(f.adapter.creations).toBe(2);
     },
@@ -445,7 +440,7 @@ describe('Agent context and explicit new sessions', () => {
     } finally {
       gate.resolve();
     }
-    await expect.poll(() => f.detail().agent.status).toBe('ready');
+    await expect.poll(() => f.detail().agent.onlineStatus).toBe('idle');
     expect((await f.reset()).statusCode).toBe(200);
   });
 
@@ -454,18 +449,18 @@ describe('Agent context and explicit new sessions', () => {
     await f.app.isles.runtime.stop(f.agent.id);
     const response = await f.reset();
     expect(response.statusCode).toBe(200);
-    expect(response.json<Agent>()).toMatchObject({ desiredState: 'stopped', status: 'stopped' });
+    expect(response.json<Agent>()).toMatchObject({ control: 'stopped', onlineStatus: 'stopped' });
     const sessionId = response.json<Agent>().threadId;
     await f.app.close();
     const reopened = await f.open();
     expect(reopened.isles.store.publicAgent(f.agent.id)).toMatchObject({
       threadId: sessionId,
-      desiredState: 'stopped',
-      status: 'stopped',
+      control: 'stopped',
+      onlineStatus: 'stopped',
     });
     expect(f.adapter.creations).toBe(2);
     await reopened.isles.runtime.resume(f.agent.id);
-    await expect.poll(() => reopened.isles.store.publicAgent(f.agent.id).status).toBe('ready');
+    await expect.poll(() => reopened.isles.store.publicAgent(f.agent.id).onlineStatus).toBe('idle');
     expect(f.adapter.latest().resumes).toEqual([sessionId]);
     expect(f.adapter.creations).toBe(2);
   });
@@ -473,7 +468,7 @@ describe('Agent context and explicit new sessions', () => {
   it('serializes replacement against management and sends newly arriving inputs only to the new session', async () => {
     const f = await fixture();
     const old = f.adapter.latest();
-    const group = f.app.isles.runtime.createGroup('user', {
+    const group = f.app.isles.runtime.createGroup('admin', {
       name: 'Paused at replacement',
       memberIds: [f.agent.id],
     });
@@ -487,9 +482,9 @@ describe('Agent context and explicit new sessions', () => {
     const replacement = f.reset();
     try {
       await expect.poll(() => f.adapter.creations).toBe(2);
-      expect(f.detail().agent.status).toBe('creating');
-      expect(f.app.isles.store.listMessages(group.id)[0]!.deliveries).toEqual([
-        { agentId: f.agent.id, status: 'cancelled' },
+      expect(f.detail().agent.onlineStatus).toBe('starting');
+      expect(f.app.isles.store.listMessages(group.id)[0]!.deliveries).toMatchObject([
+        { agentId: f.agent.id, status: 'dropped' },
       ]);
       expect((await f.reset()).statusCode).toBe(409);
       for (const action of ['stop', 'resume'])
@@ -554,13 +549,13 @@ describe('Agent context and explicit new sessions', () => {
       });
       expect(f.detail().contextUsage).toBeNull();
       expect(f.detail().questions).toEqual([]);
-      expect(f.detail().agent.status).toBe('creating');
+      expect(f.detail().agent.onlineStatus).toBe('starting');
     } finally {
       f.adapter.closeGate = undefined;
       gate.resolve();
     }
     expect((await replacement).statusCode).toBe(200);
-    expect(f.detail().agent.status).toBe('ready');
+    expect(f.detail().agent.onlineStatus).toBe('idle');
   });
 
   it('retains a newly allocated session on initialization failure and resumes that exact session', async () => {
@@ -571,11 +566,11 @@ describe('Agent context and explicit new sessions', () => {
     expect(response.statusCode).toBe(503);
     const failed = f.detail().agent;
     expect(failed.threadId).not.toBe(oldId);
-    expect(failed).toMatchObject({ desiredState: 'stopped', status: 'error' });
+    expect(failed).toMatchObject({ control: 'stopped', health: 'error' });
     expect(f.app.isles.store.listMessages(f.agent.channelId)).toEqual([]);
     f.adapter.failAfterId = false;
     await f.app.isles.runtime.resume(f.agent.id);
-    await expect.poll(() => f.detail().agent.status).toBe('ready');
+    await expect.poll(() => f.detail().agent.onlineStatus).toBe('idle');
     expect(f.adapter.latest().resumes).toEqual([failed.threadId]);
     expect(f.adapter.creations).toBe(2);
   });
@@ -585,7 +580,7 @@ describe('Agent context and explicit new sessions', () => {
     const previous = f.adapter.latest().id;
     f.adapter.exitAfterId = true;
     expect((await f.reset()).statusCode).toBe(503);
-    expect(f.detail().agent).toMatchObject({ desiredState: 'stopped', status: 'error' });
+    expect(f.detail().agent).toMatchObject({ control: 'stopped', health: 'error' });
     expect(f.detail().agent.threadId).not.toBe(previous);
     expect(f.app.isles.store.listMessages(f.agent.channelId)).toEqual([]);
   });
@@ -596,8 +591,8 @@ describe('Agent context and explicit new sessions', () => {
     expect((await f.reset()).statusCode).toBe(503);
     expect(f.detail().agent).toMatchObject({
       threadId: null,
-      desiredState: 'stopped',
-      status: 'error',
+      control: 'stopped',
+      health: 'error',
     });
     expect(f.adapter.creations).toBe(1);
     expect(f.app.isles.store.listMessages(f.agent.channelId)).toEqual([]);
@@ -617,8 +612,8 @@ describe('Agent context and explicit new sessions', () => {
     await expect(closing).resolves.toBeUndefined();
     expect(f.detail().agent).toMatchObject({
       threadId: null,
-      desiredState: 'stopped',
-      status: 'error',
+      control: 'stopped',
+      health: 'error',
     });
     expect(f.app.isles.store.listMessages(f.agent.channelId)).toEqual([]);
   });
@@ -628,7 +623,7 @@ describe('Agent context and explicit new sessions', () => {
     const oldId = f.adapter.latest().id;
     f.adapter.failBeforeId = true;
     expect((await f.reset()).statusCode).toBe(503);
-    expect(f.detail().agent).toMatchObject({ threadId: null, status: 'error' });
+    expect(f.detail().agent).toMatchObject({ threadId: null, health: 'error' });
     const resume = await f.app.inject({ method: 'POST', url: `/api/agents/${f.agent.id}/resume` });
     expect(resume.statusCode).toBe(409);
     expect(f.adapter.creations).toBe(2);

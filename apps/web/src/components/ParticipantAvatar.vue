@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import type { AgentStatus } from '@isles/contracts';
 import { computed } from 'vue';
-import { agentStatusTone } from '@/lib/format';
+import { agentStatusTone, type AgentDisplayStatus } from '@/lib/format';
 import { cn, hueOf } from '@/lib/utils';
 
 const props = withDefaults(
@@ -9,7 +8,7 @@ const props = withDefaults(
     name: string;
     /** Stable ID that picks the tint; omitted for the human user. */
     identity?: string | undefined;
-    status?: AgentStatus | undefined;
+    status?: AgentDisplayStatus | undefined;
     size?: 'sm' | 'md' | 'lg';
   }>(),
   { identity: undefined, status: undefined, size: 'md' },
@@ -44,7 +43,7 @@ const sizes = { sm: 'size-7 text-xs', md: 'size-8 text-[13px]', lg: 'size-12 tex
         cn(
           'absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-(--avatar-ring)',
           agentStatusTone[status],
-          status === 'running' && 'status-breathe',
+          status === 'busy' && 'status-breathe',
         )
       "
     />

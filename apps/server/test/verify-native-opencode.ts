@@ -46,10 +46,10 @@ async function ready(agent: Agent) {
   return waitFor(
     () => {
       const current = app.isles.store.publicAgent(agent.id);
-      if (current.status === 'error') throw new Error(current.error ?? 'OpenCode failed');
+      if (current.health === 'error') throw new Error(current.error ?? 'OpenCode failed');
       return current;
     },
-    (current) => current.status === 'ready',
+    (current) => current.onlineStatus === 'idle',
     'ready',
   );
 }
@@ -65,7 +65,7 @@ async function reply(agent: Agent, channelId: string, marker: string) {
   await waitFor(
     () => {
       const state = app.isles.store.publicAgent(agent.id);
-      if (state.status === 'error') throw new Error(state.error ?? 'OpenCode failed');
+      if (state.health === 'error') throw new Error(state.error ?? 'OpenCode failed');
       return app.isles.store.channelDetail(channelId).messages;
     },
     (messages) =>
@@ -152,7 +152,7 @@ try {
     '恢复后请通过 Isles send_message 向 private 发送 OPENCODE_RESUME_OK。',
   );
   requireCheck(
-    app.isles.store.publicAgent(agent.id).status === 'stopped',
+    app.isles.store.publicAgent(agent.id).onlineStatus === 'stopped',
     'Stopped Agent received input',
   );
   await request('POST', `/api/agents/${agent.id}/resume`, {});
@@ -171,7 +171,7 @@ try {
   const question = (await waitFor(
     () => {
       const state = app.isles.store.publicAgent(agent!.id);
-      if (state.status === 'error') throw new Error(state.error ?? 'Question failed');
+      if (state.health === 'error') throw new Error(state.error ?? 'Question failed');
       return app.isles.store
         .agentDetail(agent!.id)
         .questions.find((value) => value.status === 'pending');
@@ -219,7 +219,7 @@ try {
   const running = await waitFor(
     () => {
       const state = app.isles.store.publicAgent(agent!.id);
-      if (state.status === 'error') throw new Error(state.error ?? 'Steer failed');
+      if (state.health === 'error') throw new Error(state.error ?? 'Steer failed');
       return app.isles.store.agentDetail(agent!.id).runs[0];
     },
     (run) => !!run?.items.some((item) => item.status === 'running' && item.text.includes('sleep')),
@@ -280,7 +280,7 @@ try {
     requireCheck(
       messages
         .find((message) => message.body.startsWith('OPENCODE_BACKGROUND_START'))
-        ?.deliveries.every((delivery) => delivery.status === 'accepted'),
+        ?.deliveries?.every((delivery) => delivery.status === 'seen'),
       'Completed native activity changed its input delivery receipt',
     );
     checks.backgroundActivities = activities.map((run) => ({
@@ -317,7 +317,7 @@ try {
   report.error = error instanceof Error ? error.message : String(error);
   process.exitCode = 1;
 } finally {
-  if (agent) report.lastState = app.isles.store.publicAgent(agent.id).status;
+  if (agent) report.lastState = app.isles.store.publicAgent(agent.id).onlineStatus;
   await app.close();
   if (local) {
     report.localProviderRequests = local.requests;

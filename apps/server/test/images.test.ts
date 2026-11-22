@@ -45,7 +45,7 @@ async function fixture() {
   const other = create('Other');
   await mkdir(agent.workspace, { recursive: true });
   await mkdir(other.workspace, { recursive: true });
-  const group = app.isles.store.createGroup('user', '群聊', [agent.id]);
+  const group = app.isles.store.createGroup('admin', '群聊', [agent.id]);
   return { app, directory, config, agent, other, group, extra };
 }
 
@@ -277,7 +277,7 @@ describe('message images', () => {
     const restarted = new MessageImages(app.isles.store, app.isles.runtime.workspace);
     expect((await restarted.materialize(agent, [image])).get(image.id)).toBe(first);
 
-    app.isles.store.addMembers(group.id, 'user', [other.id]);
+    app.isles.store.addMembers(group.id, 'admin', [other.id]);
     const otherPath = (await images.materialize(other, [image])).get(image.id)!;
     expect(otherPath).not.toBe(first);
     expect(otherPath.startsWith(join(other.workspace, '.isles-images'))).toBe(true);

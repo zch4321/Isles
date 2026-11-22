@@ -3,6 +3,7 @@ import type { Channel } from '@isles/contracts';
 import { ArrowLeft, X } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import { useAgentDetail, useDirectory } from '@/api/queries';
+import { channelDetailsTitle, isIslesDirect } from '@/lib/channels';
 import AgentDetails from './AgentDetails.vue';
 import GroupDetails from './GroupDetails.vue';
 import { Button } from '@/components/ui/button';
@@ -11,7 +12,7 @@ const props = defineProps<{ channel: Channel }>();
 defineEmits<{ close: [] }>();
 
 const directory = useDirectory();
-// In a group, a member can be opened for its own details and execution records.
+// A member can be opened for its own details and execution records.
 const member = ref<string | null>(null);
 watch(
   () => props.channel.deletedAt,
@@ -20,13 +21,12 @@ watch(
   },
 );
 const agentId = computed(() =>
-  props.channel.kind === 'private' ? props.channel.agentId : member.value,
+  isIslesDirect(props.channel) ? props.channel.agentId : member.value,
 );
 const agent = computed(() => (agentId.value ? directory.value.get(agentId.value) : undefined));
 const detail = useAgentDetail(agentId);
-const title = computed(() =>
-  props.channel.kind === 'private' ? 'Agent 详情' : member.value ? agent.value?.name : '群聊详情',
-);
+const channelTitle = computed(() => channelDetailsTitle(props.channel));
+const title = computed(() => (member.value && agent.value?.name) || channelTitle.value);
 </script>
 
 <template>
@@ -46,11 +46,11 @@ const title = computed(() =>
         class="flex h-16 shrink-0 items-center gap-2 border-b border-line px-4 lg:h-20 lg:px-5"
       >
         <Button
-          v-if="channel.kind === 'group' && member"
+          v-if="member"
           variant="ghost"
           size="icon-sm"
           class="-ml-2"
-          aria-label="返回群聊详情"
+          :aria-label="`返回${channelTitle}`"
           @click="member = null"
         >
           <ArrowLeft />
@@ -58,7 +58,7 @@ const title = computed(() =>
         <div class="min-w-0">
           <h2 class="truncate text-[13px] font-semibold">{{ title }}</h2>
           <p
-            v-if="channel.kind === 'group' && !member && !channel.deletedAt"
+            v-if="!isIslesDirect(channel) && !member && !channel.deletedAt"
             class="mt-1 text-[11px] text-ink-3"
           >
             成员与执行
@@ -80,11 +80,10 @@ const title = computed(() =>
           :key="agent.id"
           :agent="agent"
           :runs="detail.data.value?.runs"
-          :directory="directory"
           @deleted="member = null"
         />
         <GroupDetails
-          v-else-if="channel.kind === 'group'"
+          v-else-if="!isIslesDirect(channel)"
           :channel="channel"
           :directory="directory"
           @inspect="member = $event"

@@ -52,7 +52,7 @@ describe('workspace directory persistence and append semantics', () => {
     const { store, open, create, path } = fixture();
     const a = create('A', [path('own'), path('own')]);
     const b = create('B');
-    const group = store.createGroup('user', 'Shared', [a.id, b.id], [path('shared')]);
+    const group = store.createGroup('admin', 'Shared', [a.id, b.id], [path('shared')]);
     expect(store.getAgent(a.id).workspacePaths).toEqual([path('own'), path('shared')]);
     expect(store.publicChannel(a.channelId).workspacePaths).toEqual([]);
     const cursor = store.cursor();
@@ -79,10 +79,10 @@ describe('workspace directory persistence and append semantics', () => {
   it('keeps a manual Agent removal during no-op group saves and appends only newly added paths', () => {
     const { store, create, path } = fixture();
     const a = create('A');
-    const group = store.createGroup('user', 'Shared', [a.id], [path('shared')]);
+    const group = store.createGroup('admin', 'Shared', [a.id], [path('shared')]);
     store.updateAgent(a.id, { workspacePaths: [] });
     store.updateChannel(group.id, { workspacePaths: [path('shared')] });
-    expect(store.addMembers(group.id, 'user', [a.id])).toEqual([]);
+    expect(store.addMembers(group.id, 'admin', [a.id])).toEqual([]);
     expect(store.getAgent(a.id).workspacePaths).toEqual([]);
     store.updateChannel(group.id, { workspacePaths: [path('shared'), path('new')] });
     expect(store.getAgent(a.id).workspacePaths).toEqual([path('new')]);
@@ -94,15 +94,15 @@ describe('workspace directory persistence and append semantics', () => {
     const { store, create, path } = fixture();
     const a = create('A');
     const b = create('B');
-    const group = store.createGroup('user', 'Shared', [a.id], [path('shared')]);
-    expect(store.addMembers(group.id, 'user', [b.id])).toEqual([b.id]);
+    const group = store.createGroup('admin', 'Shared', [a.id], [path('shared')]);
+    expect(store.addMembers(group.id, 'admin', [b.id])).toEqual([b.id]);
     expect(store.getAgent(b.id).workspacePaths).toEqual([path('shared')]);
     store.removeMember(group.id, b.id);
     expect(store.getAgent(b.id).workspacePaths).toEqual([path('shared')]);
     store.updateAgent(b.id, { workspacePaths: [] });
     store.updateChannel(group.id, { workspacePaths: [path('shared'), path('new')] });
     expect(store.getAgent(b.id).workspacePaths).toEqual([]);
-    store.addMembers(group.id, 'user', [b.id]);
+    store.addMembers(group.id, 'admin', [b.id]);
     expect(store.getAgent(b.id).workspacePaths).toEqual([path('shared'), path('new')]);
     store.deleteGroup(group.id);
     expect(store.getAgent(a.id).workspacePaths).toEqual([path('shared'), path('new')]);
@@ -113,7 +113,7 @@ describe('workspace directory persistence and append semantics', () => {
     const { store, create, path } = fixture();
     const paths = Array.from({ length: 64 }, (_, index) => path(`p-${index}`));
     const a = create('A', paths);
-    const group = store.createGroup('user', 'Shared', [a.id], [path('shared')]);
+    const group = store.createGroup('admin', 'Shared', [a.id], [path('shared')]);
     expect(store.getAgent(a.id).workspacePaths).toEqual([...paths, path('shared')]);
     store.updateChannel(group.id, { workspacePaths: [path('extra')] });
     expect(store.getAgent(a.id).workspacePaths).toEqual([...paths, path('shared'), path('extra')]);

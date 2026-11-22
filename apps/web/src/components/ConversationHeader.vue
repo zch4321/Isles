@@ -25,6 +25,8 @@ import ParticipantAvatar from './ParticipantAvatar.vue';
 import StatusBadge from './StatusBadge.vue';
 import AgentContextDialog from './AgentContextDialog.vue';
 import { Button } from '@/components/ui/button';
+import { canManageGroup, channelDetailsTitle, platformName, workingIn } from '@/lib/channels';
+import { agentDisplayStatus } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 const props = defineProps<{
@@ -47,9 +49,13 @@ defineEmits<{
 }>();
 
 const canResume = computed(
-  () => props.agent?.desiredState === 'stopped' || props.agent?.status === 'error',
+  () => props.agent?.control === 'stopped' || props.agent?.health === 'error',
 );
-const running = computed(() => props.members.filter((m) => m.status === 'running').length);
+const canPause = computed(() => canManageGroup(props.channel));
+const running = computed(
+  () => props.members.filter((member) => workingIn(member, props.channel.id)).length,
+);
+const inspectorTitle = computed(() => channelDetailsTitle(props.channel));
 const harnessName = useHarnessName(() => props.agent?.harness ?? '');
 const contextOpen = ref(false);
 </script>
@@ -74,7 +80,7 @@ const contextOpen = ref(false);
           <h1 class="truncate text-base font-semibold tracking-tight lg:text-[17px]">
             {{ agent.name }}
           </h1>
-          <StatusBadge data-testid="agent-status" :status="agent.status" />
+          <StatusBadge data-testid="agent-status" :status="agentDisplayStatus(agent)" />
         </div>
         <p class="mt-1 truncate font-mono text-[11px] text-ink-3">
           {{ harnessName }} · {{ agent.model }} · {{ agent.reasoningEffort }}
@@ -90,7 +96,7 @@ const contextOpen = ref(false);
         <ChartPie />
       </Button>
       <Button
-        v-if="agent.status !== 'deleted' && canResume"
+        v-if="agent.lifecycle !== 'deleted' && canResume"
         variant="outline"
         size="icon-sm"
         class="sm:w-auto sm:gap-1.5 sm:px-2.5"
@@ -105,7 +111,7 @@ const contextOpen = ref(false);
         >
       </Button>
       <Button
-        v-else-if="agent.status !== 'deleted'"
+        v-else-if="agent.lifecycle !== 'deleted'"
         variant="outline"
         size="icon-sm"
         class="sm:w-auto sm:gap-1.5 sm:px-2.5"
@@ -121,7 +127,8 @@ const contextOpen = ref(false);
       </Button>
     </template>
     <template v-else>
-      <GroupAvatar :identity="channel.id" size="md" />
+      <GroupAvatar v-if="channel.kind === 'group'" :identity="channel.id" size="md" />
+      <ParticipantAvatar v-else :name="channel.name" :identity="channel.id" size="md" />
       <div class="min-w-0 flex-1">
         <div class="flex min-w-0 items-center gap-2">
           <h1 class="truncate text-base font-semibold tracking-tight lg:text-[17px]">
@@ -142,29 +149,30 @@ const contextOpen = ref(false);
         </div>
         <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-ink-3">
           <template v-if="channel.deletedAt">聊天历史仅供查看</template>
-          <template v-else
-            ><span
-              v-if="!channel.paused"
+          <template v-else>
+            <span v-if="channel.platform !== 'isles'">{{ platformName(channel.platform) }} ·</span>
+            <span
+              v-else-if="!channel.paused"
               aria-hidden="true"
               class="size-1.5 shrink-0 rounded-full bg-st-idle"
-            />{{ members.length }} 位成员<template v-if="running">
+            />{{ channel.members.length }} 位成员<template v-if="running">
               · {{ running }} 位执行中</template
-            ></template
-          >
+            >
+          </template>
         </p>
       </div>
       <div class="flex -space-x-1.5 max-lg:hidden">
         <ParticipantAvatar
-          v-for="member in members.slice(0, 4)"
-          :key="member.id"
-          :name="member.name"
-          :identity="member.id"
+          v-for="{ participant } in channel.members.slice(0, 4)"
+          :key="participant.id"
+          :name="participant.displayName"
+          :identity="participant.kind === 'admin' ? undefined : participant.id"
           size="sm"
           class="ring-2 ring-surface"
         />
       </div>
       <Button
-        v-if="!channel.deletedAt && channel.paused"
+        v-if="canPause && channel.paused"
         variant="outline"
         size="sm"
         aria-label="继续讨论"
@@ -174,7 +182,7 @@ const contextOpen = ref(false);
         <LoaderCircle v-if="controlPending" class="animate-spin" /><Play v-else />继续
       </Button>
       <Button
-        v-else-if="!channel.deletedAt"
+        v-else-if="canPause"
         variant="outline"
         size="sm"
         aria-label="暂停讨论"
@@ -188,8 +196,8 @@ const contextOpen = ref(false);
     <Button
       variant="ghost"
       size="icon-sm"
-      :aria-label="agent ? 'Agent 详情' : '群聊详情'"
-      :title="agent ? 'Agent 详情' : '群聊详情'"
+      :aria-label="inspectorTitle"
+      :title="inspectorTitle"
       :aria-expanded="inspectorOpen"
       :class="cn(inspectorOpen && 'bg-primary-soft text-primary-ink')"
       @click="$emit('toggleInspector')"

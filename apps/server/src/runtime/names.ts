@@ -1,26 +1,41 @@
-type Named = { id: string; name: string };
-const compactId = (id: string) => id.replaceAll('-', '');
+import { createHash } from 'node:crypto';
+
+type Named = { id: string; name: string; scope?: string };
+function nameId(id: string) {
+  const compact = id.replaceAll('-', '');
+  return /^[a-f0-9]{32}$/i.test(compact)
+    ? compact.toLowerCase()
+    : createHash('sha256').update(id).digest('hex');
+}
 
 /** Short IDs only disambiguate display names; tool addresses remain full UUIDs. */
-function uniquePrefix(id: string, peers: string[]) {
-  const value = compactId(id);
+function uniquePrefix(value: string, peers: string[]) {
   let length = Math.min(8, value.length);
   while (
     length < value.length &&
-    peers.some((other) => other !== id && compactId(other).startsWith(value.slice(0, length)))
+    peers.some((other) => other !== value && other.startsWith(value.slice(0, length)))
   )
     length++;
   return value.slice(0, length);
 }
 
-export function nameLabels(entries: Named[], format = (name: string) => name) {
-  const names = new Map(entries.map(({ id, name }) => [id, name]));
+export function nameLabels(entries: readonly Named[], format = (name: string) => name) {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const ids = new Map([...byId.keys()].map((id) => [id, nameId(id)]));
   const peers = new Map<string, string[]>();
-  for (const [id, name] of names) peers.set(name, [...(peers.get(name) ?? []), id]);
+  const scopeKey = ({ name, scope }: Named) => JSON.stringify([scope, name]);
+  for (const entry of byId.values()) {
+    const key = scopeKey(entry);
+    const group = peers.get(key);
+    if (group) group.push(ids.get(entry.id)!);
+    else peers.set(key, [ids.get(entry.id)!]);
+  }
   return new Map(
-    [...names].map(([id, name]) => {
-      const sameName = peers.get(name)!;
-      return [id, `${format(name)}${sameName.length > 1 ? `#${uniquePrefix(id, sameName)}` : ''}`];
+    [...byId.values()].map((entry) => {
+      const { id, name } = entry;
+      const sameName = peers.get(scopeKey(entry))!;
+      const suffix = sameName.length > 1 ? `#${uniquePrefix(ids.get(id)!, sameName)}` : '';
+      return [id, format(name) + suffix];
     }),
   );
 }

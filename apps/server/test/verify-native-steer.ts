@@ -58,7 +58,7 @@ const current = () => {
   return app;
 };
 const progress = (stage: string) => console.log(JSON.stringify({ stage, root }));
-const ready = (agent: Agent) => current().isles.store.publicAgent(agent.id).status === 'ready';
+const ready = (agent: Agent) => current().isles.store.publicAgent(agent.id).onlineStatus === 'idle';
 
 async function open() {
   const instance = await buildApp({
@@ -172,7 +172,7 @@ async function until(predicate: () => boolean, label: string) {
   let nextProgress = Date.now() + 15_000;
   while (Date.now() < deadline) {
     for (const agent of current().isles.store.listAgents())
-      if (agent.status === 'error') throw new Error(agent.error ?? `Agent ${agent.id} failed`);
+      if (agent.health === 'error') throw new Error(agent.error ?? `Agent ${agent.id} failed`);
     if (predicate()) return;
     if (Date.now() >= nextProgress) {
       progress(`waiting: ${label}`);
@@ -270,7 +270,7 @@ try {
       steerEnabled: stored.steerEnabled,
     });
   }
-  const group = app.isles.runtime.createGroup('user', {
+  const group = app.isles.runtime.createGroup('admin', {
     name: `Steer group ${nonce}`,
     memberIds: [reader.id, peer.id],
   });
@@ -335,7 +335,7 @@ try {
   report.appended = appended.map((message, index) => ({
     channelId: message.channelId,
     seq: message.seq,
-    sender: message.sender,
+    sender: message.senderKind,
     marker: Object.values(markers)[index]!,
   }));
   const expectedAck = `${ackMarker}|private_user=${markers.private_user}|group_user=${markers.group_user}|group_peer=${markers.group_peer}`;
@@ -380,15 +380,15 @@ try {
       .listMessages(message.channelId)
       .find((candidate) => candidate.seq === message.seq)!;
     assert.equal(
-      stored.deliveries.find((delivery) => delivery.agentId === reader.id)?.status,
-      'completed',
+      stored.deliveries?.find((delivery) => delivery.agentId === reader.id)?.status,
+      'seen',
     );
     assert.ok(
       completed.inputs.some(
         (input) => input.channelId === message.channelId && input.messageSeqs.includes(message.seq),
       ),
     );
-    const from = message.sender === 'agent' ? `agent:${JSON.stringify(peer.name)}` : 'user';
+    const from = message.senderKind === 'agent' ? `agent:${JSON.stringify(peer.name)}` : 'admin';
     const channel = message.channelId === reader.channelId ? 'private' : JSON.stringify(group.name);
     assert.ok(
       combined.includes(
@@ -444,7 +444,7 @@ try {
   await until(() => ready(reader), 'reader resumes the same native thread');
   assert.equal(app.isles.store.publicAgent(reader.id).threadId, threadId);
   assert.equal(app.isles.store.publicAgent(reader.id).steerEnabled, true);
-  assert.equal(app.isles.store.publicAgent(peer.id).status, 'stopped');
+  assert.equal(app.isles.store.publicAgent(peer.id).onlineStatus, 'stopped');
   const edited = await app.inject({
     method: 'PATCH',
     url: `/api/agents/${reader.id}`,

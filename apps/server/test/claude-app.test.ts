@@ -1,5 +1,5 @@
 import { ConfigManager } from '@isles/config';
-import type { Agent } from '@isles/contracts';
+import type { Agent, AgentOnlineStatus } from '@isles/contracts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -26,7 +26,11 @@ async function fixture() {
   await config.configureCliBinary('claude', cli.binary);
   const app = await buildApp({ config, runtimeUrl: 'http://127.0.0.1:4310' });
   cleanups.push(() => app.close());
-  return { root, cli, config, app };
+  const waitForOnline = (agent: Agent, status: AgentOnlineStatus = 'idle') =>
+    expect
+      .poll(() => app.isles.store.publicAgent(agent.id).onlineStatus, { timeout: 4_000 })
+      .toBe(status);
+  return { root, cli, config, app, waitForOnline };
 }
 describe('Claude application integration', () => {
   it('registers Codex and Claude, persists independent paths, and invalidates failed discovery immediately', async () => {
@@ -92,7 +96,7 @@ describe('Claude application integration', () => {
     expect((await restored.inject('/api/harnesses/missing/config')).statusCode).toBe(404);
   });
   it('creates a ready Claude Agent without publishing bootstrap input or an Isles run and resumes the same binding', async () => {
-    const { app } = await fixture();
+    const { app, waitForOnline } = await fixture();
     const result = await app.inject({
       method: 'POST',
       url: '/api/agents',
@@ -100,18 +104,18 @@ describe('Claude application integration', () => {
     });
     expect(result.statusCode).toBe(201);
     const agent = result.json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await waitForOnline(agent);
     const binding = app.isles.store.publicAgent(agent.id).threadId;
     expect(binding).toBeTruthy();
     expect(app.isles.store.agentDetail(agent.id).runs).toEqual([]);
     expect(app.isles.store.channelDetail(agent.channelId).messages).toEqual([]);
     await app.inject({ method: 'POST', url: `/api/agents/${agent.id}/stop`, payload: {} });
     await app.inject({ method: 'POST', url: `/api/agents/${agent.id}/resume`, payload: {} });
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await waitForOnline(agent);
     expect(app.isles.store.publicAgent(agent.id).threadId).toBe(binding);
   });
   it('records native consumption of busy input and preserves the native session', async () => {
-    const { app, cli } = await fixture();
+    const { app, cli, waitForOnline } = await fixture();
     const result = await app.inject({
       method: 'POST',
       url: '/api/agents',
@@ -125,7 +129,7 @@ describe('Claude application integration', () => {
     });
     expect(result.statusCode).toBe(201);
     const agent = result.json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await waitForOnline(agent);
     const binding = app.isles.store.publicAgent(agent.id).threadId;
     await cli.set({ holdTurn: true });
     await app.inject({
@@ -133,14 +137,14 @@ describe('Claude application integration', () => {
       url: `/api/channels/${agent.channelId}/messages`,
       payload: { body: 'initial', clientId: randomUUID() },
     });
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('running'));
+    await waitForOnline(agent, 'busy');
     const runId = app.isles.store.agentDetail(agent.id).runs[0]!.id;
     await app.inject({
       method: 'POST',
       url: `/api/channels/${agent.channelId}/messages`,
       payload: { body: 'appended', clientId: randomUUID() },
     });
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await waitForOnline(agent);
     expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([
       {
         id: runId,
@@ -153,7 +157,7 @@ describe('Claude application integration', () => {
     expect(app.isles.store.agentDetail(agent.id).runs).toHaveLength(1);
     expect(
       app.isles.store.listMessages(agent.channelId).map((message) => message.deliveries[0]!.status),
-    ).toEqual(['accepted', 'accepted']);
+    ).toEqual(['seen', 'seen']);
     const frames = await cli.records();
     const batchId = frames.filter((frame) => frame.type === 'user').at(-1)!.uuid as string;
     expect(app.isles.store.getSteer(batchId)).toMatchObject({
@@ -171,7 +175,7 @@ describe('Claude application integration', () => {
     expect((await cli.records()).filter((frame) => frame.type === 'launch')).toHaveLength(launches);
   });
   it('links queued steer to the native turn that consumes it after the first result', async () => {
-    const { app, cli } = await fixture();
+    const { app, cli, waitForOnline } = await fixture();
     const agent = (
       await app.inject({
         method: 'POST',
@@ -185,14 +189,14 @@ describe('Claude application integration', () => {
         },
       })
     ).json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await waitForOnline(agent);
     await cli.set({ holdTurn: true });
     await app.inject({
       method: 'POST',
       url: `/api/channels/${agent.channelId}/messages`,
       payload: { body: 'initial', clientId: randomUUID() },
     });
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('running'));
+    await waitForOnline(agent, 'busy');
     const first = app.isles.store.agentDetail(agent.id).runs[0]!;
     await cli.set({ finishBeforeSteer: true });
     await app.inject({
@@ -217,17 +221,14 @@ describe('Claude application integration', () => {
       threadId: first.threadId,
     });
     const messages = app.isles.store.listMessages(agent.channelId);
-    expect(messages.map((message) => message.deliveries[0]!.status)).toEqual([
-      'accepted',
-      'accepted',
-    ]);
+    expect(messages.map((message) => message.deliveries[0]!.status)).toEqual(['seen', 'seen']);
     expect(app.isles.store.getSteer(batchId)).toMatchObject({
       status: 'accepted',
     });
   });
 
   it('keeps Claude busy input queued when steer is off', async () => {
-    const { app, cli } = await fixture();
+    const { app, cli, waitForOnline } = await fixture();
     const agent = (
       await app.inject({
         method: 'POST',
@@ -235,21 +236,21 @@ describe('Claude application integration', () => {
         payload: { harness: 'claude', name: 'Queue', model: 'default', reasoningEffort: 'high' },
       })
     ).json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await waitForOnline(agent);
     await cli.set({ holdTurn: true });
     await app.inject({
       method: 'POST',
       url: `/api/channels/${agent.channelId}/messages`,
       payload: { body: 'initial', clientId: randomUUID() },
     });
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('running'));
+    await waitForOnline(agent, 'busy');
     await app.inject({
       method: 'POST',
       url: `/api/channels/${agent.channelId}/messages`,
-      payload: { body: 'queued', clientId: randomUUID() },
+      payload: { body: 'pending', clientId: randomUUID() },
     });
     expect(app.isles.store.listMessages(agent.channelId).at(-1)!.deliveries[0]!.status).toBe(
-      'queued',
+      'pending',
     );
     expect((await cli.records()).filter((frame) => frame.type === 'user')).toHaveLength(2);
     await cli.set({ releaseHeld: true });

@@ -10,7 +10,8 @@ import {
   type RequestId,
 } from '../src/harness/codex/protocol.js';
 import type { AgentRecord, Store } from '../src/storage/store.js';
-import type { Agent, Channel } from '@isles/contracts';
+import type { Agent, Channel, ChannelKind } from '@isles/contracts';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
 /** A complete app config that never reads or writes the user's real Isles home. */
@@ -60,7 +61,7 @@ export class MockClient implements NativeClient {
     private harness: MockHarness,
     readonly baseUrl: string,
   ) {
-    this.threadId = agent.threadId ?? `native-${agent.id}`;
+    this.threadId = agent.threadId ?? `native-${randomUUID()}`;
   }
   async request<T = unknown>(method: string, params: Record<string, unknown>): Promise<T> {
     this.calls.push({ method, params });
@@ -188,7 +189,7 @@ export interface Envelope {
   type: string;
   channels: {
     channel_id: string;
-    kind: 'private' | 'group';
+    kind: ChannelKind;
     name: string | null;
     skipped_unread: number;
     messages: {
@@ -238,7 +239,7 @@ export class MockHarness {
 
 export interface MessageDirectory {
   agents: Pick<Agent, 'id' | 'name'>[];
-  channels: Pick<Channel, 'id' | 'kind' | 'name' | 'agentId' | 'memberIds'>[];
+  channels: Pick<Channel, 'id' | 'kind' | 'name' | 'agentId' | 'platform' | 'members'>[];
 }
 
 /** Split separators only outside JSON string literals, including escaped quotes. */
@@ -267,21 +268,27 @@ function splitFields(text: string, delimiter: string): string[] {
 }
 
 /** Independent fixture lookup: reject bare UUIDs and stale/ambiguous name labels. */
-function resolveLabel(label: string, directory: { id: string; name: string | null }[]) {
-  const match = /^("(?:[^"\\]|\\.)*")(?:#([0-9a-f]{8,32}))?$/.exec(label);
+function resolveLabel<T extends { id: string; name: string | null }>(
+  label: string,
+  directory: T[],
+) {
+  const match = /^("(?:[^"\\]|\\.)*")(?:#([0-9a-f]{8,64}))?$/.exec(label);
   if (!match) throw new Error(`Invalid name label: ${label}`);
   const name = JSON.parse(match[1]!) as string;
   const candidates = directory.filter((entry) => entry.name === name);
   if (candidates.length === 1 && match[2] === undefined) return candidates[0]!;
   if (candidates.length < 2 || !match[2]) throw new Error(`Ambiguous name label: ${label}`);
   const prefix = match[2];
-  const matched = candidates.filter((entry) => entry.id.replaceAll('-', '').startsWith(prefix));
+  const suffix = (id: string) => {
+    const compact = id.replaceAll('-', '').toLowerCase();
+    return /^[0-9a-f]{32}$/.test(compact) ? compact : createHash('sha256').update(id).digest('hex');
+  };
+  const matched = candidates.filter((entry) => suffix(entry.id).startsWith(prefix));
   if (matched.length !== 1) throw new Error(`Ambiguous ID suffix: ${label}`);
   // The suffix is minimal, but never shorter than eight hexadecimal characters.
   if (
     prefix.length > 8 &&
-    candidates.filter((entry) => entry.id.replaceAll('-', '').startsWith(prefix.slice(0, -1)))
-      .length === 1
+    candidates.filter((entry) => suffix(entry.id).startsWith(prefix.slice(0, -1))).length === 1
   )
     throw new Error(`Nonminimal ID suffix: ${label}`);
   return matched[0]!;
@@ -303,6 +310,10 @@ export function parseMessageText(
     nextAfter: null as number | null,
     nextBefore: null as number | null,
   };
+  const participants = new Map(directory.agents.map((agent) => [agent.id, agent]));
+  for (const channel of directory.channels)
+    for (const { participant } of channel.members)
+      participants.set(participant.id, { id: participant.id, name: participant.displayName });
   for (const line of text.split('\n')) {
     if (line.startsWith('[') && line.endsWith(']')) {
       if (current) current.body = current.body.replace(/\n+$/, '');
@@ -315,15 +326,23 @@ export function parseMessageText(
       );
       if (fields.has_more) result.has_more = fields.has_more === 'true';
       if (!fields.channel) continue;
+      const channelLabel = fields.channel;
+      const external = /^([a-z][a-z0-9-]*):(".*)$/.exec(channelLabel);
+      const platform = external?.[1] ?? 'isles';
       const available = directory.channels.filter(
-        (channel) => channel.kind === 'group' && channel.memberIds.includes(recipientId),
+        (channel) =>
+          channel.platform === platform &&
+          (channel.platform !== 'isles' || channel.kind === 'group') &&
+          channel.members.some(({ participant }) => participant.id === recipientId),
       );
       const resolved =
-        fields.channel === 'private' ? undefined : resolveLabel(fields.channel!, available);
+        channelLabel === 'private'
+          ? undefined
+          : resolveLabel(external?.[2] ?? channelLabel, available);
       const id = resolved?.id ?? privateChannelId;
-      const channel = channels.get(id) ?? {
+      const channel: Envelope['channels'][number] = channels.get(id) ?? {
         channel_id: id,
-        kind: fields.channel === 'private' ? 'private' : 'group',
+        kind: resolved?.kind ?? 'direct',
         name: resolved?.name ?? null,
         skipped_unread: 0,
         messages: [],
@@ -334,16 +353,16 @@ export function parseMessageText(
       if (fields.next_before) result.nextBefore = Number(fields.next_before);
       if (!fields.seq) continue;
       const sender = fields.from!;
-      const author = sender.startsWith('agent:')
-        ? resolveLabel(sender.slice(6), directory.agents)
-        : undefined;
+      const senderParts = /^(agent|person|bot):(".*)$/.exec(sender);
+      const names = [...participants.values()];
+      const author = senderParts ? resolveLabel(senderParts[2]!, names) : undefined;
       const mentions = fields.mentions
-        ? splitFields(fields.mentions, '|').map((label) => resolveLabel(label, directory.agents).id)
+        ? splitFields(fields.mentions, '|').map((label) => resolveLabel(label, names).id)
         : [];
       current = {
         seq: Number(fields.seq),
         sender: author
-          ? { type: 'agent', id: author.id, name: author.name! }
+          ? { type: senderParts![1]!, id: author.id, name: author.name! }
           : { type: sender, id: sender },
         body: '',
         mentions_you: mentions.includes(recipientId),

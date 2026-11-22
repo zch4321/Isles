@@ -22,14 +22,16 @@ async function fixture() {
     if (database.sqlite.open) database.sqlite.close();
   });
   let store = new Store(database, join(root, 'workspace'));
-  const agent = store.createAgent({
-    harness: 'codex',
-    name: 'Image agent',
-    model: 'test-model',
-    reasoningEffort: 'high',
-    canCreateGroups: false,
-    nativeHome: 'test-native-home',
-  });
+  const createAgent = (name: string) =>
+    store.createAgent({
+      harness: 'codex',
+      name,
+      model: 'test-model',
+      reasoningEffort: 'high',
+      canCreateGroups: false,
+      nativeHome: 'test-native-home',
+    });
+  const agent = createAgent('Image agent');
   let nextImage = 0;
   const image = (channelId = agent.channelId, size = MAX_IMAGE_BYTES) => {
     const number = ++nextImage;
@@ -45,7 +47,7 @@ async function fixture() {
     });
   };
   const send = (channelId: string, imageIds: string[], clientId: string = randomUUID()) =>
-    store.saveMessage(channelId, { type: 'user' }, { body: '', imageIds, clientId });
+    store.saveMessage(channelId, { type: 'admin' }, { body: '', imageIds, clientId });
   const status = (channelId: string, seq: number) =>
     store
       .listMessages(channelId, { after: seq - 1, limit: 1 })[0]!
@@ -55,6 +57,7 @@ async function fixture() {
       return store;
     },
     agent,
+    createAgent,
     image,
     send,
     status,
@@ -75,7 +78,7 @@ describe('image storage', () => {
     expect(duplicate).toEqual(first);
     expect(f.store.findImage(first.channelId, first.sha256, first.name)).toEqual(first);
     expect(f.store.findImage(first.channelId, first.sha256, 'different.png')).toBeUndefined();
-    const foreignChannel = f.store.createGroup('user', 'Other channel', []);
+    const foreignChannel = f.store.createGroup('admin', 'Other channel', []);
     const foreign = f.image(foreignChannel.id);
     expect(() => f.store.getImage(foreignChannel.id, first.id)).toThrow('图片不存在');
     expect(() => f.send(f.agent.channelId, [foreign.id])).toThrow('请选择当前频道的图片');
@@ -99,7 +102,7 @@ describe('image storage', () => {
 
   it('keeps image history readable and protects deleted group and private channels', async () => {
     const f = await fixture();
-    const group = f.store.createGroup('user', 'Images', [f.agent.id]);
+    const group = f.store.createGroup('admin', 'Images', [f.agent.id]);
     expect(group.lastMessage?.images).toEqual([]);
     const groupImage = f.image(group.id);
     const sent = f.send(group.id, [groupImage.id]);
@@ -131,26 +134,35 @@ describe('image storage', () => {
     ).toEqual(sent.slice(0, 4).map((message) => message.seq));
     expect(first.hasMore).toBe(true);
     expect(sent.map((message) => f.status(f.agent.channelId, message.seq))).toEqual([
-      'received',
-      'received',
-      'received',
-      'received',
-      'queued',
+      'seen',
+      'seen',
+      'seen',
+      'seen',
+      'pending',
     ]);
     const second = f.store.receiveMessages(f.agent.id, { limit: 20 });
     expect(second.hasMore).toBe(false);
     expect(second.input[0]!.messages.map((message) => message.seq)).toEqual([sent[4]!.seq]);
-    expect(f.status(f.agent.channelId, sent[4]!.seq)).toBe('received');
+    expect(f.status(f.agent.channelId, sent[4]!.seq)).toBe('seen');
   });
 
   it('limits native turn images while leaving overflow queued and retaining recent trimming', async () => {
     const f = await fixture();
-    const group = f.store.createGroup('user', 'Queue', [f.agent.id]);
-    const sent = Array.from({ length: 12 }, () => f.send(group.id, [f.image(group.id).id]));
-    const run = f.store.startRun(f.agent.id, 'native-thread')!;
-    expect(run.input.flatMap((channel) => channel.messages).map((message) => message.seq)).toEqual(
-      sent.slice(2, 6).map((message) => message.seq),
+    const peer = f.createAgent('Image sender');
+    const group = f.store.createGroup('admin', 'Queue', [f.agent.id, peer.id]);
+    const sent = Array.from({ length: 12 }, () =>
+      f.store.saveMessage(
+        group.id,
+        { type: 'agent', id: peer.id },
+        { body: '', clientId: randomUUID(), imageIds: [f.image(group.id).id] },
+      ),
     );
+    const run = f.store.startRun(f.agent.id, 'native-thread')!;
+    const included = run.input.flatMap((channel) => channel.messages);
+    expect(included[0]?.senderKind).toBe('system');
+    expect(
+      included.filter((message) => message.senderKind === 'agent').map((message) => message.seq),
+    ).toEqual(sent.slice(2, 6).map((message) => message.seq));
     expect(
       run.input[0]!.messages.flatMap((message) => message.images).reduce(
         (n, image) => n + image.size,
@@ -158,18 +170,18 @@ describe('image storage', () => {
       ),
     ).toBe(MAX_READ_IMAGE_BYTES);
     expect(sent.map((message) => f.status(group.id, message.seq))).toEqual([
-      'skipped',
-      'skipped',
-      'submitting',
-      'submitting',
-      'submitting',
-      'submitting',
-      'queued',
-      'queued',
-      'queued',
-      'queued',
-      'queued',
-      'queued',
+      'folded',
+      'folded',
+      'in_flight',
+      'in_flight',
+      'in_flight',
+      'in_flight',
+      'pending',
+      'pending',
+      'pending',
+      'pending',
+      'pending',
+      'pending',
     ]);
   });
 

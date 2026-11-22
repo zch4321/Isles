@@ -448,6 +448,12 @@ apps/server/src/
   - `FakePlatformAdapter` 覆盖：外部私聊与同群多 Bot 去重/补投递、Isles Agent 在外部群发言同步唤醒同群其他 Agent、注意力 `all`/`mentions` 与四条保底规则、外部发送重试/`failed`/`unknown` 系统提示、Admin 验证码绑定、账号停用/删除与 Agent 停止/删除/新建会话。
   - 全仓 `pnpm check` 100% 通过。
 
+P1 实现使用一份 SQLite 基线。基线中的 `channel_account_memberships` 保存各账号在外部频道的成员关系，`channel_members` 保存 Agent 当前绑定的发信账号。这样同一 Agent 的多个账号可共用一条群成员记录。
+
+验收用例覆盖 Fake 平台的 REST、MCP、原生输入与事件回放，以及独占锁下的旧库替换。[多平台集成测试](../apps/server/test/multi-platform.test.ts) · [数据库基线测试](../apps/server/test/migration.test.ts)
+
+2026-11-22 验收通过。`pnpm.cmd check` 完成格式检查、Lint、类型检查、测试和生产构建。722 项测试通过，3 项按运行环境条件跳过。Chrome 端到端测试 52 项通过。
+
 ### 阶段 P2：Telegram 平台适配器与网络配置
 
 - **范围**：

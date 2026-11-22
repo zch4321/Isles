@@ -21,7 +21,7 @@ it('closes active MCP SSE streams before waiting for the HTTP server to shut dow
       model: 'test-model',
       reasoningEffort: 'high',
     });
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'));
     const token = (
       await readFile(join(agentRoot(config.current.dataDir, agent), 'isles-mcp-token'), 'utf8')
     ).trim();

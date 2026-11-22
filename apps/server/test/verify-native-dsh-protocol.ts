@@ -97,8 +97,8 @@ async function ready(id: string) {
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
     const agent = app.isles.store.publicAgent(id);
-    if (agent.status === 'error') throw new Error(agent.error ?? 'Agent failed');
-    if (agent.status === 'ready') return agent;
+    if (agent.health === 'error') throw new Error(agent.error ?? 'Agent failed');
+    if (agent.onlineStatus === 'idle') return agent;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error('Agent initialization timed out');

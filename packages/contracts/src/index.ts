@@ -8,39 +8,38 @@ export const healthResponseSchema = z.object({
 
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
 
-export const agentStatusSchema = z.enum([
-  'creating',
-  'recovering',
-  'ready',
-  'running',
+export const agentLifecycleSchema = z.enum(['creating', 'active', 'deleted']);
+export const agentControlSchema = z.enum(['running', 'stopped']);
+export const agentHealthSchema = z.enum(['ok', 'recovering', 'error']);
+export const agentOnlineStatusSchema = z.enum([
+  'starting',
+  'needs_attention',
   'stopped',
-  'deleted',
-  'error',
+  'waiting_for_user',
+  'busy',
+  'idle',
 ]);
 export const deliveryStatusSchema = z.enum([
-  'queued',
-  'submitting',
-  // Appending to the active native turn; awaiting its acceptance acknowledgment.
-  'steering',
-  // Native receipt confirms delivery independently of the activity's final outcome.
-  'accepted',
-  // Returned through an Agent's MCP inbox/history read.
-  'received',
-  'cancelled',
-  'failed',
-  'uncertain',
-  // Unread when the Agent was woken but outside the merged input; readable through history only.
-  'skipped',
+  'pending',
+  'in_flight',
+  'seen',
+  'folded',
+  'dropped',
+  'rejected',
+  'unknown',
 ]);
-export const runStatusSchema = z.enum([
-  'starting',
-  'running',
-  'waiting',
-  'completed',
-  'interrupted',
-  'failed',
-  'uncertain',
-]);
+export const deliveryModeSchema = z.enum(['turn', 'steer', 'accepted', 'mcp']);
+export const deliverySchema = z.object({
+  agentId: z.string().uuid(),
+  status: deliveryStatusSchema,
+  mode: deliveryModeSchema.optional(),
+  reason: z.string().nullable().optional(),
+  runId: z.string().uuid().nullable(),
+  turnId: z.string().nullable(),
+  steerId: z.string().uuid().nullable(),
+});
+export const runStatusSchema = z.enum(['active', 'completed', 'interrupted', 'failed', 'unknown']);
+export const runPhaseSchema = z.enum(['starting', 'running', 'waiting']);
 export const harnessIdSchema = z
   .string()
   .min(1)
@@ -61,6 +60,103 @@ export const harnessDescriptorSchema = z.object({
   configuration: z.enum(['cli-path']).nullable(),
   capabilities: harnessCapabilitiesSchema,
 });
+export const platformIdSchema = harnessIdSchema;
+export const identityScopeSchema = z.enum(['platform', 'account']);
+export const platformCapabilitiesSchema = z.object({
+  reply: z.boolean(),
+  mentions: z.boolean(),
+  images: z.boolean(),
+  markdown: z.boolean(),
+  typing: z.boolean(),
+});
+export const platformSummarySchema = z.object({
+  id: platformIdSchema,
+  displayName: z.string(),
+  identityScope: identityScopeSchema,
+  capabilities: platformCapabilitiesSchema,
+});
+export const platformListSchema = z.object({ platforms: z.array(platformSummarySchema) });
+
+export const ADMIN_PARTICIPANT_ID = 'admin';
+export const SYSTEM_PARTICIPANT_ID = 'system';
+export const participantIdSchema = z.union([
+  z.string().uuid(),
+  z.literal(ADMIN_PARTICIPANT_ID),
+  z.literal(SYSTEM_PARTICIPANT_ID),
+]);
+export const participantKindSchema = z.enum(['admin', 'agent', 'person', 'bot', 'system']);
+export const participantSchema = z.object({
+  id: participantIdSchema,
+  kind: participantKindSchema,
+  displayName: z.string(),
+});
+export const accountStatusSchema = z.enum(['connecting', 'connected', 'disconnected', 'disabled']);
+export const accountSchema = z.object({
+  id: z.string().uuid(),
+  agentId: z.string().uuid(),
+  platform: platformIdSchema,
+  externalId: z.string().nullable(),
+  displayName: z.string(),
+  username: z.string().nullable(),
+  avatarUrl: z.string().nullable(),
+  status: accountStatusSchema,
+  error: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export const accountsListSchema = z.object({ accounts: z.array(accountSchema) });
+export const createAccountSchema = z.object({
+  platform: platformIdSchema,
+  credentials: z.json(),
+});
+export const updateAccountSchema = createAccountSchema.pick({ credentials: true });
+export const adminIdentitySchema = z.object({
+  id: z.string().uuid(),
+  platform: platformIdSchema,
+  accountId: z.string().uuid().nullable(),
+  externalId: z.string(),
+  displayName: z.string(),
+  username: z.string().nullable(),
+  createdAt: z.string(),
+});
+export const adminIdentityListSchema = z.object({ identities: z.array(adminIdentitySchema) });
+export const createAdminLinkCodeSchema = z.object({ platform: platformIdSchema.optional() });
+export const adminLinkCodeSchema = z.object({
+  code: z.string(),
+  expiresAt: z.string(),
+});
+
+export const channelKindSchema = z.enum(['direct', 'group']);
+export const channelMemberSchema = z.object({
+  participant: participantSchema,
+  accountId: z.string().uuid().nullable(),
+});
+export const channelRefSchema = z.object({
+  id: z.string().uuid(),
+  platform: platformIdSchema,
+  kind: channelKindSchema,
+  name: z.string(),
+});
+export const attentionLevelSchema = z.enum(['all', 'mentions']);
+export const attentionInputSchema = z.object({
+  level: attentionLevelSchema,
+  until: z.iso.datetime({ offset: true }).nullable().optional(),
+});
+export const attentionSchema = z.object({
+  channelId: z.string().uuid(),
+  agentId: z.string().uuid(),
+  level: attentionLevelSchema,
+  until: z.string().nullable(),
+  updatedBy: z.enum(['agent', 'admin']),
+});
+export const outboundStatusSchema = z.enum([
+  'queued',
+  'sending',
+  'sent',
+  'retrying',
+  'failed',
+  'unknown',
+]);
 export const workspacePathsSchema = z.array(
   z
     .string()
@@ -139,7 +235,7 @@ export const sendMessageSchema = z
     imageIds: z.array(z.string().uuid()).max(MAX_MESSAGE_IMAGES).default([]),
     clientId: z.string().min(1).max(120),
     replyTo: z.number().int().positive().optional(),
-    mentions: z.array(z.string().uuid()).max(50).optional(),
+    mentions: z.array(participantIdSchema).max(50).optional(),
   })
   .strict()
   .refine((value) => value.body.length > 0 || value.imageIds.length > 0, {
@@ -173,7 +269,7 @@ export const agentSchema = z.object({
   harness: harnessIdSchema,
   model: z.string(),
   reasoningEffort: z.string(),
-  /** The Agent's private chat with the user. */
+  /** The Agent's Isles direct chat with Admin. */
   channelId: z.string().uuid(),
   workspace: z.string(),
   workspacePaths: workspacePathsSchema,
@@ -181,9 +277,12 @@ export const agentSchema = z.object({
   canCreateGroups: z.boolean(),
   steerEnabled: z.boolean(),
   dangerFullAccess: z.boolean(),
-  desiredState: z.enum(['running', 'stopped']),
-  status: agentStatusSchema,
+  lifecycle: agentLifecycleSchema,
+  control: agentControlSchema,
+  health: agentHealthSchema,
   error: z.string().nullable(),
+  onlineStatus: agentOnlineStatusSchema,
+  activeChannels: z.array(channelRefSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -195,31 +294,41 @@ export type MessageRef = z.infer<typeof messageRefSchema>;
 /** A derived UI/map key, never a second stored message identifier. */
 export const messageKey = (message: MessageRef) => `${message.channelId}:${message.seq}`;
 
-export const messageSchema = z.object({
-  channelId: z.string().uuid(),
-  seq: z.number().int().positive(),
-  sender: z.enum(['user', 'agent', 'system']),
-  senderId: z.string(),
+export const outboundMessageSchema = messageRefSchema.extend({
+  status: outboundStatusSchema,
+  accountId: z.string().uuid(),
+  externalMessageIds: z.array(z.string()),
+  attempts: z.number().int().nonnegative(),
+  error: z.string().nullable(),
+});
+export const readSummarySchema = z.object({
+  seen: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  needsAttention: z.number().int().nonnegative(),
+});
+export const messageSchema = messageRefSchema.extend({
+  senderId: participantIdSchema,
+  senderKind: participantKindSchema,
+  senderName: z.string(),
   body: z.string(),
   images: z.array(imageSchema),
   clientId: z.string(),
   replyTo: z.number().int().positive().nullable(),
-  mentions: z.array(z.string()),
+  mentions: z.array(participantIdSchema),
   createdAt: z.string(),
-  deliveries: z.array(z.object({ agentId: z.string(), status: deliveryStatusSchema })),
+  readSummary: readSummarySchema.optional(),
+  deliveries: z.array(deliverySchema).optional(),
+  outbound: outboundMessageSchema.optional(),
 });
-export const channelSchema = z.object({
-  id: z.string().uuid(),
-  kind: z.enum(['private', 'group']),
-  /** Group name; null for private chats, which are named after their Agent. */
-  name: z.string().nullable(),
-  /** The Agent of a private chat. */
+export const channelSchema = channelRefSchema.extend({
+  accountId: z.string().uuid().nullable(),
+  externalId: z.string().nullable(),
+  /** The Agent of an Isles direct chat. */
   agentId: z.string().nullable(),
   paused: z.boolean(),
-  /** Terminal group deletion; retained history stays readable to the human. */
   deletedAt: z.string().nullable(),
-  createdBy: z.string(),
-  memberIds: z.array(z.string()),
+  createdBy: participantIdSchema,
+  members: z.array(channelMemberSchema),
   workspacePaths: workspacePathsSchema,
   lastMessage: messageSchema.nullable(),
   createdAt: z.string(),
@@ -237,6 +346,7 @@ export const runSchema = z.object({
   threadId: z.string(),
   turnId: z.string().nullable(),
   status: runStatusSchema,
+  phase: runPhaseSchema.nullable(),
   error: z.string().nullable(),
   createdAt: z.string(),
   finishedAt: z.string().nullable(),
@@ -297,6 +407,38 @@ export const messagePageSchema = z.object({
   messages: z.array(messageSchema),
   nextAfter: z.number().int().nullable(),
 });
+const pendingItemFields = z.object({ agentId: z.string().uuid(), createdAt: z.string() });
+export const pendingItemSchema = z.discriminatedUnion('type', [
+  pendingItemFields.extend({
+    type: z.literal('question'),
+    questionId: z.string().uuid(),
+    runId: z.string().uuid(),
+  }),
+  pendingItemFields.extend({
+    type: z.literal('delivery'),
+    ...messageRefSchema.shape,
+    status: z.enum(['rejected', 'unknown']),
+    error: z.string().nullable(),
+  }),
+  pendingItemFields.extend({
+    type: z.literal('run'),
+    runId: z.string().uuid(),
+    error: z.string().nullable(),
+  }),
+  pendingItemFields.extend({
+    type: z.literal('outbound'),
+    ...messageRefSchema.shape,
+    accountId: z.string().uuid(),
+    status: z.enum(['failed', 'unknown']),
+    error: z.string().nullable(),
+  }),
+  pendingItemFields.extend({
+    type: z.literal('account'),
+    accountId: z.string().uuid(),
+    error: z.string().nullable(),
+  }),
+]);
+export const pendingResponseSchema = z.object({ items: z.array(pendingItemSchema) });
 export const modelSchema = z.object({
   id: z.string(),
   model: z.string(),
@@ -324,16 +466,59 @@ export const cliConfigurationSchema = cliConfigurationUpdateSchema.extend({
 });
 export const eventSchema = z.object({
   id: z.number().int(),
-  type: z.enum(['agent', 'channel', 'group_deleted', 'message', 'delivery', 'run', 'question']),
+  type: z.enum([
+    'agent',
+    'channel',
+    'group_deleted',
+    'message',
+    'delivery',
+    'run',
+    'question',
+    'account',
+    'attention',
+    'outbound',
+    'admin_identity',
+  ]),
   agentId: z.string().uuid().nullable(),
   channelId: z.string().uuid().nullable(),
-  data: z.record(z.string(), z.unknown()),
+  data: z.looseObject({
+    seq: z.number().int().positive().optional(),
+    seqs: z.array(z.number().int().positive()).optional(),
+    accountId: z.string().uuid().optional(),
+    runId: z.string().uuid().optional(),
+    questionId: z.string().uuid().optional(),
+    identityId: z.string().uuid().optional(),
+  }),
   createdAt: z.string(),
 });
 export type Agent = z.infer<typeof agentSchema>;
-export type AgentStatus = z.infer<typeof agentStatusSchema>;
+export type AgentLifecycle = z.infer<typeof agentLifecycleSchema>;
+export type AgentControl = z.infer<typeof agentControlSchema>;
+export type AgentHealth = z.infer<typeof agentHealthSchema>;
+export type AgentOnlineStatus = z.infer<typeof agentOnlineStatusSchema>;
+export type PlatformSummary = z.infer<typeof platformSummarySchema>;
+export type PlatformCapabilities = z.infer<typeof platformCapabilitiesSchema>;
+export type IdentityScope = z.infer<typeof identityScopeSchema>;
+export type Participant = z.infer<typeof participantSchema>;
+export type ParticipantKind = z.infer<typeof participantKindSchema>;
+export type Account = z.infer<typeof accountSchema>;
+export type AccountStatus = z.infer<typeof accountStatusSchema>;
+export type CreateAccount = z.infer<typeof createAccountSchema>;
+export type UpdateAccount = z.infer<typeof updateAccountSchema>;
+export type AdminIdentity = z.infer<typeof adminIdentitySchema>;
+export type AdminLinkCode = z.infer<typeof adminLinkCodeSchema>;
+export type ChannelKind = z.infer<typeof channelKindSchema>;
+export type ChannelMember = z.infer<typeof channelMemberSchema>;
+export type ChannelRef = z.infer<typeof channelRefSchema>;
 export type Channel = z.infer<typeof channelSchema>;
 export type Message = z.infer<typeof messageSchema>;
+export type ReadSummary = z.infer<typeof readSummarySchema>;
+export type Attention = z.infer<typeof attentionSchema>;
+export type AttentionInput = z.infer<typeof attentionInputSchema>;
+export type OutboundMessage = z.infer<typeof outboundMessageSchema>;
+export type OutboundStatus = z.infer<typeof outboundStatusSchema>;
+export type PendingItem = z.infer<typeof pendingItemSchema>;
+export type PendingResponse = z.infer<typeof pendingResponseSchema>;
 export type Run = z.infer<typeof runSchema>;
 export type RunItem = z.infer<typeof runItemSchema>;
 export type UserQuestion = z.infer<typeof questionSchema>;
@@ -355,5 +540,8 @@ export type HarnessCapabilities = z.infer<typeof harnessCapabilitiesSchema>;
 export type HarnessDescriptor = z.infer<typeof harnessDescriptorSchema>;
 export type HarnessStatus = z.infer<typeof harnessStatusSchema>;
 export type IslesEvent = z.infer<typeof eventSchema>;
+export type Delivery = z.infer<typeof deliverySchema>;
+export type DeliveryMode = z.infer<typeof deliveryModeSchema>;
 export type DeliveryStatus = z.infer<typeof deliveryStatusSchema>;
+export type RunPhase = z.infer<typeof runPhaseSchema>;
 export type RunStatus = z.infer<typeof runStatusSchema>;

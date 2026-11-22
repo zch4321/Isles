@@ -1,8 +1,10 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import Database from 'better-sqlite3';
+import { link, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/storage/database.js';
+import { acquireDataLock } from '../src/storage/lock.js';
 import {
   agents,
   channelMembers,
@@ -11,6 +13,7 @@ import {
   events,
   imageAssets,
   messages,
+  participants,
   questions,
   runItems,
   runs,
@@ -24,11 +27,27 @@ afterEach(async () => {
   cleanups.length = 0;
 });
 
-async function fixture() {
+async function tempDirectory() {
   const dir = await mkdtemp(join(tmpdir(), 'isles-database-'));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  const dataDir = join(dir, 'data');
+  return dir;
+}
+
+async function fixture() {
+  const dataDir = join(await tempDirectory(), 'data');
   const database = openDatabase(dataDir);
+  database.db
+    .insert(participants)
+    .values(
+      ['a', 'b', 'other', 'different-home'].map((id) => ({
+        id,
+        kind: 'agent' as const,
+        displayName: id,
+        createdAt: time,
+        updatedAt: time,
+      })),
+    )
+    .run();
   cleanups.push(() => {
     if (database.sqlite.open) database.sqlite.close();
   });
@@ -44,7 +63,7 @@ function agent(id: string) {
     reasoningEffort: 'high',
     workspace: `workspace-${id}`,
     nativeHome: `home-${id}`,
-    status: 'ready' as const,
+    lifecycle: 'active' as const,
     createdAt: time,
     updatedAt: time,
   };
@@ -53,9 +72,10 @@ function agent(id: string) {
 function group(id: string) {
   return {
     id,
+    platform: 'isles',
     kind: 'group' as const,
     name: id,
-    createdBy: 'user',
+    createdBy: 'admin',
     createdAt: time,
     updatedAt: time,
   };
@@ -65,8 +85,7 @@ function message(channelId: string, seq: number, clientId = `client-${seq}`) {
   return {
     channelId,
     seq,
-    sender: 'user' as const,
-    senderId: 'user',
+    senderId: 'admin',
     body: `Message ${seq}`,
     clientId,
     createdAt: time,
@@ -74,6 +93,95 @@ function message(channelId: string, seq: number, clientId = `client-${seq}`) {
 }
 
 describe('database baseline', () => {
+  it('physically replaces a verified pre-P1 database under the matching directory lock', async () => {
+    const dataDir = await tempDirectory();
+    const filename = join(dataDir, 'isles.sqlite');
+    const legacy = new Database(filename);
+    legacy.pragma('journal_mode = WAL');
+    legacy.exec(`
+      create table __drizzle_migrations (id serial primary key, hash text not null, created_at numeric);
+      create table agents (id text primary key, desired_state text, status text);
+      create table channel_members (channel_id text, agent_id text);
+      create table channels (id text primary key, kind text);
+      create table deliveries (status text);
+      create table events (type text);
+      create table image_assets (id text primary key);
+      create table messages (channel_id text, seq integer, sender text);
+      create table questions (id text primary key);
+      create table run_items (run_id text);
+      create table runs (status text);
+      create table steer_batches (id text primary key);
+      insert into agents values ('old-agent', 'running', 'ready');
+    `);
+    legacy
+      .prepare('insert into __drizzle_migrations (hash, created_at) values (?, ?)')
+      .run('dd7723c3922eb3c1507046327fffe6c76d4ad78dab9ae927c6f083634c3d5202', 1793259213562);
+    legacy.close();
+    const original = await stat(filename, { bigint: true });
+    const unrelatedFile = join(dataDir, 'keep.txt');
+    await writeFile(unrelatedFile, 'keep');
+    expect(() => openDatabase(dataDir)).toThrow('独占锁');
+    const foreignLock = acquireDataLock(join(dataDir, 'different-directory'));
+    try {
+      expect(() => openDatabase(dataDir, foreignLock)).toThrow('独占锁');
+      expect((await stat(filename, { bigint: true })).ino).toBe(original.ino);
+    } finally {
+      foreignLock();
+    }
+
+    const release = acquireDataLock(dataDir);
+    try {
+      const reopened = openDatabase(dataDir, release);
+      try {
+        expect(reopened.db.select().from(agents).all()).toEqual([]);
+        expect(reopened.db.select({ id: participants.id }).from(participants).all()).toEqual([
+          { id: 'admin' },
+          { id: 'system' },
+        ]);
+        expect(reopened.sqlite.pragma('foreign_key_check')).toEqual([]);
+      } finally {
+        reopened.sqlite.close();
+      }
+      expect((await stat(filename, { bigint: true })).ino).not.toBe(original.ino);
+      expect(await readFile(unrelatedFile, 'utf8')).toBe('keep');
+      expect((await readdir(dataDir)).filter((name) => name.startsWith('isles.sqlite'))).toEqual([
+        'isles.sqlite',
+      ]);
+    } finally {
+      release();
+    }
+  });
+
+  it('preserves an unrelated database even when the directory ownership lock is held', async () => {
+    const dataDir = await tempDirectory();
+    const filename = join(dataDir, 'isles.sqlite');
+    const original = new Database(filename);
+    original.exec("create table unrelated (name text); insert into unrelated values ('keep')");
+    original.close();
+    const before = await readFile(filename);
+    const release = acquireDataLock(dataDir);
+    try {
+      expect(() => openDatabase(dataDir, release)).toThrow('数据库标记');
+      expect(await readFile(filename)).toEqual(before);
+    } finally {
+      release();
+    }
+  });
+
+  it('rejects a hardlinked database path before opening it', async () => {
+    const dataDir = await tempDirectory();
+    const unrelated = join(dataDir, 'unrelated.sqlite');
+    await writeFile(unrelated, 'keep');
+    await link(unrelated, join(dataDir, 'isles.sqlite'));
+    const release = acquireDataLock(dataDir);
+    try {
+      expect(() => openDatabase(dataDir, release)).toThrow('独立普通文件');
+      expect(await readFile(unrelated, 'utf8')).toBe('keep');
+    } finally {
+      release();
+    }
+  });
+
   it('initializes the current schema in a new data directory', async () => {
     const { sqlite } = await fixture();
     expect(
@@ -85,13 +193,21 @@ describe('database baseline', () => {
     ).toEqual(
       [
         '__drizzle_migrations',
+        'accounts',
+        'admin_link_codes',
         'agents',
+        'attention',
+        'channel_account_memberships',
         'channel_members',
         'channels',
         'deliveries',
         'events',
+        'external_identities',
         'image_assets',
+        'message_refs',
         'messages',
+        'outbound_messages',
+        'participants',
         'questions',
         'run_items',
         'runs',
@@ -168,10 +284,10 @@ describe('database baseline', () => {
         /CHECK constraint failed/,
       );
     db.insert(messages)
-      .values({ ...message('left', 2, 'same-client'), sender: 'agent', senderId: 'a' })
+      .values({ ...message('left', 2, 'same-client'), senderId: 'a' })
       .run();
     db.insert(messages)
-      .values({ ...message('left', 3, 'same-client'), sender: 'agent', senderId: 'b' })
+      .values({ ...message('left', 3, 'same-client'), senderId: 'b' })
       .run();
     expect(() => db.insert(messages).values(message('missing', 1)).run()).toThrow(
       /FOREIGN KEY constraint failed/,
@@ -261,7 +377,7 @@ describe('database baseline', () => {
       channelId: 'left',
       seq: 1,
       agentId: 'a',
-      status: 'queued' as const,
+      status: 'pending' as const,
       updatedAt: time,
     };
     db.insert(deliveries).values(delivery).run();
@@ -307,26 +423,31 @@ describe('database baseline', () => {
       .values({ ...agent('different-home'), threadId: 'native-thread' })
       .run();
     db.insert(agents).values(agent('b')).run();
-    const privateChannel = {
+    const directChannel = {
       ...group('private-a'),
-      kind: 'private' as const,
-      name: null,
+      kind: 'direct' as const,
       agentId: 'a',
     };
-    db.insert(channels).values(privateChannel).run();
+    db.insert(channels).values(directChannel).run();
     expect(() =>
       db
         .insert(channels)
-        .values({ ...privateChannel, id: 'duplicate-private' })
+        .values({ ...directChannel, id: 'duplicate-private' })
         .run(),
     ).toThrow(/UNIQUE constraint failed/);
     for (const invalid of [
-      { ...privateChannel, id: 'unnamed-group', kind: 'group' as const, agentId: null },
-      { ...group('named-private'), kind: 'private' as const, agentId: 'b' },
+      { ...directChannel, id: 'missing-direct-agent', agentId: null },
+      {
+        ...directChannel,
+        id: 'external-without-account',
+        platform: 'fake',
+        agentId: null,
+        externalId: 'remote',
+      },
       { ...group('agent-group'), agentId: 'b' },
     ])
       expect(() => db.insert(channels).values(invalid).run()).toThrow(/CHECK constraint failed/);
-    const member = { channelId: 'private-a', agentId: 'a', addedBy: 'user', joinedAt: time };
+    const member = { channelId: 'private-a', participantId: 'a', addedBy: 'admin', joinedAt: time };
     db.insert(channelMembers).values(member).run();
     expect(() => db.insert(channelMembers).values(member).run()).toThrow(
       /UNIQUE constraint failed/,
@@ -334,7 +455,7 @@ describe('database baseline', () => {
     expect(() =>
       db
         .insert(channelMembers)
-        .values({ ...member, agentId: 'missing' })
+        .values({ ...member, participantId: 'missing' })
         .run(),
     ).toThrow(/FOREIGN KEY constraint failed/);
     expect(() =>
@@ -352,7 +473,8 @@ describe('database baseline', () => {
       id: 'run',
       agentId: 'a',
       threadId: 'thread',
-      status: 'running' as const,
+      status: 'active' as const,
+      phase: 'running' as const,
       createdAt: time,
     };
     expect(() =>

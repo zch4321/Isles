@@ -1,81 +1,86 @@
-import type { AgentStatus, DeliveryStatus, RunStatus } from '@isles/contracts';
+import type {
+  Agent,
+  AgentOnlineStatus,
+  Delivery,
+  DeliveryStatus,
+  Run,
+  RunPhase,
+  RunStatus,
+} from '@isles/contracts';
 
-export const agentStatusLabels: Record<AgentStatus, string> = {
-  creating: '创建中',
-  recovering: '恢复中',
-  ready: '可用',
-  running: '执行中',
+export type AgentDisplayStatus = AgentOnlineStatus | 'deleted';
+type RunDisplayStatus = Exclude<RunStatus, 'active'> | RunPhase;
+
+export const agentDisplayStatus = (agent: Agent): AgentDisplayStatus =>
+  agent.lifecycle === 'deleted' ? 'deleted' : agent.onlineStatus;
+
+export const runDisplayStatus = (run: Run): RunDisplayStatus =>
+  run.status === 'active' ? (run.phase ?? 'starting') : run.status;
+
+export const agentStatusLabels: Record<AgentDisplayStatus, string> = {
+  starting: '启动中',
+  needs_attention: '需要处理',
   stopped: '已停止',
+  waiting_for_user: '等你',
+  busy: '忙碌',
+  idle: '空闲',
   deleted: '已删除',
-  error: '异常',
 };
 
 export const deliveryLabels: Record<DeliveryStatus, string> = {
-  queued: '排队中',
-  submitting: '提交中',
-  steering: '投递中',
-  accepted: '已送达',
-  received: '已通过 MCP 接收',
-  cancelled: '已取消',
-  failed: '投递失败',
-  uncertain: '待核对',
-  skipped: '未读跳过',
+  pending: '排队中',
+  in_flight: '投递中',
+  seen: '已送达',
+  folded: '已折叠',
+  dropped: '已取消',
+  rejected: '投递失败',
+  unknown: '待核对',
 };
 
-export const runStatusLabels: Record<RunStatus, string> = {
+export const deliveryLabel = ({ status, mode }: Delivery) =>
+  status === 'seen' && mode === 'mcp' ? '已通过 MCP 接收' : deliveryLabels[status];
+
+export const runStatusLabels: Record<RunDisplayStatus, string> = {
   starting: '启动中',
   running: '执行中',
   waiting: '等待回答',
   completed: '已完成',
   interrupted: '已中断',
   failed: '失败',
-  uncertain: '待核对',
+  unknown: '待核对',
 };
 
 /** Background utilities for the status dots on avatars, badges and runs. */
-export const agentStatusTone: Record<AgentStatus, string> = {
-  creating: 'bg-st-queued',
-  recovering: 'bg-st-queued',
-  ready: 'bg-st-idle',
-  running: 'bg-st-running',
+export const agentStatusTone: Record<AgentDisplayStatus, string> = {
+  starting: 'bg-st-paused',
+  needs_attention: 'bg-st-error',
   stopped: 'bg-st-paused',
+  waiting_for_user: 'bg-st-waiting',
+  busy: 'bg-st-running',
+  idle: 'bg-st-idle',
   deleted: 'bg-st-paused/50',
-  error: 'bg-st-error',
 };
 
-export const runStatusTone: Record<RunStatus, string> = {
+export const runStatusTone: Record<RunDisplayStatus, string> = {
   starting: 'bg-st-queued',
   running: 'bg-st-running',
   waiting: 'bg-st-waiting',
   completed: 'bg-st-idle',
   interrupted: 'bg-st-paused',
   failed: 'bg-st-error',
-  uncertain: 'bg-st-waiting',
+  unknown: 'bg-st-waiting',
 };
 
 /** Text + soft background pairs for status badges. */
-export const agentStatusBadge: Record<AgentStatus, string> = {
-  creating: 'bg-st-queued-soft text-st-queued',
-  recovering: 'bg-st-queued-soft text-st-queued',
-  ready: 'bg-st-idle-soft text-st-idle',
-  running: 'bg-st-running-soft text-st-running',
+export const agentStatusBadge: Record<AgentDisplayStatus, string> = {
+  starting: 'bg-st-paused-soft text-ink-2',
+  needs_attention: 'bg-st-error-soft text-st-error',
   stopped: 'bg-st-paused-soft text-ink-2',
+  waiting_for_user: 'bg-attention-soft text-attention-ink',
+  busy: 'bg-st-running-soft text-st-running',
+  idle: 'bg-st-idle-soft text-st-idle',
   deleted: 'bg-st-paused-soft text-ink-3',
-  error: 'bg-st-error-soft text-st-error',
 };
-
-export const runStatusBadge: Record<RunStatus, string> = {
-  starting: 'bg-st-queued-soft text-st-queued',
-  running: 'bg-st-running-soft text-st-running',
-  waiting: 'bg-attention-soft text-attention-ink',
-  completed: 'bg-st-idle-soft text-st-idle',
-  interrupted: 'bg-st-paused-soft text-ink-2',
-  failed: 'bg-st-error-soft text-st-error',
-  uncertain: 'bg-attention-soft text-attention-ink',
-};
-
-export const isActiveRun = (status: RunStatus) =>
-  status === 'starting' || status === 'running' || status === 'waiting';
 
 const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' });
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeStyle: 'short' });

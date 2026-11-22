@@ -111,7 +111,7 @@ async function until(predicate: () => boolean, label: string) {
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
     for (const agent of current().isles.store.listAgents())
-      if (agent.status === 'error') throw new Error(agent.error ?? 'Native Agent failed');
+      if (agent.health === 'error') throw new Error(agent.error ?? 'Native Agent failed');
     if (predicate()) return;
     await sleep(150);
   }
@@ -190,25 +190,27 @@ try {
   const peer = await create();
   await until(
     () =>
-      [reader, peer].every((agent) => app!.isles.store.publicAgent(agent.id).status === 'ready'),
+      [reader, peer].every(
+        (agent) => app!.isles.store.publicAgent(agent.id).onlineStatus === 'idle',
+      ),
     'native guidance loaded',
   );
   for (const agent of [reader, peer]) {
     report.agents.push({ id: agent.id, threadId: app.isles.store.publicAgent(agent.id).threadId });
     const rules = await readFile(join(agent.workspace, 'AGENTS.md'), 'utf8');
-    assert.ok(rules.includes('Private channel with the human: private'));
+    assert.ok(rules.includes('Private channel with Admin: private'));
     assert.ok(rules.includes('The human can delete a group.'));
     assert.ok(
       !rules.includes('Agent ID:') &&
-        !rules.includes('Private channel with the human: ' + agent.channelId),
+        !rules.includes('Private channel with Admin: ' + agent.channelId),
     );
   }
   const groupName = '同名评审群, [Beta] | "v1"';
-  const group = app.isles.runtime.createGroup('user', {
+  const group = app.isles.runtime.createGroup('admin', {
     name: groupName,
     memberIds: [reader.id, peer.id],
   });
-  const other = app.isles.runtime.createGroup('user', {
+  const other = app.isles.runtime.createGroup('admin', {
     name: groupName,
     memberIds: [reader.id, peer.id],
   });
@@ -235,8 +237,8 @@ try {
     () =>
       app!.isles.store
         .listMessages(reader.channelId)
-        .some((message) => message.sender === 'agent' && message.body === ack) &&
-      app!.isles.store.publicAgent(reader.id).status === 'ready',
+        .some((message) => message.senderKind === 'agent' && message.body === ack) &&
+      app!.isles.store.publicAgent(reader.id).onlineStatus === 'idle',
     'native name lookup and reply',
   );
   const response = app.isles.store
@@ -247,7 +249,8 @@ try {
   assert.equal(response.replyTo, seed.seq);
   assert.deepEqual(response.mentions, [peer.id]);
   assert.equal(
-    app.isles.store.listMessages(other.id).filter((message) => message.sender === 'agent').length,
+    app.isles.store.listMessages(other.id).filter((message) => message.senderKind === 'agent')
+      .length,
     0,
   );
   const input = report.inputs.find((value) => value.agentId === reader.id)!.text;
@@ -300,18 +303,18 @@ try {
     () =>
       app!.isles.store
         .agentDetail(reader.id)
-        .runs.some((run) => run.status === 'running' && run.turnId !== null),
+        .runs.some((run) => run.phase === 'running' && run.turnId !== null),
     'native turn accepted before deletion',
   );
   const activeRunId = app.isles.store
     .agentDetail(reader.id)
-    .runs.find((run) => run.status === 'running')!.id;
+    .runs.find((run) => run.phase === 'running')!.id;
   const deleted = await app.inject({ method: 'DELETE', url: `/api/channels/${group.id}` });
   assert.equal(deleted.statusCode, 200, deleted.body);
   report.deletedAt = deleted.json<{ deletedAt: string | null }>().deletedAt;
   assert.ok(report.deletedAt);
-  assert.deepEqual(app.isles.store.publicChannel(group.id).memberIds, []);
-  assert.equal(app.isles.store.publicAgent(reader.id).desiredState, 'running');
+  assert.deepEqual(app.isles.store.memberIds(group.id), []);
+  assert.equal(app.isles.store.publicAgent(reader.id).control, 'running');
   assert.ok(
     (await tool(reader, 'read_messages', { channelId: group.id }, true)).includes('群聊已删除'),
   );
@@ -329,8 +332,8 @@ try {
     () =>
       app!.isles.store
         .listMessages(reader.channelId)
-        .some((message) => message.sender === 'agent' && message.body === deletedAck) &&
-      app!.isles.store.publicAgent(reader.id).status === 'ready',
+        .some((message) => message.senderKind === 'agent' && message.body === deletedAck) &&
+      app!.isles.store.publicAgent(reader.id).onlineStatus === 'idle',
     'private reply after group deletion',
   );
   assert.equal(app.isles.store.getRun(activeRunId).status, 'completed');
@@ -338,8 +341,8 @@ try {
     app.isles.store
       .listMessages(group.id)
       .find((message) => message.seq === inFlight.seq)!
-      .deliveries.find((delivery) => delivery.agentId === reader.id)!.status,
-    'cancelled',
+      .deliveries?.find((delivery) => delivery.agentId === reader.id)!.status,
+    'dropped',
   );
   const remaining = JSON.parse(await tool(reader, 'list_channels')).channels as {
     channel_id: string;
@@ -365,9 +368,12 @@ try {
   app = undefined;
   progress('same native thread restores with the new guidance');
   app = await open();
-  await until(() => app!.isles.store.publicAgent(reader.id).status === 'ready', 'reader restored');
+  await until(
+    () => app!.isles.store.publicAgent(reader.id).onlineStatus === 'idle',
+    'reader restored',
+  );
   assert.equal(app.isles.store.publicAgent(reader.id).threadId, threadId);
-  assert.equal(app.isles.store.publicAgent(peer.id).status, 'stopped');
+  assert.equal(app.isles.store.publicAgent(peer.id).onlineStatus, 'stopped');
   assert.equal(app.isles.store.publicChannel(group.id).deletedAt, report.deletedAt);
   assert.deepEqual(app.isles.store.channelDetail(group.id).messages, report.deletedHistory);
   assert.equal(

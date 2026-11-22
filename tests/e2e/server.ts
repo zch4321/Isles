@@ -135,7 +135,7 @@ async function callMcp<T>(client: MockClient, name: string, args: Record<string,
 harness.onTurn = (client) => {
   const { envelope } = harness.inputs.at(-1)!;
   const targets = envelope.channels.flatMap((channel) => {
-    const latest = channel.messages.filter((m) => m.sender.type === 'user').at(-1);
+    const latest = channel.messages.filter((m) => m.sender.type === 'admin').at(-1);
     return latest ? [{ channelId: channel.channel_id, message: latest }] : [];
   });
   const receiveDuringTurn = targets.some((t) => t.message.body === '请在执行中收信');
@@ -213,7 +213,7 @@ harness.onTurn = (client) => {
     if (receiveDuringTurn) {
       const inbox = await callMcp<Envelope>(client, 'receive_messages', {});
       for (const channel of inbox.channels) {
-        const message = channel.messages.filter((m) => m.sender.type === 'user').at(-1);
+        const message = channel.messages.filter((m) => m.sender.type === 'admin').at(-1);
         if (message) targets.push({ channelId: channel.channel_id, message });
       }
     }
@@ -262,7 +262,7 @@ harness.onSteer = async (client) => {
   await new Promise((resolve) => setTimeout(resolve, 1_000));
   if (client.closed) return;
   for (const channel of envelope.channels) {
-    const message = channel.messages.filter((item) => item.sender.type === 'user').at(-1);
+    const message = channel.messages.filter((item) => item.sender.type === 'admin').at(-1);
     if (message)
       await callMcp(client, 'send_message', {
         channelId: channel.channel_id,

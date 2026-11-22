@@ -46,7 +46,7 @@ async function fixture(injectAdapter = true) {
     });
     expect(result.statusCode).toBe(201);
     const agent = result.json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).status).toBe('ready'));
+    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'));
     return agent;
   };
   const send = (agent: Agent, body: string) =>
@@ -205,7 +205,7 @@ describe('OpenCode application integration', () => {
     await send(agent, 'hello');
     await vi.waitFor(() => expect(inboxID).not.toBe(''));
     expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
-      'submitting',
+      'in_flight',
     );
     const turnID = native.execution(stored.threadId!);
     native.deliver(stored.threadId!, inboxID);
@@ -213,17 +213,13 @@ describe('OpenCode application integration', () => {
       expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([{ turnId: turnID }]),
     );
     await vi.waitFor(() =>
-      expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
-        'accepted',
-      ),
+      expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen'),
     );
     native.emit(native.frame(stored.threadId!, 'session.execution.succeeded'));
     await vi.waitFor(() =>
       expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([{ status: 'completed' }]),
     );
-    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
-      'accepted',
-    );
+    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen');
     expect((await app.inject('/api/health')).statusCode).toBe(200);
   });
   it('keeps an Agent out of ready when its Isles MCP connection fails', async () => {
@@ -248,7 +244,7 @@ describe('OpenCode application integration', () => {
     const agent = created.json() as Agent;
     await vi.waitFor(() =>
       expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
-        status: 'error',
+        health: 'error',
         error: expect.stringContaining('Fixture MCP unavailable'),
       }),
     );

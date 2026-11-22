@@ -66,27 +66,28 @@ export function chatExportFormatter(timeZone: string, imageOrigin = 'http://127.
   };
   return (snapshot: ChatExportSnapshot) => {
     const { channel, messages } = snapshot;
-    const labels = nameLabels(snapshot.agents);
-    const agentName = (id: string) => labels.get(id) ?? '未知 Agent';
+    const labels = nameLabels(
+      snapshot.participants.map(({ id, displayName }) => ({ id, name: displayName })),
+    );
     const authorName = (message: ChatExportSnapshot['messages'][number]) =>
-      message.sender === 'user'
-        ? '用户'
-        : message.sender === 'system'
-          ? 'Isles'
-          : agentName(message.senderId);
+      labels.get(message.senderId) ?? message.senderName;
+    const roles = { agent: '（Agent）', bot: '（Bot）', system: '（系统）', admin: '', person: '' };
     const author = (message: ChatExportSnapshot['messages'][number]) =>
-      `${authorName(message)}${message.sender === 'agent' ? '（Agent）' : message.sender === 'system' ? '（系统）' : ''}`;
-    const name = channel.kind === 'private' ? agentName(channel.agentId!) : channel.name!;
-    const title = channel.kind === 'private' ? `与 ${name} 的聊天记录` : name;
-    const type = channel.kind === 'private' ? '私聊' : '群聊';
+      `${authorName(message)}${roles[message.senderKind]}`;
+    const direct = channel.kind === 'direct';
+    const name = channel.agentId ? (labels.get(channel.agentId) ?? channel.name) : channel.name;
+    const title = direct ? `与 ${name} 的聊天记录` : name;
+    const type = direct ? '私聊' : '群聊';
     const exported = dateTime(snapshot.exportedAt);
-    const lines = [`# ${inline(title)}`, '', `- 类型：${type}`, `- 导出时间：${exported.label}`];
+    const lines = [`# ${inline(title)}`, '', `- 类型：${type}`];
+    if (channel.platform !== 'isles') lines.push(`- 平台：${inline(channel.platform)}`);
+    lines.push(`- 导出时间：${exported.label}`);
     if (messages.length)
       lines.push(
         `- 记录范围：${dateTime(messages[0]!.createdAt).label} 至 ${dateTime(messages.at(-1)!.createdAt).label}`,
       );
     lines.push(`- 消息数：${messages.length}`);
-    const speakers = [...new Set(messages.filter((m) => m.sender !== 'system').map(author))];
+    const speakers = [...new Set(messages.filter((m) => m.senderKind !== 'system').map(author))];
     if (speakers.length) lines.push(`- 发言者：${speakers.map(inline).join('、')}`);
     const bySeq = new Map(messages.map((message) => [message.seq, message]));
     messages.forEach((message, index) => {
@@ -102,7 +103,7 @@ export function chatExportFormatter(timeZone: string, imageOrigin = 'http://127.
       }
       if (message.mentions.length)
         lines.push(
-          `提及：${message.mentions.map((id) => `@${inline(agentName(id))}`).join('、')}`,
+          `提及：${message.mentions.map((id) => `@${inline(labels.get(id) ?? '未知参与者')}`).join('、')}`,
           '',
         );
       if (message.body)

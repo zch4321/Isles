@@ -185,7 +185,7 @@ async function fixture() {
       reasoningEffort: 'high',
       steerEnabled,
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).status).toBe('ready');
+    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
     return agent;
   };
   const send = (agent: Agent, body = 'Message') =>
@@ -205,16 +205,16 @@ describe('continuous native activity observation', () => {
     expect(f.detail(agent).runs).toEqual([]);
     expect(f.detail(agent).contextUsage).toMatchObject({ usedTokens: 42, maxTokens: 1000 });
     f.send(agent);
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
     native.start('child-turn', 'child-session');
     native.complete('input-1');
-    expect(f.detail(agent).agent.status).toBe('running');
+    expect(f.detail(agent).agent.onlineStatus).toBe('busy');
     native.item('child-turn', 'Background continues', 'child-session');
     f.send(agent, 'Root is available');
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted', 'accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen', 'seen']);
     native.complete('input-2');
     native.complete('child-turn', 'child-session');
-    expect(f.detail(agent).agent.status).toBe('ready');
+    expect(f.detail(agent).agent.onlineStatus).toBe('idle');
     native.start('autonomous-root');
     native.item('autonomous-root', 'Woke up');
     native.complete('autonomous-root');
@@ -229,7 +229,7 @@ describe('continuous native activity observation', () => {
       status: 'completed',
       items: [expect.objectContaining({ text: 'Woke up' })],
     });
-    expect(f.deliveries(agent)).toEqual(['accepted', 'accepted']);
+    expect(f.deliveries(agent)).toEqual(['seen', 'seen']);
     const cursor = f.app.isles.store.cursor();
     native.item('child-turn', 'Late duplicate', 'child-session');
     expect(f.app.isles.store.cursor()).toBe(cursor);
@@ -240,7 +240,7 @@ describe('continuous native activity observation', () => {
     const agent = await f.create();
     const native = f.session(agent);
     f.send(agent);
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
     native.question('child-turn', 'child-session');
     const question = f.detail(agent).questions[0]!;
     const child = f.detail(agent).runs.find((run) => run.id === question.runId)!;
@@ -248,7 +248,8 @@ describe('continuous native activity observation', () => {
       threadId: 'child-session',
       turnId: 'child-turn',
       inputs: [],
-      status: 'waiting',
+      status: 'active',
+      phase: 'waiting',
     });
     native.complete('input-1');
     expect(f.detail(agent).questions).toHaveLength(1);
@@ -274,7 +275,7 @@ describe('continuous native activity observation', () => {
       const agent = await f.create();
       const native = f.session(agent);
       f.send(agent);
-      await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+      await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
       native.start('child-turn', 'child-session');
       native.item('child-turn', 'Partial background', 'child-session', true);
       native.question('child-turn', 'child-session');
@@ -284,10 +285,10 @@ describe('continuous native activity observation', () => {
       expect(
         f
           .detail(agent)
-          .runs.every((run) => run.status === (ending === 'stop' ? 'interrupted' : 'uncertain')),
+          .runs.every((run) => run.status === (ending === 'stop' ? 'interrupted' : 'unknown')),
       ).toBe(true);
       expect(f.detail(agent).questions).toEqual([]);
-      expect(f.deliveries(agent)).toEqual(['accepted']);
+      expect(f.deliveries(agent)).toEqual(['seen']);
       const cursor = f.app.isles.store.cursor();
       native.start('after-disconnect');
       native.item('child-turn', 'Obsolete', 'child-session');
@@ -313,10 +314,10 @@ describe('continuous native activity observation', () => {
     native.complete('autonomous');
     native.item('confirmed-input', 'Exact input output');
     native.complete('confirmed-input');
-    expect(f.deliveries(agent)).toEqual(['submitting']);
+    expect(f.deliveries(agent)).toEqual(['in_flight']);
     expect(f.detail(agent).runs).toHaveLength(1);
     ack.resolve({ turnId: 'confirmed-input' });
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
     expect(f.detail(agent).runs.find((run) => run.turnId === 'confirmed-input')).toMatchObject({
       status: 'completed',
       inputs: [expect.anything()],
@@ -338,12 +339,12 @@ describe('continuous native activity observation', () => {
     await expect.poll(() => native.submissions.length).toBe(1);
     native.start('unconfirmed');
     await f.app.isles.runtime.stop(agent.id);
-    expect(f.deliveries(agent)).toEqual(['cancelled']);
+    expect(f.deliveries(agent)).toEqual(['unknown']);
     ack.resolve({ turnId: 'unconfirmed' });
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
     expect(f.detail(agent).runs).toHaveLength(1);
     expect(f.detail(agent).runs[0]).toMatchObject({ turnId: 'unconfirmed', status: 'interrupted' });
-    expect(f.detail(agent).agent.status).toBe('stopped');
+    expect(f.detail(agent).agent.control).toBe('stopped');
   });
 
   it('keeps opaque native identities scoped to their own Agent and harness', async () => {
@@ -370,14 +371,14 @@ describe('continuous native activity observation', () => {
     const agent = await f.create('first', true);
     const native = f.session(agent);
     f.send(agent);
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
     native.steerHook = async () => {
       native.complete('input-1');
       native.start('later-turn');
       return { turnId: 'later-turn' };
     };
     f.send(agent, 'Queued by native');
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted', 'accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen', 'seen']);
     const messages = f.app.isles.store.listMessages(agent.channelId);
     const actual = f.detail(agent).runs.find((run) => run.turnId === 'later-turn')!;
     expect(actual.inputs).toEqual([
@@ -391,22 +392,22 @@ describe('continuous native activity observation', () => {
     const agent = await f.create('first', true);
     const native = f.session(agent);
     f.send(agent);
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
     const ack = deferred<{ turnId: string }>();
     native.steerHook = () => ack.promise;
     f.send(agent, 'Native queued input');
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted', 'steering']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen', 'in_flight']);
     await f.app.isles.runtime.stop(agent.id);
     ack.resolve({ turnId: 'late-actual-turn' });
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted', 'accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen', 'seen']);
     expect(f.detail(agent).runs.find((run) => run.turnId === 'late-actual-turn')).toMatchObject({
       status: 'interrupted',
       inputs: [expect.anything()],
     });
     expect(f.app.isles.store.hasActiveRun(agent.id)).toBe(false);
-    expect(f.detail(agent).agent.status).toBe('stopped');
+    expect(f.detail(agent).agent.control).toBe('stopped');
     await f.app.isles.runtime.resume(agent.id);
-    await expect.poll(() => f.detail(agent).agent.status).toBe('ready');
+    await expect.poll(() => f.detail(agent).agent.onlineStatus).toBe('idle');
   });
 
   it('waits for background activity before reconnecting changed configuration and delivering the next root input', async () => {
@@ -417,10 +418,10 @@ describe('continuous native activity observation', () => {
     await f.app.isles.runtime.updateAgent(agent.id, { name: 'Updated guidance' });
     f.send(agent);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(f.deliveries(agent)).toEqual(['queued']);
+    expect(f.deliveries(agent)).toEqual(['pending']);
     expect(old.closed).toBe(false);
     old.complete('background', 'child-session');
-    await expect.poll(() => f.deliveries(agent)).toEqual(['accepted']);
+    await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
     expect(old.closed).toBe(true);
     expect(f.session(agent)).not.toBe(old);
     expect(f.session(agent).submissions).toHaveLength(1);
@@ -458,8 +459,10 @@ describe('continuous native activity observation', () => {
           text: '',
         },
       ]);
-      expect(f.detail(agent).runs.find((run) => run.turnId === 'child')!.status).toBe(
-        ending === 'exit' ? 'uncertain' : 'running',
+      expect(f.detail(agent).runs.find((run) => run.turnId === 'child')).toMatchObject(
+        ending === 'exit'
+          ? { status: 'unknown', phase: null }
+          : { status: 'active', phase: 'running' },
       );
     },
   );

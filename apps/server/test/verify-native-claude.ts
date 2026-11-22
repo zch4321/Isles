@@ -45,10 +45,10 @@ async function ready(id: string) {
   return waitFor(
     () => {
       const agent = app.isles.store.publicAgent(id);
-      if (agent.status === 'error') throw new Error(agent.error ?? 'Native Agent failed');
+      if (agent.health === 'error') throw new Error(agent.error ?? 'Native Agent failed');
       return agent;
     },
-    (agent) => agent.status === 'ready',
+    (agent) => agent.onlineStatus === 'idle',
     `Agent ${id} ready`,
   );
 }
@@ -135,7 +135,7 @@ try {
     '恢复后请通过 Isles send_message 向 private 发送 CLAUDE_RESUME_OK。',
   );
   requireCheck(
-    app.isles.store.publicAgent(claude.id).status === 'stopped',
+    app.isles.store.publicAgent(claude.id).onlineStatus === 'stopped',
     'Stopped Agent processed input',
   );
   await app.inject({ method: 'POST', url: `/api/agents/${claude.id}/resume`, payload: {} });
@@ -246,7 +246,7 @@ try {
   console.log('Native Claude same-session service restart passed');
   const deleted = await app.inject({ method: 'DELETE', url: `/api/agents/${claude.id}` });
   requireCheck(
-    deleted.statusCode === 200 && app.isles.store.publicAgent(claude.id).status === 'deleted',
+    deleted.statusCode === 200 && app.isles.store.publicAgent(claude.id).lifecycle === 'deleted',
     'Claude deletion failed',
   );
   requireCheck(

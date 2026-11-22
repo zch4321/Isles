@@ -14,7 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { formatDateTime, isActiveRun } from '@/lib/format';
+import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 const props = defineProps<{ agent: Agent }>();
@@ -34,10 +34,11 @@ const number = (value: number) => value.toLocaleString('zh-CN');
 const unavailable = computed(() => {
   if (!detail.data.value)
     return detail.isError.value ? '加载上下文后可新建会话。' : '正在加载上下文…';
-  if (current.value.status === 'deleted') return 'Agent 已删除，聊天记录和工作文件已保留。';
+  if (current.value.lifecycle === 'deleted') return 'Agent 已删除，聊天记录和工作文件已保留。';
   if (
-    current.value.status === 'running' ||
-    detail.data.value.runs.some((run) => isActiveRun(run.status))
+    current.value.onlineStatus === 'busy' ||
+    current.value.onlineStatus === 'waiting_for_user' ||
+    detail.data.value.runs.some((run) => run.status === 'active')
   )
     return 'Agent 正在执行或等待回答，请先停止 Agent，或等待执行完成。';
   return '';

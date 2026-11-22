@@ -229,14 +229,14 @@ export class MessageImages {
     const channel = this.store.getChannel(channelId);
     if (channel.kind === 'group' && this.store.groupDeletedAt(channelId))
       throw new HttpError(409, '群聊已删除，历史只读');
-    if (channel.kind === 'private' && this.store.getAgent(channel.agentId!).status === 'deleted')
+    if (channel.agentId && this.store.getAgent(channel.agentId).lifecycle === 'deleted')
       throw new HttpError(409, '该 Agent 已删除，私聊历史只读');
   }
 
   private member(agentId: string, channelId: string): AgentRecord {
     this.writableChannel(channelId);
     const agent = this.store.getAgent(agentId);
-    if (agent.status === 'deleted') throw new HttpError(410, '该 Agent 已删除');
+    if (agent.lifecycle === 'deleted') throw new HttpError(410, '该 Agent 已删除');
     if (!this.store.isMember(channelId, agentId))
       throw new HttpError(403, '请先将该 Agent 添加到频道');
     return agent;
@@ -339,8 +339,7 @@ export class MessageImages {
   }
 
   async stream(image: MessageImage): Promise<Readable> {
-    const saved = this.store.getImage(image.channelId, image.id);
-    return Readable.from([await this.readBytes(saved)]);
+    return Readable.from([await this.bytes(image)]);
   }
 
   async upload(channelId: string, bytes: Buffer, name: string): Promise<MessageImage> {
@@ -634,6 +633,11 @@ export class MessageImages {
       if (created) await rm(file, { force: true });
       throw error;
     }
+  }
+
+  bytes(image: MessageImage): Promise<Buffer> {
+    const saved = this.store.getImage(image.channelId, image.id);
+    return this.readBytes(saved);
   }
 
   async load(image: MessageImage): Promise<{ data: string; mimeType: ImageMimeType }> {

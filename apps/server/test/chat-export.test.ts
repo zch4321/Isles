@@ -33,21 +33,22 @@ async function fixture() {
   const say = (channelId: string, body: string, replyTo?: number) =>
     store.saveMessage(
       channelId,
-      { type: 'user' },
+      { type: 'admin' },
       { body, clientId: randomUUID(), ...(replyTo && { replyTo }) },
     );
   return { app, store, create, say };
 }
 
 const snapshot = (): ChatExportSnapshot => ({
-  channel: { id: 'room', kind: 'group', name: '技术评审', agentId: null },
+  channel: { id: 'room', platform: 'isles', kind: 'group', name: '技术评审', agentId: null },
   exportedAt: '2026-10-09T03:05:00.000Z',
-  agents: [{ id: 'kimi', name: 'Kimi' }],
+  participants: [{ id: 'kimi', kind: 'agent', displayName: 'Kimi' }],
   messages: [
     {
       seq: 12,
-      sender: 'user',
-      senderId: 'user',
+      senderKind: 'admin',
+      senderName: 'Admin',
+      senderId: 'admin',
       body: '请检查这个实现。',
       images: [],
       replyTo: null,
@@ -56,7 +57,8 @@ const snapshot = (): ChatExportSnapshot => ({
     },
     {
       seq: 13,
-      sender: 'agent',
+      senderKind: 'agent',
+      senderName: 'Kimi',
       senderId: 'kimi',
       body: '找到两处需要调整的地方：\n\n1. 恢复配置。\n2. 保留 session。',
       images: [],
@@ -99,9 +101,9 @@ describe('Markdown chat export', () => {
 - 导出时间：2026-10-09 11:05:00 +08:00
 - 记录范围：2026-10-09 11:00:00 +08:00 至 2026-10-09 11:02:10 +08:00
 - 消息数：2
-- 发言者：用户、Kimi（Agent）
+- 发言者：Admin、Kimi（Agent）
 
-## #12 · 用户 · 2026-10-09 11:00:00 +08:00
+## #12 · Admin · 2026-10-09 11:00:00 +08:00
 
 提及：@Kimi
 
@@ -111,7 +113,7 @@ describe('Markdown chat export', () => {
 
 ## #13 · Kimi（Agent） · 2026-10-09 11:02:10 +08:00
 
-回复：#12（用户）
+回复：#12（Admin）
 
 > 找到两处需要调整的地方：
 >
@@ -125,7 +127,7 @@ describe('Markdown chat export', () => {
     data.messages[0]!.createdAt = '2026-07-09T12:00:00.000Z';
     data.messages[1]!.createdAt = '2026-01-09T12:00:00.000Z';
     const { markdown } = chatExportFormatter('America/New_York')(data);
-    expect(markdown).toContain('## #12 · 用户 · 2026-07-09 08:00:00 -04:00');
+    expect(markdown).toContain('## #12 · Admin · 2026-07-09 08:00:00 -04:00');
     expect(markdown).toContain('## #13 · Kimi（Agent） · 2026-01-09 07:00:00 -05:00');
     expect(markdown.indexOf('## #12')).toBeLessThan(markdown.indexOf('## #13'));
   });
@@ -135,9 +137,9 @@ describe('Markdown chat export', () => {
     const firstId = '12345678-1234-4000-8000-000000000001';
     const secondId = '12345678-2234-4000-8000-000000000002';
     data.channel.name = '标题\n## 伪造标题 <b>*';
-    data.agents = [
-      { id: firstId, name: '同名 [A]' },
-      { id: secondId, name: '同名 [A]' },
+    data.participants = [
+      { id: firstId, kind: 'agent', displayName: '同名 [A]' },
+      { id: secondId, kind: 'agent', displayName: '同名 [A]' },
     ];
     data.messages[0]!.body = '# 正文标题\r\n\r\n```ts\r\nconst x = 1;';
     data.messages[0]!.mentions = [firstId, secondId];
@@ -152,10 +154,34 @@ describe('Markdown chat export', () => {
   it('keeps ordinary punctuation readable and neutralises entities and closing heading marks', () => {
     const data = snapshot();
     data.channel.name = 'GPT-5.1 (测试) R&D &copy; 1. + #';
-    data.agents = [{ id: 'kimi', name: 'Kimi_v2 ~beta~ #1' }];
+    data.participants = [{ id: 'kimi', kind: 'agent', displayName: 'Kimi_v2 ~beta~ #1' }];
     const { markdown } = chatExportFormatter('UTC')(data);
     expect(markdown).toContain('# GPT-5.1 (测试) R&D \\&copy; 1. + \\#\n');
     expect(markdown).toContain('## #13 · Kimi\\_v2 \\~beta\\~ #1（Agent） · ');
+  });
+
+  it('exports an external direct conversation with its platform and participant names', () => {
+    const data = snapshot();
+    data.channel = { ...data.channel, platform: 'fake', kind: 'direct', name: 'Alex' };
+    data.participants = [
+      { id: 'alex', kind: 'person', displayName: 'Alex' },
+      { id: 'review-bot', kind: 'bot', displayName: 'Review bot' },
+    ];
+    data.messages = [
+      {
+        ...data.messages[0]!,
+        senderId: 'alex',
+        senderKind: 'person',
+        senderName: 'Alex',
+        mentions: ['review-bot'],
+      },
+      { ...data.messages[1]!, senderId: 'review-bot', senderKind: 'bot', senderName: 'Review bot' },
+    ];
+    const { markdown } = chatExportFormatter('UTC')(data);
+    expect(markdown).toContain('# 与 Alex 的聊天记录\n\n- 类型：私聊\n- 平台：fake');
+    expect(markdown).toContain('- 发言者：Alex、Review bot（Bot）');
+    expect(markdown).toContain('提及：@Review bot');
+    expect(markdown).toContain('回复：#12（Alex）');
   });
 
   it('generates a portable UTF-8 filename for long names and path characters', () => {
@@ -197,7 +223,7 @@ describe('Markdown chat export', () => {
     expect(response.body).toContain('- 消息数：151');
     expect(response.body.match(/^## #\d+/gm)).toHaveLength(151);
     expect(response.body).toContain('> 消息 1\n');
-    expect(response.body).toContain('回复：#1（用户）');
+    expect(response.body).toContain('回复：#1（Admin）');
     expect(response.body).toContain('> 消息 151\n');
     expect(store.database.db.select().from(deliveries).all()).toEqual(state);
     expect(store.cursor()).toBe(cursor);
@@ -222,7 +248,7 @@ describe('Markdown chat export', () => {
     const { app, store, create, say } = await fixture();
     const alice = create('Alice');
     const bob = create('Bob');
-    const group = store.createGroup('user', '历史群聊', [alice.id, bob.id]);
+    const group = store.createGroup('admin', '历史群聊', [alice.id, bob.id]);
     const first = say(group.id, '群消息');
     store.saveMessage(
       group.id,
