@@ -1,10 +1,10 @@
 # Isles 实现计划
 
-> 版本：0.27 · 日期：2026-10-29 · 状态：图片消息已完成验收
+> 版本：0.28 · 日期：2026-11-22 · 状态：Telegram 多平台接入 P3 自动化验收通过
 >
 > [需求](requirements.md)与[架构](architecture.md)已形成基线。本文的阶段用于组织产品开发，不要求产品里的 agent 按固定流水线工作。
 
-后续多平台接入（首个外部平台为 Telegram）的产品规则、架构与 P1–P3 阶段计划见 [多平台接入设计](multi-platform-design.md)，当前正在推进阶段 P1。
+Isles 和 Telegram 多平台接入已完成 P1–P3 自动化验收。产品规则、架构和各阶段记录见[多平台接入设计](multi-platform-design.md)。
 
 ## 1. 已确定的方向
 
@@ -48,6 +48,7 @@
 | M3 Kimi Code（本地 Web） | Kimi 原生 Web adapter、steer、子代理进度与固定 session 协作。              | 协议与浏览器回归、本机无模型协议验证见 [记录](kimi-web-acceptance.md)；此前 ACP 验收保留。                      |
 | M4 Claude CLI 接入       | 独立 adapter、固定 session、MCP、原生问答与 Codex 混合协作。               | 已接入；自动化和真实原生验收见 [记录](claude-cli-acceptance.md)。                                               |
 | M5 完整体验与长期运行    | 完善文件共享、生命周期、历史检索、备份和长时间运行体验。                   | 细分范围待讨论。                                                                                                |
+| P1–P3 多平台接入         | Core 多平台模型、Telegram Bot API 适配器、Web 多平台客户端与控制台。       | 自动化验收通过，778 项测试和 56 项 Chromium 端到端用例通过。                                                    |
 
 消息持久化、权限检查、停止和恢复从相应功能的第一阶段就实现；M5 扩展故障覆盖和体验，不用于推迟基础正确性。
 
@@ -251,7 +252,7 @@ OpenCode review 后用户授权接入 DSH，并确认复用已登录的桌面版
 - 长讨论的预算、终止规则和资源占用。
 - 更完整的重启、重复投递、进程遗留、权限变更和原生接口异常测试。
 
-Electron、多用户和跨机器执行另行规划。多平台接入按 P1–P3 推进，P1 的 Core、SQLite 基线和 Fake 平台验收见 [多平台接入设计](multi-platform-design.md#阶段-p1core-多平台模型重构与-schema-全新基线)。
+Electron、多用户和跨机器执行另行规划。多平台接入已完成 Core、Telegram 适配器、Web 客户端和控制台的自动化验收。[多平台接入设计](multi-platform-design.md)
 
 ## 9. 阶段推进方式
 

@@ -1,6 +1,6 @@
 # 多平台接入设计
 
-> 日期：2026-11-22 · 状态：已确认设计基线（首个外部平台为 Telegram，分 P1–P3 三阶段实施）
+> 日期：2026-11-22 · 状态：P1–P3 自动化验收通过（首个外部平台为 Telegram）
 >
 > 本文定义 Agent 接入多个 IM 平台后的产品模型、技术边界与分阶段实施计划。当前已交付能力见[需求](requirements.md)与[架构](architecture.md)。
 
@@ -481,3 +481,7 @@ P1 实现使用一份 SQLite 基线。基线中的 `channel_account_memberships`
   - 全仓 `pnpm check` 100% 通过。
   - `pnpm test:e2e`（含原有核心链路及新增的外部频道只读、账号添加、待处理、已读与发送状态重试浏览器测试）全部通过。
   - 支持用户填入真实 Telegram Bot Token 进行真实私聊/群聊联调验收。
+
+2026-11-22 P3 自动化验收通过。Chromium 使用真实 Isles 服务与本地模拟 Telegram Bot API，验证 Bot 账号管理、重复账号定位、Admin 验证码关联、外部私聊和群聊、会话筛选、暂停与导出、已读明细、发信失败重试、待处理定位、Agent 在线状态、执行来源筛选和注意力设置。断线用例验证 105 条新增消息跨页补齐并恢复 SSE。[P3 浏览器测试](../tests/e2e/multi-platform.spec.ts)
+
+`pnpm.cmd check` 完成格式、Lint、类型、测试和生产构建检查。使用本机 Codex CLI 启用原生协议生成用例后，778 项通过。DSH 原生沙箱和 OpenCode 的 Unix 路径用例按运行条件跳过。`pnpm.cmd test:e2e` 的 56 项 Chromium 用例全部通过，新增 4 项用例也通过生产构建预览验收。生产构建最大 JS 分块为 467.39 kB。

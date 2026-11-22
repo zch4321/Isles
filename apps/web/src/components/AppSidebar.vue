@@ -4,6 +4,8 @@ import { useQueryClient } from '@tanstack/vue-query';
 import {
   CircleAlert,
   FolderOpen,
+  Inbox,
+  Link2,
   LoaderCircle,
   Plus,
   RefreshCw,
@@ -12,12 +14,20 @@ import {
   X,
 } from '@lucide/vue';
 import { computed, ref } from 'vue';
-import { invalidateAll, useAgents, useChannels, useDirectory } from '@/api/queries';
+import {
+  invalidateAll,
+  useAgents,
+  useChannels,
+  useDirectory,
+  usePending,
+  usePlatformName,
+} from '@/api/queries';
 import ChannelListItem from './ChannelListItem.vue';
 import ConnectionStatus from './ConnectionStatus.vue';
 import IslesMark from './IslesMark.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { NativeSelect } from '@/components/ui/native-select';
 import { byActivity, directAgent, isIslesDirect, isIslesGroup } from '@/lib/channels';
 
 defineProps<{ selectedId: string }>();
@@ -26,21 +36,49 @@ defineEmits<{
   create: [kind: 'agent' | 'group'];
   bulkDelete: [kind: 'agent' | 'group'];
   workspaces: [];
+  pending: [];
+  identities: [];
 }>();
 
 const queryClient = useQueryClient();
 const agents = useAgents();
 const channels = useChannels();
 const directory = useDirectory();
+const platformName = usePlatformName();
+const pending = usePending();
+const pendingCount = computed(() => pending.data.value?.items.length ?? 0);
 
 const search = ref('');
+const platformFilter = ref('');
+const agentFilter = ref('');
+const platformIds = computed(() => [
+  'isles',
+  ...new Set(
+    channels.data.value?.channels.flatMap(({ platform }) =>
+      platform === 'isles' ? [] : [platform],
+    ),
+  ),
+]);
+const filtering = computed(() =>
+  Boolean(search.value.trim() || platformFilter.value || agentFilter.value),
+);
 function matches(channel: Channel, query: string) {
+  if (platformFilter.value && channel.platform !== platformFilter.value) return false;
+  if (
+    agentFilter.value &&
+    channel.agentId !== agentFilter.value &&
+    !channel.members.some(({ participant }) => participant.id === agentFilter.value)
+  )
+    return false;
   if (!query) return true;
   const people = channel.members.map(({ participant }) => {
     const model = directory.value.get(participant.id)?.model;
     return model ? `${participant.displayName} ${model}` : participant.displayName;
   });
-  return [channel.name, ...people].join(' ').toLowerCase().includes(query);
+  return [channel.name, platformName(channel.platform), ...people]
+    .join(' ')
+    .toLowerCase()
+    .includes(query);
 }
 const sections = computed(() => {
   const query = search.value.trim().toLowerCase();
@@ -98,8 +136,14 @@ const sections = computed(() => {
 const loading = computed(() => agents.isPending.value || channels.isPending.value);
 const error = computed(() => agents.error.value ?? channels.error.value);
 const nothingFound = computed(
-  () => Boolean(search.value.trim()) && sections.value.every((s) => !s.items.length),
+  () => filtering.value && sections.value.every((s) => !s.items.length),
 );
+
+function clearFilters() {
+  search.value = '';
+  platformFilter.value = '';
+  agentFilter.value = '';
+}
 
 const refreshing = ref(false);
 async function refresh() {
@@ -135,7 +179,7 @@ async function refresh() {
       </Button>
     </header>
 
-    <div class="px-4 pb-5">
+    <div class="space-y-2 px-4 pb-4">
       <div class="relative">
         <Search
           class="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-ink-3"
@@ -158,6 +202,28 @@ async function refresh() {
           <X class="size-3.5" />
         </button>
       </div>
+      <div class="flex gap-2">
+        <NativeSelect
+          v-if="platformIds.length > 1 || platformFilter"
+          v-model="platformFilter"
+          aria-label="按平台筛选"
+          class="min-w-0 flex-1 [&_select]:h-8 [&_select]:bg-surface [&_select]:text-xs"
+        >
+          <option value="">全部平台</option>
+          <option v-for="id in platformIds" :key="id" :value="id">{{ platformName(id) }}</option>
+        </NativeSelect>
+        <NativeSelect
+          v-if="agents.data.value?.agents.length || agentFilter"
+          v-model="agentFilter"
+          aria-label="按 Agent 筛选"
+          class="min-w-0 flex-1 [&_select]:h-8 [&_select]:bg-surface [&_select]:text-xs"
+        >
+          <option value="">全部 Agent</option>
+          <option v-for="agent in agents.data.value?.agents" :key="agent.id" :value="agent.id">
+            {{ agent.name }}
+          </option>
+        </NativeSelect>
+      </div>
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto px-2.5 pb-5">
@@ -172,13 +238,13 @@ async function refresh() {
         <LoaderCircle class="size-4 animate-spin" />正在载入…
       </div>
       <div v-else-if="nothingFound" class="px-4 py-10 text-center">
-        <h3 class="text-[13px] font-medium">没有找到相关聊天</h3>
-        <p class="mt-1 text-xs text-ink-3">试试其他名称或模型。</p>
+        <h3 class="text-[13px] font-medium">当前筛选结果为空</h3>
+        <Button variant="ghost" size="sm" class="mt-1" @click="clearFilters">清除筛选</Button>
       </div>
       <template v-else>
         <section
           v-for="section in sections"
-          v-show="!search.trim() || section.items.length"
+          v-show="!filtering || section.items.length"
           :key="section.id"
           class="mb-5 last:mb-0"
         >
@@ -214,6 +280,7 @@ async function refresh() {
               v-for="channel in section.items"
               :key="channel.id"
               :channel="channel"
+              :platform-name="platformName(channel.platform)"
               :directory="directory"
               :selected="channel.id === selectedId"
               @click="$emit('select', channel.id)"
@@ -229,6 +296,35 @@ async function refresh() {
     <footer
       class="flex shrink-0 flex-col items-start gap-2 border-t border-line px-4 py-3 text-ink-3"
     >
+      <div class="flex w-full items-center gap-1">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          class="min-w-0 flex-1 justify-start"
+          aria-label="待处理"
+          :aria-describedby="pendingCount ? 'pending-count' : undefined"
+          @click="$emit('pending')"
+        >
+          <Inbox />待处理
+          <span
+            v-if="pendingCount"
+            id="pending-count"
+            class="ml-auto rounded-full bg-attention-soft px-2 text-xs font-semibold text-attention-ink tabular-nums"
+            >{{ pendingCount }}</span
+          >
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="关联外部账号"
+          title="关联外部账号"
+          @click="$emit('identities')"
+        >
+          <Link2 />
+        </Button>
+      </div>
       <Button
         type="button"
         variant="ghost"

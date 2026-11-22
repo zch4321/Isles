@@ -1,32 +1,60 @@
 import {
+  accountConflictSchema,
+  accountSchema,
+  accountsListSchema,
+  adminIdentityListSchema,
+  adminLinkCodeSchema,
   agentDetailSchema,
   agentSchema,
+  attentionListSchema,
+  attentionSchema,
   channelDetailSchema,
   channelSchema,
   harnessStatusSchema,
   harnessDescriptorSchema,
   cliConfigurationSchema,
+  eventPageSchema,
   imageSchema,
   messagePageSchema,
   messageSchema,
   modelSchema,
+  outboundMessageSchema,
+  pendingResponseSchema,
+  platformListSchema,
   workspaceSettingsSchema,
+  type AttentionInput,
+  type CreateAccount,
   type CreateAgent,
   type CreateAgents,
   type CreateGroup,
   type QuestionAnswer,
   type SendMessage,
   type UpdateAgent,
+  type UpdateAccount,
   type UpdateChannel,
 } from '@isles/contracts';
 import { z } from 'zod';
 
 const errorSchema = z.object({ error: z.string() });
 
+export class AccountConflict extends Error {
+  constructor(
+    message: string,
+    readonly accountId: string,
+    readonly agentId: string,
+  ) {
+    super(message);
+  }
+}
+
 async function checkResponse(response: Response) {
   if (!response.ok) {
     // Proxies can answer with non-JSON bodies when the server is down.
     const body: unknown = await response.json().catch(() => undefined);
+    if (response.status === 409) {
+      const conflict = accountConflictSchema.safeParse(body).data;
+      if (conflict) throw new AccountConflict(conflict.error, conflict.accountId, conflict.agentId);
+    }
     throw new Error(
       errorSchema.safeParse(body).data?.error ?? `服务请求失败（${response.status}）`,
     );
@@ -162,3 +190,35 @@ export async function uploadImage(channelId: string, file: File) {
 }
 export const fetchOlderMessages = (channelId: string, before: number) =>
   api(`/channels/${channelId}/messages?before=${before}&limit=100`, messagePageSchema);
+export const fetchNewerMessages = (channelId: string, after: number) =>
+  api(`/channels/${channelId}/messages?after=${after}&limit=100`, messagePageSchema);
+export const fetchMessagesBySeq = (channelId: string, seqs: number[]) =>
+  api(`/channels/${channelId}/messages?seqs=${seqs.join(',')}`, messagePageSchema);
+export const fetchEvents = (after: number) => api(`/events?after=${after}`, eventPageSchema);
+
+export const fetchPlatforms = () => api('/platforms', platformListSchema);
+export const fetchAccounts = (agentId?: string) =>
+  api(agentId ? `/agents/${agentId}/accounts` : '/accounts', accountsListSchema);
+export const createAccount = (agentId: string, input: CreateAccount) =>
+  api(`/agents/${agentId}/accounts`, accountSchema, input);
+export const updateAccount = (id: string, input: UpdateAccount) =>
+  api(`/accounts/${id}`, accountSchema, input, 'PATCH');
+export const controlAccount = (id: string, action: 'enable' | 'disable') =>
+  api(`/accounts/${id}/${action}`, accountSchema, undefined, 'POST');
+export async function deleteAccount(id: string) {
+  await request(`/accounts/${id}`, undefined, 'DELETE');
+}
+
+export const fetchAdminIdentities = () => api('/admin/identities', adminIdentityListSchema);
+export const createAdminLinkCode = (platform: string) =>
+  api('/admin/link-codes', adminLinkCodeSchema, { platform });
+export async function unlinkAdminIdentity(id: string) {
+  await request(`/admin/identities/${id}`, undefined, 'DELETE');
+}
+
+export const fetchAttention = () => api('/attention', attentionListSchema);
+export const updateAttention = (channelId: string, agentId: string, input: AttentionInput) =>
+  api(`/channels/${channelId}/attention/${agentId}`, attentionSchema, input, 'PUT');
+export const retryOutbound = (channelId: string, seq: number) =>
+  api(`/channels/${channelId}/messages/${seq}/retry`, outboundMessageSchema, undefined, 'POST');
+export const fetchPending = () => api('/pending', pendingResponseSchema);

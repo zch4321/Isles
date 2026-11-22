@@ -106,6 +106,11 @@ export const accountSchema = z.object({
   updatedAt: z.string(),
 });
 export const accountsListSchema = z.object({ accounts: z.array(accountSchema) });
+export const accountConflictSchema = z.object({
+  error: z.string(),
+  accountId: accountSchema.shape.id,
+  agentId: accountSchema.shape.agentId,
+});
 export const createAccountSchema = z.object({
   platform: platformIdSchema,
   credentials: z.json(),
@@ -150,6 +155,7 @@ export const attentionSchema = z.object({
   until: z.string().nullable(),
   updatedBy: z.enum(['agent', 'admin']),
 });
+export const attentionListSchema = z.object({ attention: z.array(attentionSchema) });
 export const outboundStatusSchema = z.enum([
   'queued',
   'sending',
@@ -491,6 +497,11 @@ export const eventSchema = z.object({
     identityId: z.string().uuid().optional(),
   }),
   createdAt: z.string(),
+});
+export const eventPageSchema = z.object({
+  events: z.array(eventSchema),
+  cursor: z.number().int().nonnegative(),
+  latestCursor: z.number().int().nonnegative(),
 });
 export type Agent = z.infer<typeof agentSchema>;
 export type AgentLifecycle = z.infer<typeof agentLifecycleSchema>;

@@ -149,6 +149,22 @@ const deliveryReasons = {
 };
 const now = () => new Date().toISOString();
 
+function effectiveAttention(
+  agentId: string,
+  channelId: string,
+  row: { until: string | null; updatedBy: Attention['updatedBy'] } | null | undefined,
+  at: string,
+): Attention {
+  const until = row?.until && row.until > at ? row.until : null;
+  return {
+    agentId,
+    channelId,
+    level: until ? 'mentions' : 'all',
+    until,
+    updatedBy: row?.updatedBy ?? 'admin',
+  };
+}
+
 /** Keep complete messages within the image budget in the caller's pagination direction. */
 export function takeMessagesWithinImageBudget<T extends Pick<Message, 'images'>>(
   messages: T[],
@@ -1205,12 +1221,13 @@ export class Store {
   }
   listMessages(
     channelId: string,
-    query: { after?: number; before?: number; limit?: number } = {},
+    query: { after?: number; before?: number; seqs?: number[]; limit?: number } = {},
   ): StoredMessage[] {
     this.getChannel(channelId);
     const predicates = [eq(messages.channelId, channelId)];
     if (query.after !== undefined) predicates.push(gt(messages.seq, query.after));
     if (query.before !== undefined) predicates.push(lt(messages.seq, query.before));
+    if (query.seqs !== undefined) predicates.push(inArray(messages.seq, query.seqs));
     const recent = query.after === undefined;
     const rows = this.db
       .select()
@@ -1441,17 +1458,24 @@ export class Store {
       .from(attention)
       .where(and(eq(attention.agentId, agentId), eq(attention.channelId, channelId)))
       .get();
-    const until = row?.until && row.until > now() ? row.until : null;
-    return {
-      agentId,
-      channelId,
-      level: until ? 'mentions' : 'all',
-      until,
-      updatedBy: row?.updatedBy ?? 'admin',
-    };
+    return effectiveAttention(agentId, channelId, row, now());
   }
-  listAttention(agentId: string): Attention[] {
-    return this.listLabelChannels(agentId).map(({ id }) => this.getAttention(agentId, id));
+  listAttention(): Attention[] {
+    const at = now();
+    return this.db
+      .select({ agentId: agents.id, channelId: channels.id, setting: attention })
+      .from(channelMembers)
+      .innerJoin(channels, eq(channelMembers.channelId, channels.id))
+      .innerJoin(agents, eq(channelMembers.participantId, agents.id))
+      .leftJoin(
+        attention,
+        and(eq(attention.agentId, agents.id), eq(attention.channelId, channels.id)),
+      )
+      .where(and(ne(agents.lifecycle, 'deleted'), this.liveChannel()))
+      .all()
+      .map(({ agentId, channelId, setting }) =>
+        effectiveAttention(agentId, channelId, setting, at),
+      );
   }
   setAttention(
     agentId: string,

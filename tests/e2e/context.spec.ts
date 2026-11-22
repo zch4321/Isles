@@ -134,6 +134,30 @@ async function contextFixture(page: Page) {
       }
       if (path === '/api/health')
         return route.fulfill({ json: { status: 'ok', service: 'isles', database: 'ready' } });
+      if (path === '/api/events' && request.resourceType() !== 'eventsource')
+        return route.fulfill({ json: { events: [], cursor: 0, latestCursor: 0 } });
+      if (path === '/api/pending') return route.fulfill({ json: { items: [] } });
+      if (path === '/api/admin/identities') return route.fulfill({ json: { identities: [] } });
+      if (path === '/api/accounts' || path.endsWith('/accounts'))
+        return route.fulfill({ json: { accounts: [] } });
+      if (path === '/api/attention') return route.fulfill({ json: { attention: [] } });
+      if (path === '/api/platforms') {
+        const capabilities = {
+          reply: true,
+          mentions: true,
+          images: true,
+          markdown: true,
+          typing: true,
+        };
+        return route.fulfill({
+          json: {
+            platforms: [
+              { id: 'isles', displayName: 'Isles', identityScope: 'platform', capabilities },
+              { id: 'telegram', displayName: 'Telegram', identityScope: 'platform', capabilities },
+            ],
+          },
+        });
+      }
       if (path === '/api/workspaces')
         return route.fulfill({
           json: {
@@ -245,7 +269,9 @@ test('shows an external direct chat with its sender and membership, and keeps ch
     replyTo: null,
     mentions: [],
     createdAt: timestamp,
-    readSummary: { seen: 1, total: 1, needsAttention: 0 },
+    deliveries: [
+      { agentId, status: 'seen', mode: 'accepted', runId: null, turnId: null, steerId: null },
+    ],
   };
   fixture.channels.push({
     ...fixture.channels[0]!,
@@ -274,8 +300,8 @@ test('shows an external direct chat with its sender and membership, and keeps ch
   await expect(page.getByRole('heading', { name: '小王', level: 1 })).toBeVisible();
   const article = page.getByRole('article', { name: '小王的消息' });
   await expect(article).toContainText('外部私聊消息');
-  await expect(article).toContainText('已送达');
-  await expect(page.getByText('在 Telegram 中发言。')).toBeVisible();
+  await expect(article).toContainText('已读');
+  await expect(page.getByText('在 Telegram 中使用你的账号发言')).toBeVisible();
   await expect(page.getByRole('textbox', { name: '消息输入' })).toHaveCount(0);
   await page.getByRole('button', { name: '频道详情' }).click();
   const inspector = page.getByRole('complementary', { name: '频道详情' });

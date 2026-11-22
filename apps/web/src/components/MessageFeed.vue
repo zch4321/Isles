@@ -3,17 +3,19 @@ import {
   messageKey,
   type Agent,
   type Channel,
-  type DeliveryStatus,
+  type Delivery,
   type Message,
 } from '@isles/contracts';
 import { ArrowDown, LoaderCircle } from '@lucide/vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import GroupAvatar from './GroupAvatar.vue';
 import MessageItem from './MessageItem.vue';
+import MessageReceipt from './MessageReceipt.vue';
 import ParticipantAvatar from './ParticipantAvatar.vue';
 import { Button } from '@/components/ui/button';
 import { senderName, type Directory } from '@/lib/channels';
-import { dateLabel, deliveryLabel, deliveryLabels, formatTime, sameDay } from '@/lib/format';
+import { dateLabel, formatTime, sameDay } from '@/lib/format';
+import type { MessageFocus } from '@/lib/navigation';
 
 const props = defineProps<{
   channel: Channel;
@@ -26,62 +28,15 @@ const props = defineProps<{
   /** Members currently in a turn. */
   working: Agent[];
   inspectorOpen: boolean;
+  focusedMessage: MessageFocus | undefined;
 }>();
-const emit = defineEmits<{ openInspector: [] }>();
+const emit = defineEmits<{ openInspector: []; inspectReceipt: [delivery: Delivery] }>();
 
 const GROUP_WINDOW = 5 * 60_000;
 
 const nameOf = (message: Message) => senderName(message, props.channel);
 const excerpt = (message: Message) =>
   message.body.replace(/\s+/g, ' ').trim().slice(0, 80) || (message.images.length ? '[图片]' : '');
-
-// Highlight the receipts that still need the most attention.
-const deliveryPriority = [
-  'unknown',
-  'rejected',
-  'pending',
-  'in_flight',
-  'folded',
-  'dropped',
-  'seen',
-] as const;
-const groupLabels: Partial<Record<DeliveryStatus, string>> = {
-  unknown: '待核对',
-  rejected: '部分投递失败',
-  pending: '等待投递',
-};
-function deliveryOf(message: Message) {
-  if (props.channel.platform === 'isles' && message.senderKind !== 'admin') return undefined;
-  const deliveries = message.deliveries ?? [];
-  if (!deliveries.length) {
-    const summary = message.readSummary;
-    if (!summary?.total) return undefined;
-    if (summary.needsAttention) return { status: 'unknown' as const, label: '需要处理' };
-    return summary.seen === summary.total
-      ? { status: 'seen' as const, label: '已送达' }
-      : { status: 'pending' as const, label: '待接收' };
-  }
-  if (props.channel.kind === 'direct' && deliveries.length === 1) {
-    const delivery = deliveries[0]!;
-    return {
-      status: delivery.status,
-      mode: delivery.mode,
-      label: deliveryLabel(delivery),
-      detail: delivery.reason ?? undefined,
-    };
-  }
-  const status = deliveryPriority.find((state) =>
-    deliveries.some((delivery) => delivery.status === state),
-  );
-  if (!status) return undefined;
-  const detail = deliveries
-    .map((delivery) => {
-      const name = props.directory.get(delivery.agentId)?.name ?? 'Agent';
-      return `${name}：${deliveryLabel(delivery)}${delivery.reason ? ` · ${delivery.reason}` : ''}`;
-    })
-    .join('\n');
-  return { status, label: groupLabels[status] ?? deliveryLabels[status], detail };
-}
 
 type Entry =
   | { kind: 'date'; key: string; label: string }
@@ -198,11 +153,22 @@ async function older() {
 const highlighted = ref('');
 let highlightTimer: ReturnType<typeof setTimeout> | undefined;
 function jumpTo(id: string) {
-  document.getElementById(`message-${id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  const message = document.getElementById(`message-${id}`);
+  message?.scrollIntoView({ block: 'center' });
+  message?.focus({ preventScroll: true });
   highlighted.value = id;
   clearTimeout(highlightTimer);
   highlightTimer = setTimeout(() => (highlighted.value = ''), 1600);
 }
+watch(
+  () => props.focusedMessage,
+  async (focus) => {
+    if (!focus) return;
+    await nextTick();
+    jumpTo(messageKey({ channelId: props.channel.id, seq: focus.seq }));
+  },
+  { immediate: true },
+);
 onBeforeUnmount(() => clearTimeout(highlightTimer));
 
 const workingNames = computed(() => props.working.map((a) => a.name).join('、'));
@@ -266,17 +232,25 @@ const workingNames = computed(() => props.working.map((a) => a.name).join('、')
             <span class="h-px flex-1 bg-line" />{{ entry.label
             }}<span class="h-px flex-1 bg-line" />
           </div>
-          <p
+          <div
             v-else-if="entry.kind === 'system'"
             :id="`message-${messageKey(entry.message)}`"
             data-sender="system"
+            tabindex="-1"
             class="mx-auto my-2 max-w-md text-center text-xs leading-relaxed text-balance text-ink-3"
           >
             {{ entry.message.body }}
             <time :datetime="entry.message.createdAt" class="ml-1 tabular-nums opacity-70">{{
               formatTime(entry.message.createdAt)
             }}</time>
-          </p>
+            <MessageReceipt
+              v-if="entry.message.deliveries?.length"
+              :deliveries="entry.message.deliveries"
+              :directory="directory"
+              class="justify-center"
+              @inspect="emit('inspectReceipt', $event)"
+            />
+          </div>
           <MessageItem
             v-else
             :message="entry.message"
@@ -287,10 +261,10 @@ const workingNames = computed(() => props.working.map((a) => a.name).join('、')
             :continued="entry.continued"
             :reply="entry.reply"
             :mentions="mentionNames(entry.message)"
-            :delivery="deliveryOf(entry.message)"
+            :directory="directory"
             :highlighted="highlighted === messageKey(entry.message)"
             @jump="jumpTo"
-            @inspect="emit('openInspector')"
+            @inspect="emit('inspectReceipt', $event)"
           />
         </template>
 

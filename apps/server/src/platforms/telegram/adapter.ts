@@ -150,12 +150,19 @@ export class TelegramPlatformAdapter implements PlatformAdapter {
           sink.status('connected');
           state = 'connected';
         }
-        for (const update of updates.data.sort((a, b) => a.update_id - b.update_id)) {
-          if (signal.aborted) break;
-          if (update.update_id <= lastUpdateId) continue;
-          await processUpdate(update, context.account, transport, sink, this.log);
-          await context.writeState({ lastUpdateId: update.update_id });
-          lastUpdateId = update.update_id;
+        let committedUpdateId = lastUpdateId;
+        try {
+          for (const update of updates.data.sort((a, b) => a.update_id - b.update_id)) {
+            if (signal.aborted) break;
+            if (update.update_id <= committedUpdateId) continue;
+            await processUpdate(update, context.account, transport, sink, this.log);
+            committedUpdateId = update.update_id;
+          }
+        } finally {
+          if (committedUpdateId > lastUpdateId) {
+            await context.writeState({ lastUpdateId: committedUpdateId });
+            lastUpdateId = committedUpdateId;
+          }
         }
         backoff = this.retryDelay;
       } catch (error) {

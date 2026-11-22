@@ -16,6 +16,8 @@ import { dshBrowserAdapter } from './dsh.js';
 import { opencodeConfig } from '../../apps/server/test/opencode-fixture.js';
 import { dshConfig } from '../../apps/server/test/dsh-fixture.js';
 import { agentRoot } from '../../apps/server/src/runtime/workspace.js';
+import { NativeRpcError } from '../../apps/server/src/harness/codex/protocol.js';
+import { apiError, startTelegramMock } from '../../apps/server/test/telegram-fixture.js';
 import {
   MockHarness,
   codexAdapters,
@@ -30,12 +32,14 @@ const root = process.env.ISLES_CONFIG_FILE
   : await mkdtemp(join(tmpdir(), 'isles-e2e-'));
 if (!root.startsWith(join(tmpdir(), 'isles-')))
   throw new Error('Browser tests require a temporary config directory');
+const telegram = await startTelegramMock();
 const config = new ConfigManager({
   configFilePath: join(root, 'config.toml'),
   homeDir: root,
   environment: {
     ISLES_SERVER_PORT: process.env.ISLES_SERVER_PORT ?? '54310',
     ISLES_DSH_HOME: join(root, 'native-home'),
+    ISLES_TELEGRAM_API_BASE_URL: telegram.baseUrl,
   },
 });
 const { dataDir } = config.current;
@@ -48,14 +52,27 @@ await config.configureCliBinary('opencode', opencode.binary);
 const dsh = await dshConfig(root);
 await config.configureCliBinary('dsh', dsh.binary);
 const harness = new MockHarness();
+const startup = new Map<string, { wait: Promise<void>; release: () => void }>();
+const turnFailures = new Map<string, 'reject' | 'unknown'>();
 const tokens = new Map<string, string>();
 const factory = harness.factory;
 harness.factory = async (agent, handlers, baseUrl, connecting) => {
+  await startup.get(agent.name)?.wait;
   const token = tokens.get(agent.id) ?? randomBytes(32).toString('hex');
   tokens.set(agent.id, token);
   await mkdir(agentRoot(dataDir, agent), { recursive: true });
   await writeFile(join(agentRoot(dataDir, agent), 'isles-mcp-token'), token, { mode: 0o600 });
-  return factory(agent, handlers, baseUrl, connecting);
+  const client = await factory(agent, handlers, baseUrl, connecting);
+  const request = client.request.bind(client);
+  client.request = async (method, params) => {
+    if (method === 'turn/start') {
+      const failure = turnFailures.get(agent.id);
+      if (failure === 'reject') throw new NativeRpcError('测试原生输入拒绝');
+      if (failure === 'unknown') throw new Error('测试原生连接中断');
+    }
+    return request(method, params);
+  };
+  return client;
 };
 const app = await buildApp({
   config,
@@ -86,6 +103,60 @@ const app = await buildApp({
 });
 const browserStore: Store = app.isles.store;
 harness.useStore(app.isles.store);
+app.put<{ Body: { name: string; hold: boolean } }>('/api/__test/native/startup', ({ body }) => {
+  startup.get(body.name)?.release();
+  startup.delete(body.name);
+  if (body.hold) {
+    const gate = Promise.withResolvers<void>();
+    startup.set(body.name, { wait: gate.promise, release: gate.resolve });
+  }
+  return { ok: true };
+});
+app.put<{ Params: { id: string }; Body: { failure: 'reject' | 'unknown' | null } }>(
+  '/api/__test/native/agents/:id/turn-failure',
+  ({ params, body }) => {
+    if (body.failure) turnFailures.set(params.id, body.failure);
+    else turnFailures.delete(params.id);
+    return { ok: true };
+  },
+);
+
+type TelegramFault = {
+  disconnect?: boolean;
+  send?: { outcome: 'failed' | 'unknown'; match: string };
+};
+const telegramFaults = new Map<string, TelegramFault>();
+telegram.handlers.set('getUpdates', ({ token, res }) => {
+  if (!telegramFaults.get(token)?.disconnect) return false;
+  apiError(res, 403, '测试轮询权限待恢复');
+});
+telegram.handlers.set('sendMessage', ({ token, params, req, res }) => {
+  const fault = telegramFaults.get(token)?.send;
+  if (!fault || typeof params.text !== 'string' || !params.text.includes(fault.match)) return false;
+  if (fault.outcome === 'unknown') req.socket.destroy();
+  else apiError(res, 403, '测试发信权限待恢复');
+});
+app.put<{ Body: { token: string; profile: unknown } }>(
+  '/api/__test/telegram/profiles',
+  ({ body }) => {
+    telegram.profiles.set(body.token, body.profile);
+    return { ok: true };
+  },
+);
+app.post<{ Body: { token: string; updates: Parameters<typeof telegram.enqueue>[1][] } }>(
+  '/api/__test/telegram/updates',
+  ({ body }) => {
+    telegram.enqueue(body.token, ...body.updates);
+    return { ok: true };
+  },
+);
+app.put<{ Body: { token: string; fault: TelegramFault } }>(
+  '/api/__test/telegram/faults',
+  ({ body }) => {
+    telegramFaults.set(body.token, body.fault);
+    return { ok: true };
+  },
+);
 const backgroundScenarios = new Map<string, () => void>();
 app.post<{ Params: { id: string } }>(
   '/api/__test/agents/:id/background/finish',
@@ -275,7 +346,9 @@ harness.onSteer = async (client) => {
 };
 await app.listen({ host: config.current.host, port: config.current.port });
 const close = async () => {
+  for (const gate of startup.values()) gate.release();
   await app.close();
+  await telegram.close();
   await rm(root, { recursive: true, force: true });
 };
 process.once('SIGTERM', () => {

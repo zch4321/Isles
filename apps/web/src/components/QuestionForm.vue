@@ -41,6 +41,8 @@ function submit() {
 
 <template>
   <form
+    :id="`question-${question.id}`"
+    tabindex="-1"
     class="overflow-hidden rounded-xl border border-attention bg-surface"
     @submit.prevent="submit"
   >

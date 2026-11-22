@@ -26,13 +26,14 @@ export const channelAgents = (channel: Channel, directory: Directory) =>
 export const workingIn = (agent: Agent, channelId: string) =>
   agent.onlineStatus === 'busy' && agent.activeChannels.some((channel) => channel.id === channelId);
 
-export const platformName = (platform: string) => (platform === 'telegram' ? 'Telegram' : platform);
+export const platformName = (platform: string) =>
+  platform === 'isles' ? 'Isles' : platform === 'telegram' ? 'Telegram' : platform;
 
-export const channelLabel = (channel: ChannelRef) => {
+export const channelLabel = (channel: ChannelRef, nameOfPlatform = platformName) => {
   if (isIslesDirect(channel)) return '私聊';
   return channel.platform === 'isles'
     ? channel.name
-    : `${platformName(channel.platform)} · ${channel.name}`;
+    : `${nameOfPlatform(channel.platform)} · ${channel.name}`;
 };
 
 export const senderName = (message: Message, channel: Channel) =>

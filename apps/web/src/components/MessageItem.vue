@@ -1,28 +1,15 @@
 <script setup lang="ts">
-import {
-  messageKey,
-  type DeliveryMode,
-  type DeliveryStatus,
-  type Message,
-  type MessageImage,
-  type OutboundStatus,
-} from '@isles/contracts';
-import {
-  AtSign,
-  Ban,
-  CircleAlert,
-  Check,
-  Clock3,
-  CornerDownRight,
-  LoaderCircle,
-  SquareTerminal,
-} from '@lucide/vue';
-import { computed, ref, type Component } from 'vue';
+import { messageKey, type Delivery, type Message, type MessageImage } from '@isles/contracts';
+import { AtSign, CornerDownRight } from '@lucide/vue';
+import { computed, ref } from 'vue';
 import { imageUrl } from '@/api/isles';
 import MarkdownContent from './MarkdownContent.vue';
+import MessageOutbound from './MessageOutbound.vue';
+import MessageReceipt from './MessageReceipt.vue';
 import ParticipantAvatar from './ParticipantAvatar.vue';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { formatDateTime, formatTime } from '@/lib/format';
+import type { Directory } from '@/lib/channels';
 import { mentionSegments } from '@/lib/mentions';
 import { cn } from '@/lib/utils';
 
@@ -37,53 +24,10 @@ const props = defineProps<{
   reply: { label: string; targetId: string | undefined } | undefined;
   /** Names of the participants this message addresses. */
   mentions: string[];
-  delivery:
-    | {
-        status: DeliveryStatus;
-        label: string;
-        mode?: DeliveryMode | undefined;
-        detail?: string | undefined;
-      }
-    | undefined;
+  directory: Directory;
   highlighted: boolean;
 }>();
-defineEmits<{ jump: [id: string]; inspect: [] }>();
-
-const deliveryStyles: Record<
-  DeliveryStatus,
-  { icon: Component; class: string; spin?: boolean; hint?: string }
-> = {
-  pending: { icon: Clock3, class: 'text-st-queued' },
-  in_flight: { icon: LoaderCircle, class: 'text-st-running', spin: true },
-  seen: { icon: Check, class: 'text-ink-3' },
-  folded: { icon: Clock3, class: 'text-ink-3' },
-  dropped: { icon: Ban, class: 'text-ink-3' },
-  rejected: { icon: CircleAlert, class: 'text-st-error' },
-  unknown: {
-    icon: CircleAlert,
-    class: 'text-attention-ink',
-    hint: '投递结果待核对，请在执行记录里确认是否已送达。',
-  },
-};
-const style = computed(() => {
-  const delivery = props.delivery;
-  if (!delivery) return undefined;
-  const base = deliveryStyles[delivery.status];
-  return delivery.status === 'in_flight' && delivery.mode === 'steer'
-    ? { ...base, class: 'text-st-steering', hint: '正在向当前执行追加消息。' }
-    : base;
-});
-const title = computed(
-  () => [props.delivery?.detail, style.value?.hint].filter(Boolean).join('\n') || undefined,
-);
-const outboundLabels: Record<OutboundStatus, string> = {
-  queued: '发送中',
-  sending: '发送中',
-  retrying: '发送中',
-  sent: '已发出',
-  failed: '发送失败',
-  unknown: '需要处理',
-};
+defineEmits<{ jump: [id: string]; inspect: [delivery: Delivery] }>();
 const segments = computed(() => mentionSegments(props.message.body, props.mentions));
 const selectedImage = ref<MessageImage>();
 </script>
@@ -92,6 +36,7 @@ const selectedImage = ref<MessageImage>();
   <article
     :id="`message-${messageKey(message)}`"
     :data-sender="message.senderKind"
+    tabindex="-1"
     :aria-label="`${senderName}的消息`"
     :class="
       cn(
@@ -200,33 +145,16 @@ const selectedImage = ref<MessageImage>();
           >
         </DialogContent>
       </Dialog>
-      <div
-        v-if="delivery && style"
-        :class="cn('mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs', style.class)"
-        :title="title"
-      >
-        <component
-          :is="style.icon"
-          :class="cn('size-3.5', style.spin && 'animate-spin')"
-          aria-hidden="true"
-        />{{ delivery.label }}
-        <button
-          v-if="delivery.status === 'unknown' || delivery.status === 'rejected'"
-          type="button"
-          class="inline-flex items-center gap-1 rounded-sm border border-line-strong bg-surface px-1.5 py-0.5 font-medium text-ink hover:bg-surface-hover"
-          @click="$emit('inspect')"
-        >
-          <SquareTerminal class="size-3" aria-hidden="true" />查看执行记录
-        </button>
-      </div>
-      <p
-        v-if="message.outbound"
-        :title="message.outbound.error ?? undefined"
-        class="mt-1 text-xs"
-        :class="message.outbound.status === 'failed' ? 'text-st-error' : 'text-ink-3'"
-      >
-        {{ outboundLabels[message.outbound.status] }}
-      </p>
+      <MessageReceipt
+        v-if="message.deliveries?.length"
+        :deliveries="message.deliveries"
+        :directory="directory"
+        @inspect="$emit('inspect', $event)"
+      />
+      <MessageOutbound
+        v-if="message.outbound && message.senderKind === 'agent'"
+        :outbound="message.outbound"
+      />
     </div>
   </article>
 </template>

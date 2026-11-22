@@ -14,7 +14,7 @@ import {
   Workflow,
   Wrench,
 } from '@lucide/vue';
-import { computed, ref, type Component } from 'vue';
+import { computed, ref, watch, type Component } from 'vue';
 import {
   formatDuration,
   formatTime,
@@ -28,10 +28,18 @@ const props = defineProps<{
   run: Run;
   /** Where the merged input came from, e.g. "私聊 1 条 · 讨论组 3 条". */
   inputs: string;
+  focused: boolean;
 }>();
 
 // Runs still in progress start expanded so their activity is visible.
 const open = ref(props.run.status === 'active');
+watch(
+  () => props.focused,
+  (focused) => {
+    if (focused) open.value = true;
+  },
+  { immediate: true },
+);
 const status = computed(() => runDisplayStatus(props.run));
 const duration = computed(() =>
   props.run.finishedAt ? formatDuration(props.run.createdAt, props.run.finishedAt) : undefined,
@@ -66,6 +74,8 @@ const itemStatus = (status: string) =>
 
 <template>
   <details
+    :id="`run-${run.id}`"
+    tabindex="-1"
     data-run
     :open="open"
     class="group rounded-lg border border-line bg-surface open:border-line-strong open:shadow-1"

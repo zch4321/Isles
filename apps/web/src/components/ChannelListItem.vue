@@ -8,14 +8,18 @@ import {
   channelAgents,
   directAgent,
   lastActivity,
-  platformName,
   preview,
   workingIn,
   type Directory,
 } from '@/lib/channels';
 import { agentDisplayStatus, listTime } from '@/lib/format';
 
-const props = defineProps<{ channel: Channel; directory: Directory; selected: boolean }>();
+const props = defineProps<{
+  channel: Channel;
+  platformName: string;
+  directory: Directory;
+  selected: boolean;
+}>();
 
 const agent = computed(() => directAgent(props.channel, props.directory));
 const members = computed(() => channelAgents(props.channel, props.directory));
@@ -40,7 +44,7 @@ const summary = computed(() => {
 // Paused groups and stopped Agents both hold new messages until resumed.
 const held = computed(() =>
   agent.value
-    ? agentDisplayStatus(agent.value) === 'stopped'
+    ? agent.value.control === 'stopped'
     : props.channel.paused && !props.channel.deletedAt,
 );
 </script>
@@ -70,9 +74,11 @@ const held = computed(() =>
           class="truncate text-[13px] font-semibold text-ink group-aria-[current=true]:text-primary-ink"
           >{{ channel.name }}</span
         >
-        <span v-if="channel.platform !== 'isles'" class="shrink-0 text-[11px] text-ink-3">{{
-          platformName(channel.platform)
-        }}</span>
+        <span
+          v-if="channel.platform !== 'isles'"
+          class="shrink-0 rounded bg-surface-2 px-1.5 text-[10px] leading-4 font-semibold text-ink-2"
+          >{{ platformName }}</span
+        >
         <time class="ml-auto shrink-0 text-[11px] text-ink-3 tabular-nums">{{
           listTime(lastActivity(channel))
         }}</time>

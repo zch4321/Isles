@@ -1,14 +1,26 @@
 <script setup lang="ts">
-import type { Agent, Run } from '@isles/contracts';
+import type { Agent, AgentDetail, Run } from '@isles/contracts';
 import { useMutation, useQueryClient } from '@tanstack/vue-query';
-import { ChartPie, Check, Copy, LoaderCircle, Pencil, SquareTerminal, Trash2 } from '@lucide/vue';
-import { computed, onBeforeUnmount, ref } from 'vue';
-import { updateAgent } from '@/api/isles';
+import {
+  ArrowUpRight,
+  ChartPie,
+  Check,
+  Copy,
+  LoaderCircle,
+  Pencil,
+  Play,
+  SquareTerminal,
+  Trash2,
+} from '@lucide/vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { controlAgent, updateAgent } from '@/api/isles';
 import {
   invalidateAll,
   useChannels,
   useHarnessName,
   useHarnessCapability,
+  usePending,
+  usePlatformName,
   useWorkspaceSettings,
 } from '@/api/queries';
 import ParticipantAvatar from './ParticipantAvatar.vue';
@@ -17,17 +29,32 @@ import StatusBadge from './StatusBadge.vue';
 import EditAgentDialog from './EditAgentDialog.vue';
 import DeleteAgentDialog from './DeleteAgentDialog.vue';
 import AgentContextDialog from './AgentContextDialog.vue';
+import AgentAccounts from './AgentAccounts.vue';
+import AttentionControl from './AttentionControl.vue';
 import ExecutionAccessSetting from './ExecutionAccessSetting.vue';
 import { Button } from '@/components/ui/button';
+import { NativeSelect } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
 import { channelLabel } from '@/lib/channels';
 import { agentDisplayStatus } from '@/lib/format';
+import { focusSection, type AgentFocus } from '@/lib/navigation';
 
-const props = defineProps<{ agent: Agent; runs: Run[] | undefined }>();
-defineEmits<{ deleted: [] }>();
+const props = defineProps<{
+  agent: Agent;
+  detail: AgentDetail | undefined;
+  focus: AgentFocus | undefined;
+}>();
+const emit = defineEmits<{
+  deleted: [];
+  agent: [id: string, focus: AgentFocus];
+  channel: [id: string];
+  pending: [id: string];
+}>();
 
 const queryClient = useQueryClient();
 const channels = useChannels();
+const pending = usePending();
+const platformName = usePlatformName();
 const workspaceSettings = useWorkspaceSettings();
 const harnessName = useHarnessName(() => props.agent.harness);
 const supportsSteer = useHarnessCapability(() => props.agent.harness, 'steer');
@@ -35,7 +62,26 @@ const editOpen = ref(false);
 const deleteOpen = ref(false);
 const contextOpen = ref(false);
 const status = computed(() => agentDisplayStatus(props.agent));
-const activeChannels = computed(() => props.agent.activeChannels.map(channelLabel).join('、'));
+const activeChannels = computed(() =>
+  props.agent.activeChannels.map((channel) => channelLabel(channel, platformName)).join('、'),
+);
+const question = computed(() => props.detail?.questions[0]);
+const issue = computed(() =>
+  pending.data.value?.items.find(
+    (item) => item.agentId === props.agent.id && (item.type === 'delivery' || item.type === 'run'),
+  ),
+);
+const reason = computed(
+  () => props.agent.error ?? (issue.value && 'error' in issue.value ? issue.value.error : null),
+);
+const resume = useMutation({
+  mutationFn: () => controlAgent(props.agent.id, 'resume'),
+  onSuccess: () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['agents'] }),
+      queryClient.invalidateQueries({ queryKey: ['agent', props.agent.id] }),
+    ]),
+});
 
 const copied = ref('');
 const copyError = ref('');
@@ -82,16 +128,52 @@ const dangerFullAccess = computed({
   set: (value: boolean) => executionAccess.mutate(value),
 });
 
+const byId = computed(
+  () => new Map(channels.data.value?.channels.map((channel) => [channel.id, channel])),
+);
+const memberships = computed(() =>
+  (channels.data.value?.channels ?? []).filter(
+    (channel) =>
+      !channel.deletedAt &&
+      channel.members.some(({ participant }) => participant.id === props.agent.id),
+  ),
+);
+const runs = computed(() => props.detail?.runs);
+const channelFilter = ref('');
+const filterOptions = computed(() => [
+  ...new Set([
+    ...memberships.value.map(({ id }) => id),
+    ...(runs.value ?? []).flatMap(({ inputs }) => inputs.map(({ channelId }) => channelId)),
+  ]),
+]);
+const visibleRuns = computed(() =>
+  runs.value?.filter(
+    (run) =>
+      !channelFilter.value || run.inputs.some(({ channelId }) => channelId === channelFilter.value),
+  ),
+);
+function channelName(id: string) {
+  const channel = byId.value.get(id);
+  return channel ? channelLabel(channel, platformName) : `频道 ${id.slice(0, 8)}`;
+}
 function inputs(run: Run) {
-  const byId = new Map(channels.data.value?.channels.map((c) => [c.id, c]));
   return run.inputs
-    .map((input) => {
-      const channel = byId.get(input.channelId);
-      const name = channel ? channelLabel(channel) : '频道';
-      return `${name} ${input.messageSeqs.length} 条`;
-    })
+    .map((input) => `${channelName(input.channelId)} ${input.messageSeqs.length} 条`)
     .join(' · ');
 }
+watch(filterOptions, (options) => {
+  if (channelFilter.value && !options.includes(channelFilter.value)) channelFilter.value = '';
+});
+watch(
+  [() => props.focus, runs],
+  async ([focus, timeline], [previous, previousRuns]) => {
+    if (focus?.kind !== 'run' || !timeline || (focus === previous && previousRuns)) return;
+    channelFilter.value = '';
+    await nextTick();
+    focusSection(timeline.some(({ id }) => id === focus.id) ? `run-${focus.id}` : 'agent-runs');
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
@@ -108,10 +190,43 @@ function inputs(run: Run) {
       />
       <p class="mt-1 text-lg font-semibold break-words">{{ agent.name }}</p>
       <StatusBadge :status="status" />
-      <p v-if="activeChannels" class="text-xs break-words text-ink-3">
+      <p v-if="status === 'busy' && activeChannels" class="text-xs break-words text-st-running">
         正在处理 {{ activeChannels }}
       </p>
-      <p v-if="agent.error" class="text-xs break-words text-st-error">{{ agent.error }}</p>
+      <p v-if="reason" class="text-xs break-words text-st-error">{{ reason }}</p>
+      <div
+        v-if="status === 'needs_attention' || status === 'stopped' || status === 'waiting_for_user'"
+        class="flex flex-wrap items-center justify-center gap-2"
+      >
+        <Button
+          v-if="status === 'stopped' || (status === 'needs_attention' && agent.health === 'error')"
+          variant="outline"
+          size="xs"
+          :disabled="resume.isPending.value"
+          @click="resume.mutate()"
+        >
+          <LoaderCircle v-if="resume.isPending.value" class="animate-spin" /><Play v-else />恢复
+        </Button>
+        <Button
+          v-if="status === 'needs_attention' && (issue || agent.health !== 'error')"
+          variant="ghost"
+          size="xs"
+          @click="emit('pending', agent.id)"
+        >
+          <ArrowUpRight />查看待处理
+        </Button>
+        <Button
+          v-if="status === 'waiting_for_user' && question"
+          variant="outline"
+          size="xs"
+          @click="emit('agent', agent.id, { kind: 'question', id: question.id })"
+        >
+          <ArrowUpRight />查看问题
+        </Button>
+      </div>
+      <p v-if="resume.error.value" role="alert" class="text-xs text-st-error">
+        {{ resume.error.value.message }}
+      </p>
       <p class="text-xs break-words text-ink-3">
         {{ harnessName }} · {{ agent.model }} · {{ agent.reasoningEffort }}
       </p>
@@ -124,6 +239,40 @@ function inputs(run: Run) {
       <p v-else class="info-box mt-1 text-left text-xs">
         此 Agent 已删除，对话以只读方式保留。聊天历史、工作目录和共享文件已保留。
       </p>
+    </section>
+    <AgentAccounts
+      v-if="agent.lifecycle !== 'deleted'"
+      :agent-id="agent.id"
+      :focus-id="focus?.kind === 'account' ? focus.id : undefined"
+      @locate="(id, accountId) => emit('agent', id, { kind: 'account', id: accountId })"
+    />
+    <section
+      v-if="memberships.length"
+      class="grid gap-3 border-b border-line p-4"
+      aria-label="所在频道与注意力"
+    >
+      <h3 class="text-[13px] font-semibold">所在频道</h3>
+      <ul class="grid gap-2">
+        <li
+          v-for="channel in memberships"
+          :key="channel.id"
+          class="grid gap-1.5 rounded-lg border border-line bg-surface p-2.5"
+        >
+          <button
+            type="button"
+            class="flex items-start gap-1.5 text-left text-xs font-medium text-primary-ink underline-offset-2 hover:underline"
+            @click="emit('channel', channel.id)"
+          >
+            <span class="min-w-0 flex-1 break-words">{{ channelName(channel.id) }}</span
+            ><ArrowUpRight class="size-3.5 shrink-0" aria-hidden="true" />
+          </button>
+          <AttentionControl
+            :channel="channel"
+            :agent-id="agent.id"
+            :label="`${channelName(channel.id)} 的注意力`"
+          />
+        </li>
+      </ul>
     </section>
     <section class="border-b border-line p-4">
       <h3 class="text-[13px] font-semibold">基本信息</h3>
@@ -256,27 +405,43 @@ function inputs(run: Run) {
         {{ permission.error.value.message }}
       </p>
     </section>
-    <section class="p-4">
+    <section id="agent-runs" tabindex="-1" class="p-4">
       <div class="flex items-baseline gap-2">
         <h3 class="text-[13px] font-semibold">执行记录</h3>
-        <span v-if="runs" class="text-xs text-ink-3 tabular-nums">{{ runs.length }}</span>
+        <span v-if="visibleRuns" class="text-xs text-ink-3 tabular-nums">{{
+          visibleRuns.length
+        }}</span>
       </div>
-      <p class="mt-0.5 text-xs text-ink-3">
-        查看原生回合、后台子代理和自动唤醒的活动，显示最近 30 次。消息的送达状态独立记录。
-      </p>
-      <div v-if="!runs" class="mt-4 flex justify-center text-ink-3">
+      <p class="mt-0.5 text-xs text-ink-3">查看最近 30 次原生回合、后台子代理和自动唤醒的活动。</p>
+      <NativeSelect
+        v-if="filterOptions.length"
+        v-model="channelFilter"
+        aria-label="执行来源频道"
+        class="mt-3 [&_select]:h-8 [&_select]:bg-surface [&_select]:text-xs"
+      >
+        <option value="">全部频道</option>
+        <option v-for="id in filterOptions" :key="id" :value="id">{{ channelName(id) }}</option>
+      </NativeSelect>
+      <div v-if="!visibleRuns" class="mt-4 flex justify-center text-ink-3">
         <LoaderCircle class="size-4 animate-spin" />
       </div>
       <div
-        v-else-if="!runs.length"
+        v-else-if="!visibleRuns.length"
         class="mt-4 flex flex-col items-center rounded-lg border border-dashed border-line-strong px-4 py-8 text-center"
       >
         <SquareTerminal class="size-5 text-ink-3" aria-hidden="true" />
-        <p class="mt-2 text-[13px] font-medium">等待执行</p>
-        <p class="mt-0.5 text-xs text-ink-3">收到消息后，可以在这里查看执行过程。</p>
+        <p class="mt-2 text-[13px] font-medium">
+          {{ channelFilter ? '此频道暂无执行' : '等待执行' }}
+        </p>
       </div>
       <ol v-else class="mt-3 space-y-2">
-        <li v-for="run in runs" :key="run.id"><RunCard :run="run" :inputs="inputs(run)" /></li>
+        <li v-for="run in visibleRuns" :key="run.id">
+          <RunCard
+            :run="run"
+            :inputs="inputs(run)"
+            :focused="focus?.kind === 'run' && focus.id === run.id"
+          />
+        </li>
       </ol>
     </section>
     <EditAgentDialog v-if="agent.lifecycle !== 'deleted'" v-model:open="editOpen" :agent="agent" />

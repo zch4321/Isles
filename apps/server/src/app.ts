@@ -174,6 +174,7 @@ export async function buildApp(options: AppOptions) {
   app.get('/api/harnesses', () => ({ harnesses: runtime.harnesses.list() }));
   app.get('/api/platforms', () => ({ platforms: platforms.list() }));
   app.get<{ Reply: PendingResponse }>('/api/pending', () => ({ items: store.listPending() }));
+  app.get('/api/attention', () => ({ attention: store.listAttention() }));
   app.get('/api/workspaces', () => workspace.workspaceSettings());
   app.put('/api/workspaces', (request) =>
     runtime.configureSharedWorkspaces(
@@ -246,6 +247,20 @@ export async function buildApp(options: AppOptions) {
     if (account.agentId !== id) throw new HttpError(404, '请在该 Agent 的账号列表中选择账号');
     return account;
   };
+  app.get('/api/accounts', () => ({ accounts: accounts.list() }));
+  app.patch<{ Params: { id: string } }>('/api/accounts/:id', ({ params, body }) =>
+    accounts.update(params.id, updateAccountSchema.parse(body)),
+  );
+  app.post<{ Params: { id: string } }>('/api/accounts/:id/enable', ({ params }) =>
+    accounts.enable(params.id),
+  );
+  app.post<{ Params: { id: string } }>('/api/accounts/:id/disable', ({ params }) =>
+    accounts.disable(params.id),
+  );
+  app.delete<{ Params: { id: string } }>('/api/accounts/:id', async ({ params }, reply) => {
+    await accounts.delete(params.id);
+    return reply.code(204).send();
+  });
   app.get<{ Params: { id: string } }>('/api/agents/:id/accounts', (request) => ({
     accounts: accounts.list(request.params.id),
   }));
@@ -412,14 +427,25 @@ export async function buildApp(options: AppOptions) {
     .object({
       after: z.coerce.number().int().min(0).optional(),
       before: z.coerce.number().int().min(1).optional(),
+      seqs: z
+        .string()
+        .max(1699)
+        .transform((value) => value.split(','))
+        .pipe(z.array(z.coerce.number<string>().int().positive()).min(1).max(100))
+        .optional(),
       limit: z.coerce.number().int().min(1).max(100).default(100),
     })
-    .refine((q) => q.after === undefined || q.before === undefined, '不能同时指定 after 和 before');
+    .refine(
+      ({ after, before, seqs }) =>
+        [after, before, seqs].filter((value) => value !== undefined).length <= 1,
+      '请选择一种消息定位方式',
+    );
   app.get<{ Params: { id: string } }>('/api/channels/:id/messages', (request) => {
     const query = pageSchema.parse(request.query);
     const all = store.listMessages(request.params.id, {
       ...(query.after !== undefined ? { after: query.after } : {}),
       ...(query.before !== undefined ? { before: query.before } : {}),
+      ...(query.seqs !== undefined ? { seqs: query.seqs } : {}),
       limit: query.limit + 1,
     });
     const recent = query.after === undefined;

@@ -4,12 +4,18 @@ import { ArrowLeft, X } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import { useAgentDetail, useDirectory } from '@/api/queries';
 import { channelDetailsTitle, isIslesDirect } from '@/lib/channels';
+import type { AgentFocus } from '@/lib/navigation';
 import AgentDetails from './AgentDetails.vue';
 import GroupDetails from './GroupDetails.vue';
 import { Button } from '@/components/ui/button';
 
-const props = defineProps<{ channel: Channel }>();
-defineEmits<{ close: [] }>();
+const props = defineProps<{ channel: Channel; agentFocus: AgentFocus | undefined }>();
+defineEmits<{
+  close: [];
+  agent: [id: string, focus: AgentFocus];
+  channel: [id: string];
+  pending: [id: string];
+}>();
 
 const directory = useDirectory();
 // A member can be opened for its own details and execution records.
@@ -79,8 +85,12 @@ const title = computed(() => (member.value && agent.value?.name) || channelTitle
           v-if="agent"
           :key="agent.id"
           :agent="agent"
-          :runs="detail.data.value?.runs"
+          :detail="detail.data.value"
+          :focus="agentFocus"
           @deleted="member = null"
+          @agent="(id, focus) => $emit('agent', id, focus)"
+          @channel="$emit('channel', $event)"
+          @pending="$emit('pending', $event)"
         />
         <GroupDetails
           v-else-if="!isIslesDirect(channel)"

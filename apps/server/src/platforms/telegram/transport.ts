@@ -51,11 +51,12 @@ export class TelegramApiError extends Error {
     readonly code: number,
     description = '',
     retryAfter?: number,
+    method?: Method,
   ) {
     // Telegram and proxies can reflect request URLs in responses. Match known errors
     // for guidance and carry only locally defined text across this boundary.
     const issue = code === 400 ? badRequestIssue(description) : undefined;
-    super(apiErrorMessage(code, description, issue));
+    super(apiErrorMessage(code, description, issue, method));
     this.issue = issue;
     this.retryAfterMs =
       retryAfter === undefined ? undefined : Math.min(maxTimerDelay, retryAfter * 1000);
@@ -86,12 +87,19 @@ function badRequestIssue(description: string) {
     return 'reply';
 }
 
-function apiErrorMessage(code: number, description: string, issue: TelegramApiError['issue']) {
+function apiErrorMessage(
+  code: number,
+  description: string,
+  issue: TelegramApiError['issue'],
+  method?: Method,
+) {
   if (code === 401 || code === 404) return 'Telegram Bot Token 无效，请更新凭据';
   if (code === 409) return 'Telegram Bot 已在其他位置接收消息，请停止另一处轮询或移除 Webhook';
   if (code === 407) return 'Telegram 代理认证失败，请检查代理配置';
   if (code === 429) return 'Telegram 请求过于频繁，请稍后重试';
   if (code >= 500) return 'Telegram 服务暂时不可用，请稍后重试';
+  if (code === 403 && method === 'getUpdates')
+    return 'Telegram 接收消息失败，请检查 Bot 的访问权限';
   if (code === 403 && /blocked by the user/i.test(description))
     return '用户已屏蔽 Bot，请解除屏蔽后重试';
   if (code === 403 && /kicked|not a member/i.test(description))
@@ -191,6 +199,7 @@ export class TelegramTransport {
             success ? (envelope?.error_code ?? 400) : status,
             envelope?.description,
             envelope?.parameters?.retry_after,
+            method,
           );
         if (!envelope) throw new TelegramTransportError(true, 'Telegram 返回了无效的响应');
         return envelope.result;

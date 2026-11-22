@@ -1,17 +1,23 @@
 <script setup lang="ts">
-import { messageKey, type Message, type QuestionAnswer } from '@isles/contracts';
+import type { Delivery, QuestionAnswer } from '@isles/contracts';
 import { useMutation, useQueryClient } from '@tanstack/vue-query';
-import { CircleAlert, Clock3, LoaderCircle, Pause, RefreshCw, X } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import { CircleAlert, Clock3, Link2, LoaderCircle, Pause, RefreshCw, X } from '@lucide/vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import {
   answerQuestion,
   controlAgent,
   downloadChat,
-  fetchOlderMessages,
   sendMessage,
   updateChannel,
 } from '@/api/isles';
-import { invalidateAll, useAgents, useChannelDetail, useDirectory } from '@/api/queries';
+import {
+  invalidateAll,
+  useAdminIdentities,
+  useAgents,
+  useChannelDetail,
+  useDirectory,
+  usePlatformName,
+} from '@/api/queries';
 import ConversationHeader from './ConversationHeader.vue';
 import MessageComposer from './MessageComposer.vue';
 import MessageFeed from './MessageFeed.vue';
@@ -26,19 +32,35 @@ import {
   settle,
   useDraft,
 } from '@/composables/useDraft';
-import { channelAgents, directAgent, isIslesDirect, platformName, workingIn } from '@/lib/channels';
+import { useChannelMessages } from '@/composables/useChannelMessages';
+import type { SubscribeToMessages } from '@/composables/useEventStream';
+import { channelAgents, directAgent, isIslesDirect, workingIn } from '@/lib/channels';
 import { errorMessage } from '@/lib/format';
 import { findMentions } from '@/lib/mentions';
+import { focusSection, type AgentFocus, type MessageFocus } from '@/lib/navigation';
 
-const PAGE_SIZE = 100;
-
-const props = defineProps<{ channelId: string; inspectorOpen: boolean }>();
-const emit = defineEmits<{ back: []; toggleInspector: []; openInspector: [] }>();
+const props = defineProps<{
+  channelId: string;
+  inspectorOpen: boolean;
+  subscribeToMessages: SubscribeToMessages;
+  agentFocus: AgentFocus | undefined;
+  messageFocus: MessageFocus | undefined;
+}>();
+const emit = defineEmits<{
+  back: [];
+  toggleInspector: [];
+  openInspector: [];
+  agent: [id: string, focus?: AgentFocus];
+  pending: [id?: string];
+  identities: [platform: string];
+}>();
 
 const queryClient = useQueryClient();
 const detail = useChannelDetail(() => props.channelId);
 const agents = useAgents();
 const directory = useDirectory();
+const platformName = usePlatformName();
+const identities = useAdminIdentities();
 const channel = computed(() => detail.data.value?.channel);
 const agent = computed(() => channel.value && directAgent(channel.value, directory.value));
 const members = computed(() =>
@@ -55,33 +77,61 @@ const questions = computed(() => detail.data.value?.questions ?? []);
 const working = computed(() =>
   members.value.filter((member) => workingIn(member, props.channelId)),
 );
+const externalMembers = computed(() =>
+  members.value.filter(({ lifecycle }) => lifecycle !== 'deleted'),
+);
+const linked = computed(() =>
+  identities.data.value?.identities.some(
+    (identity) =>
+      identity.platform === channel.value?.platform &&
+      (identity.accountId === null ||
+        channel.value?.members.some(({ accountId }) => accountId === identity.accountId)),
+  ),
+);
 
-// The detail snapshot carries the latest page; older pages are merged in on demand.
-const older = ref<Message[]>([]);
-const olderExhausted = ref(false);
-const messages = computed(() => {
-  const merged = new Map(
-    [...older.value, ...(detail.data.value?.messages ?? [])].map((message) => [
-      messageKey(message),
-      message,
-    ]),
-  );
-  return [...merged.values()].sort((a, b) => a.seq - b.seq);
-});
-const hasOlder = computed(() => !olderExhausted.value && (messages.value[0]?.seq ?? 1) > 1);
+const history = useChannelMessages(props.channelId, detail.data, props.subscribeToMessages);
+const { messages, hasOlder } = history;
 async function loadOlder() {
-  const first = messages.value[0];
-  if (!first) return;
   try {
-    const page = await fetchOlderMessages(props.channelId, first.seq);
-    older.value = [...page.messages, ...older.value];
-    olderExhausted.value = page.messages.length < PAGE_SIZE;
+    await history.loadOlder();
   } catch (error) {
     actionError.value = errorMessage(error);
   }
 }
 
 const actionError = ref('');
+const syncError = computed(() => history.error.value && '消息同步中断，正在重新连接。');
+const focusedMessage = ref<MessageFocus>();
+watch(
+  [() => props.messageFocus, ready],
+  async ([focus, available], _old, onCleanup) => {
+    if (!focus || !available) return;
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    try {
+      if ((await history.locate(focus.seq)) && current) focusedMessage.value = focus;
+    } catch (error) {
+      if (current) actionError.value = errorMessage(error);
+    }
+  },
+  { immediate: true },
+);
+watch(
+  [() => props.agentFocus, questions],
+  async ([focus, active]) => {
+    if (focus?.kind !== 'question' || !active.some(({ id }) => id === focus.id)) return;
+    await nextTick();
+    focusSection(`question-${focus.id}`);
+  },
+  { immediate: true },
+);
+
+function inspectReceipt(delivery: Delivery) {
+  if (delivery.runId) emit('agent', delivery.agentId, { kind: 'run', id: delivery.runId });
+  else emit('pending', delivery.agentId);
+}
 const mutationHandlers = {
   onMutate: () => {
     actionError.value = '';
@@ -89,20 +139,29 @@ const mutationHandlers = {
   onError: (error: unknown) => {
     actionError.value = errorMessage(error);
   },
-  onSettled: () => invalidateAll(queryClient),
 };
 const control = useMutation({
   mutationFn: (action: 'stop' | 'resume') => controlAgent(agent.value!.id, action),
   ...mutationHandlers,
+  onSuccess: (current) =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['agents'] }),
+      queryClient.invalidateQueries({ queryKey: ['agent', current.id] }),
+    ]),
 });
 const pause = useMutation({
   mutationFn: (paused: boolean) => updateChannel(props.channelId, { paused }),
   ...mutationHandlers,
+  onSuccess: () => {
+    history.append();
+    void detail.refetch();
+  },
 });
 const answer = useMutation({
   mutationFn: (input: { agentId: string; questionId: string; answers: QuestionAnswer }) =>
     answerQuestion(input.agentId, input.questionId, input.answers),
   ...mutationHandlers,
+  onSuccess: () => detail.refetch(),
 });
 const exporting = useMutation({
   mutationFn: (channelId: string) => downloadChat(channelId),
@@ -130,6 +189,7 @@ async function submit() {
   current.sendError = '';
   try {
     await sendMessage(id, { ...input, ...(mentions && { mentions }) });
+    history.append();
     settle(id, input.clientId);
     // Remove only the snapshot sent; new text and images stay in this conversation's draft.
     clearSubmitted(id, body, keys);
@@ -137,7 +197,6 @@ async function submit() {
     current.sendError = errorMessage(error);
   } finally {
     current.sending = false;
-    void invalidateAll(queryClient);
   }
 }
 
@@ -152,7 +211,7 @@ const placeholder = computed(() => {
 });
 const notice = computed(() => {
   if (agent.value?.lifecycle === 'deleted')
-    return { held: true, text: 'Agent 已删除，聊天历史和工作文件已保留。当前对话仅供查看。' };
+    return { held: true, text: 'Agent 已删除，聊天历史和工作文件已保留。' };
   if (channel.value?.deletedAt)
     return {
       held: true,
@@ -161,10 +220,8 @@ const notice = computed(() => {
           ? '群聊已删除，聊天历史和工作文件已保留。'
           : '频道已归档，聊天历史可查看。',
     };
-  if (channel.value && channel.value.platform !== 'isles')
-    return { held: true, text: `在 ${platformName(channel.value.platform)} 中发言。` };
   if (channel.value?.paused)
-    return { held: true, text: '讨论已暂停：新消息会保存，继续后汇总剩余未读。' };
+    return { held: true, text: '讨论已暂停。新消息继续保存，恢复后处理。' };
   const current = agent.value;
   if (!current) return undefined;
   const deliveries = messages.value.flatMap((message) =>
@@ -231,8 +288,10 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
         :has-older="hasOlder"
         :load-older="loadOlder"
         :working="working"
+        :focused-message="focusedMessage"
         :inspector-open="inspectorOpen"
         @open-inspector="emit('openInspector')"
+        @inspect-receipt="inspectReceipt"
       />
       <div
         class="mx-auto w-full max-w-[816px] shrink-0 space-y-3 px-3 pt-2 pb-4 sm:px-6 lg:px-7 lg:pb-5"
@@ -253,6 +312,7 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
             <X />
           </Button>
         </div>
+        <p v-if="syncError" role="status" class="text-xs text-st-error">{{ syncError }}</p>
         <section
           v-if="questions.length && canSend"
           aria-label="等待回答的问题"
@@ -290,6 +350,38 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
           @remove-image="removeImage(channelId, $event)"
           @retry-image="retryImage(channelId, $event)"
         />
+        <div
+          v-else-if="channel.platform !== 'isles' && !channel.deletedAt"
+          class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line bg-surface-2 px-3 py-2.5 sm:px-4"
+          aria-label="外部频道发言方式"
+        >
+          <p class="min-w-0 flex-1 text-xs leading-relaxed text-ink-2">
+            在 {{ platformName(channel.platform) }} 中使用你的账号发言<template
+              v-if="externalMembers.length"
+              >，或在私聊中交代
+              <template v-for="(member, index) in externalMembers" :key="member.id"
+                ><template v-if="index">、</template
+                ><button
+                  type="button"
+                  :aria-label="`与 ${member.name} 在 Isles 私聊`"
+                  class="font-medium text-primary-ink underline-offset-2 hover:underline focus-visible:underline"
+                  @click="emit('agent', member.id)"
+                >
+                  {{ member.name }}
+                </button></template
+              ></template
+            >。
+          </p>
+          <Button
+            v-if="!linked && !identities.isPending.value"
+            variant="outline"
+            size="xs"
+            class="shrink-0"
+            @click="emit('identities', channel.platform)"
+          >
+            <Link2 />关联我的账号
+          </Button>
+        </div>
       </div>
     </template>
 

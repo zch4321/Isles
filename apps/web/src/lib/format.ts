@@ -1,7 +1,6 @@
 import type {
   Agent,
   AgentOnlineStatus,
-  Delivery,
   DeliveryStatus,
   Run,
   RunPhase,
@@ -27,18 +26,11 @@ export const agentStatusLabels: Record<AgentDisplayStatus, string> = {
   deleted: '已删除',
 };
 
-export const deliveryLabels: Record<DeliveryStatus, string> = {
-  pending: '排队中',
-  in_flight: '投递中',
-  seen: '已送达',
-  folded: '已折叠',
-  dropped: '已取消',
-  rejected: '投递失败',
-  unknown: '待核对',
-};
-
-export const deliveryLabel = ({ status, mode }: Delivery) =>
-  status === 'seen' && mode === 'mcp' ? '已通过 MCP 接收' : deliveryLabels[status];
+export function receiptLabel(status: DeliveryStatus) {
+  if (status === 'seen') return '已读';
+  if (status === 'rejected' || status === 'unknown') return '需处理';
+  return '未读';
+}
 
 export const runStatusLabels: Record<RunDisplayStatus, string> = {
   starting: '启动中',

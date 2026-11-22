@@ -9,10 +9,11 @@ import { useMutation, useQueryClient } from '@tanstack/vue-query';
 import { LoaderCircle, Trash2, UserMinus, UserPlus } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import { removeMember, updateChannel } from '@/api/isles';
-import { invalidateAll } from '@/api/queries';
+import { invalidateAll, useAccounts, usePlatformName } from '@/api/queries';
 import GroupDialog from './GroupDialog.vue';
 import DeleteGroupDialog from './DeleteGroupDialog.vue';
 import ParticipantAvatar from './ParticipantAvatar.vue';
+import AttentionControl from './AttentionControl.vue';
 import WorkspacePathEditor from './WorkspacePathEditor.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,11 +24,18 @@ const props = defineProps<{ channel: Channel; directory: Directory }>();
 defineEmits<{ inspect: [agentId: string] }>();
 
 const queryClient = useQueryClient();
+const accounts = useAccounts();
+const platformName = usePlatformName();
+const external = computed(() => props.channel.platform !== 'isles');
+const byAccount = computed(
+  () => new Map(accounts.data.value?.accounts.map((account) => [account.id, account])),
+);
 const editable = computed(() => canManageGroup(props.channel));
 const members = computed(() =>
-  props.channel.members.map(({ participant }) => ({
+  props.channel.members.map(({ participant, accountId }) => ({
     participant,
     agent: participant.kind === 'agent' ? props.directory.get(participant.id) : undefined,
+    account: accountId ? byAccount.value.get(accountId) : undefined,
   })),
 );
 const participantLabels: Record<ParticipantKind, string> = {
@@ -133,7 +141,11 @@ const error = computed(() => rename.error.value?.message ?? remove.error.value?.
         </div>
       </form>
       <dl class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-3 text-sm">
-        <dt class="text-ink-3">讨论</dt>
+        <template v-if="external">
+          <dt class="text-ink-3">平台</dt>
+          <dd>{{ platformName(channel.platform) }}</dd>
+        </template>
+        <dt class="text-ink-3">状态</dt>
         <dd class="min-w-0">
           {{
             channel.deletedAt
@@ -198,47 +210,64 @@ const error = computed(() => rename.error.value?.message ?? remove.error.value?.
       </p>
       <ul class="mt-3 grid gap-0.5" :aria-label="channel.kind === 'group' ? '群成员' : '频道成员'">
         <li
-          v-for="{ participant, agent } in members"
+          v-for="{ participant, agent, account } in members"
           :key="participant.id"
-          class="group flex items-center rounded-md transition-colors hover:bg-surface-hover focus-within:bg-surface-hover"
+          class="group rounded-md transition-colors hover:bg-surface-hover focus-within:bg-surface-hover"
         >
-          <component
-            :is="agent ? 'button' : 'div'"
-            :type="agent ? 'button' : undefined"
-            class="flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-1.5 text-left"
-            :aria-label="agent ? `查看 ${participant.displayName} 的详情` : undefined"
-            @click="agent && $emit('inspect', agent.id)"
-          >
-            <ParticipantAvatar
-              :name="participant.displayName"
-              :identity="participant.kind === 'admin' ? undefined : participant.id"
-              :status="agent && agentDisplayStatus(agent)"
-            />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-[13px] font-medium">{{
-                participant.displayName
-              }}</span>
-              <span class="block truncate text-xs text-ink-3">
-                {{
-                  agent
-                    ? `${agentStatusLabels[agentDisplayStatus(agent)]} · ${agent.model}`
-                    : participantLabels[participant.kind]
-                }}
+          <div class="flex items-center">
+            <component
+              :is="agent ? 'button' : 'div'"
+              :type="agent ? 'button' : undefined"
+              class="flex min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-1.5 text-left"
+              :aria-label="agent ? `查看 ${participant.displayName} 的详情` : undefined"
+              @click="agent && $emit('inspect', agent.id)"
+            >
+              <ParticipantAvatar
+                :name="participant.displayName"
+                :identity="participant.kind === 'admin' ? undefined : participant.id"
+                :status="agent && agentDisplayStatus(agent)"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-[13px] font-medium">{{
+                  participant.displayName
+                }}</span>
+                <span class="block truncate text-xs text-ink-3">
+                  {{
+                    agent
+                      ? `${agentStatusLabels[agentDisplayStatus(agent)]} · ${agent.model}`
+                      : participantLabels[participant.kind]
+                  }}
+                </span>
+                <span
+                  v-if="external && account"
+                  class="block truncate text-xs text-ink-3"
+                  :title="account.displayName"
+                >
+                  {{ account.displayName
+                  }}<template v-if="account.username"> · @{{ account.username }}</template>
+                </span>
               </span>
-            </span>
-          </component>
-          <Button
-            v-if="editable && agent"
-            variant="ghost"
-            size="icon-sm"
-            class="mr-1 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-destructive focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-            :aria-label="`将 ${participant.displayName} 移出群聊`"
-            :title="`将 ${participant.displayName} 移出群聊`"
-            :disabled="remove.isPending.value"
-            @click="remove.mutate(agent.id)"
-          >
-            <UserMinus />
-          </Button>
+            </component>
+            <Button
+              v-if="editable && agent"
+              variant="ghost"
+              size="icon-sm"
+              class="mr-1 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-destructive focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+              :aria-label="`将 ${participant.displayName} 移出群聊`"
+              :title="`将 ${participant.displayName} 移出群聊`"
+              :disabled="remove.isPending.value"
+              @click="remove.mutate(agent.id)"
+            >
+              <UserMinus />
+            </Button>
+          </div>
+          <AttentionControl
+            v-if="external && agent && channel.kind === 'group'"
+            :channel="channel"
+            :agent-id="agent.id"
+            :label="`${agent.name} 的注意力`"
+            class="mx-2 mt-0.5 mb-2"
+          />
         </li>
       </ul>
       <p

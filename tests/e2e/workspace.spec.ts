@@ -80,7 +80,7 @@ test('keeps delivered messages independent of background activities and autonomo
       ]),
     );
   await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
-  await expect(page.locator('[data-sender="admin"]').last()).toContainText('已送达');
+  await expect(page.locator('[data-sender="admin"]').last()).toContainText('已读');
   expect((await page.request.post(`/api/__test/agents/${agent.id}/background/finish`)).ok()).toBe(
     true,
   );
@@ -425,7 +425,7 @@ test('creates an Agent, publishes MCP replies, persists reload and handles stop/
   await page.getByRole('button', { name: '停止 Agent' }).click();
   await expect(page.getByTestId('agent-status')).toHaveText('已停止');
   await send(page, '停止时排队');
-  await expect(page.locator('[data-sender="admin"]').last()).toContainText('排队中');
+  await expect(page.locator('[data-sender="admin"]').last()).toContainText('未读');
   await page.reload();
   await expect(page.getByTestId('agent-status')).toHaveText('已停止');
   await page.getByRole('button', { name: '恢复 Agent' }).click();
@@ -580,7 +580,7 @@ test('navigates mobile chats, searches contacts and keeps drafts and IME input i
   await page.getByRole('button', { name: '返回聊天列表' }).click();
   const search = page.getByRole('textbox', { name: '搜索聊天' });
   await search.fill('找不到的名称');
-  await expect(page.getByRole('heading', { name: '没有找到相关聊天' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '当前筛选结果为空' })).toBeVisible();
   await search.fill('第二个');
   await expect(contacts.getByRole('button')).toHaveCount(1);
   await page.getByRole('button', { name: '清除搜索' }).click();
@@ -639,7 +639,7 @@ test('runs a group discussion with mentions, pause and member management', async
   await page.getByRole('button', { name: '暂停讨论' }).click();
   await expect(page.getByTestId('group-status')).toHaveText('已暂停');
   await send(page, '暂停期间的消息');
-  await expect(page.getByText('讨论已暂停：新消息会保存')).toBeVisible();
+  await expect(page.getByText('讨论已暂停。新消息继续保存')).toBeVisible();
   await page.waitForTimeout(1_000);
   await expect(replies).toHaveCount(2);
   await page.getByRole('button', { name: '继续讨论' }).click();
@@ -677,19 +677,19 @@ test('receives busy input through MCP without creating another native turn or le
   await expect(page.getByText(`${agent.name} 需要你的回答`)).toBeVisible();
   await send(page, '执行中的更新');
   const message = page.locator('[data-sender="admin"]').last();
-  await expect(message).toContainText('排队中');
+  await expect(message).toContainText('未读');
   await page.getByRole('radio', { name: /^继续/ }).check();
   await page.getByRole('button', { name: '提交回答' }).click();
   const replies = page.locator('[data-sender="agent"]');
   await expect(replies).toHaveCount(2);
   await expect(replies.last()).toContainText('MCP 回复：执行中的更新');
   await expect(page.getByTestId('agent-status')).toHaveText('空闲');
-  await expect(message).not.toContainText('排队中');
+  await expect(message).toContainText('已读');
   await page.getByRole('button', { name: 'Agent 详情', exact: true }).click();
   await expect(page.getByTestId('inspector').locator('details[data-run]')).toHaveCount(1);
   await page.reload();
   await expect(replies).toHaveCount(2);
-  await expect(message).not.toContainText('排队中');
+  await expect(message).toContainText('已读');
 });
 
 test('shows a recoverable connection error instead of a connected state', async ({ page }) => {
@@ -1257,7 +1257,8 @@ test('appends busy input through steer and displays pending delivery without sta
   const message = page
     .getByRole('article', { name: '你的消息', exact: true })
     .filter({ hasText: '忙碌中的追加消息' });
-  await expect(message).toContainText('投递中');
+  await expect(message).toContainText('未读');
+  await expect(page.getByText('条消息正在投递到当前执行')).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath('steer-pending.png'),
     fullPage: true,
@@ -1423,7 +1424,8 @@ test('steers Claude busy input through the Web in the original run and persists 
     page
       .getByRole('article', { name: '你的消息', exact: true })
       .filter({ hasText: 'Claude 当前执行中的补充指令' }),
-  ).toContainText('投递中');
+  ).toContainText('未读');
+  await expect(page.getByText('条消息正在投递到当前执行')).toBeVisible();
   await expect(page.locator('[data-sender="agent"]').last()).toContainText(
     'Claude MCP 回复：Claude 当前执行中的补充指令',
   );
@@ -1853,7 +1855,8 @@ test('steers DSH busy input in its original native execution through the Web', a
     await send(page, 'DSH 忙碌追加消息');
     await expect(
       page.locator('[data-sender="admin"]').filter({ hasText: 'DSH 忙碌追加消息' }),
-    ).toContainText('投递中');
+    ).toContainText('未读');
+    await expect(page.getByText('条消息正在投递到当前执行')).toBeVisible();
     await expect(page.locator('[data-sender="agent"]').last()).toContainText(
       'DSH MCP 回复：DSH 忙碌追加消息',
     );

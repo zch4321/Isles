@@ -19,13 +19,13 @@ import {
   DropdownMenuRoot,
   DropdownMenuTrigger,
 } from 'reka-ui';
-import { useHarnessName } from '@/api/queries';
+import { useHarnessName, usePlatformName } from '@/api/queries';
 import GroupAvatar from './GroupAvatar.vue';
 import ParticipantAvatar from './ParticipantAvatar.vue';
 import StatusBadge from './StatusBadge.vue';
 import AgentContextDialog from './AgentContextDialog.vue';
 import { Button } from '@/components/ui/button';
-import { canManageGroup, channelDetailsTitle, platformName, workingIn } from '@/lib/channels';
+import { channelDetailsTitle, channelLabel, workingIn } from '@/lib/channels';
 import { agentDisplayStatus } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -51,12 +51,16 @@ defineEmits<{
 const canResume = computed(
   () => props.agent?.control === 'stopped' || props.agent?.health === 'error',
 );
-const canPause = computed(() => canManageGroup(props.channel));
+const canPause = computed(() => !props.channel.deletedAt);
 const running = computed(
   () => props.members.filter((member) => workingIn(member, props.channel.id)).length,
 );
 const inspectorTitle = computed(() => channelDetailsTitle(props.channel));
 const harnessName = useHarnessName(() => props.agent?.harness ?? '');
+const platformName = usePlatformName();
+const active = computed(() =>
+  props.agent?.activeChannels.map((channel) => channelLabel(channel, platformName)).join('、'),
+);
 const contextOpen = ref(false);
 </script>
 
@@ -84,6 +88,9 @@ const contextOpen = ref(false);
         </div>
         <p class="mt-1 truncate font-mono text-[11px] text-ink-3">
           {{ harnessName }} · {{ agent.model }} · {{ agent.reasoningEffort }}
+        </p>
+        <p v-if="active" :title="active" class="mt-0.5 truncate text-[11px] text-st-running">
+          正在处理 {{ active }}
         </p>
       </div>
       <Button
@@ -222,6 +229,16 @@ const contextOpen = ref(false);
           :side-offset="6"
           class="z-50 min-w-44 rounded-lg border border-line bg-popover p-1.5 text-popover-foreground shadow-3"
         >
+          <DropdownMenuItem
+            v-if="agent && agent.lifecycle !== 'deleted'"
+            class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-[13px] outline-none data-highlighted:bg-surface-hover"
+            :disabled="controlPending"
+            @select="channel.paused ? $emit('continue') : $emit('pause')"
+          >
+            <Play v-if="channel.paused" class="size-4" /><Pause v-else class="size-4" />{{
+              channel.paused ? '恢复频道' : '暂停频道'
+            }}
+          </DropdownMenuItem>
           <DropdownMenuItem
             class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-[13px] outline-none data-highlighted:bg-surface-hover data-highlighted:text-ink"
             @select="$emit('export')"

@@ -25,11 +25,10 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, request } from 'node:http';
 import { createConnection, createServer as createTcpServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as wait } from 'node:timers/promises';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
@@ -39,6 +38,13 @@ import { TelegramPlatformAdapter } from '../src/platforms/telegram/adapter.js';
 import type { InboundSink, OutboundJob, PlatformAdapter } from '../src/platforms/types.js';
 import { agentRoot } from '../src/runtime/workspace.js';
 import { MockHarness, codexAdapters, testCatalog, testConfig } from './helpers.js';
+import {
+  apiError,
+  apiResult,
+  listen,
+  startTelegramMock,
+  type MockTelegram,
+} from './telegram-fixture.js';
 
 const tokenA = '101:bot-one-secret';
 const tokenB = '102:bot-two-secret';
@@ -50,122 +56,13 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-interface BotCall {
-  method: string;
-  token: string;
-  params: Record<string, unknown>;
-  form?: FormData;
-  at: number;
-  req: IncomingMessage;
-  res: ServerResponse;
-}
-
-function apiResult(res: ServerResponse, result: unknown) {
-  res.setHeader('Content-Type', 'application/json').end(JSON.stringify({ ok: true, result }));
-}
-
-function apiError(res: ServerResponse, status: number, description: string, retryAfter?: number) {
-  res.writeHead(status, { 'Content-Type': 'application/json' }).end(
-    JSON.stringify({
-      ok: false,
-      error_code: status,
-      description,
-      ...(retryAfter !== undefined && { parameters: { retry_after: retryAfter } }),
-    }),
-  );
-}
-
-async function listen(
-  server: ReturnType<typeof createServer> | ReturnType<typeof createTcpServer>,
-) {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  if (!address || typeof address !== 'object') throw new Error('Missing test address');
-  return address.port;
-}
-
 async function mockTelegram() {
-  const calls: BotCall[] = [];
-  const updates = new Map<string, { update_id: number }[]>();
-  const handlers = new Map<string, (call: BotCall) => unknown>();
-  const profiles = new Map<string, unknown>([
-    [tokenA, { id: 101, is_bot: true, first_name: 'Bot A', username: 'first_bot' }],
-    [tokenB, { id: 102, is_bot: true, first_name: 'Bot B', username: 'second_bot' }],
-  ]);
-  let sentId = 1000;
-  const handle = async (req: IncomingMessage, res: ServerResponse) => {
-    const route = /^\/bot-api\/(file\/)?bot([^/]+)\/(.+)$/.exec(req.url ?? '');
-    if (!route) return apiError(res, 404, 'Unknown route');
-    const [, file, token, action] = route;
-    const method = file ? 'download' : action!;
-    const headers = req.headers['content-type'];
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const body = Buffer.concat(chunks);
-    const form = headers?.startsWith('multipart/form-data')
-      ? await new Response(new Uint8Array(body), {
-          headers: { 'Content-Type': headers },
-        }).formData()
-      : undefined;
-    const params = form
-      ? Object.fromEntries([...form].filter(([, value]) => typeof value === 'string'))
-      : ((body.length ? JSON.parse(body.toString('utf8')) : {}) as Record<string, unknown>);
-    const call = { method, token: token!, params, ...(form && { form }), at: Date.now(), req, res };
-    calls.push(call);
-    const handler = handlers.get(method);
-    if (handler && (await handler(call)) !== false) return;
-    if (method === 'getMe') {
-      const profile = profiles.get(token!);
-      if (profile) apiResult(res, profile);
-      else apiError(res, 401, `Unauthorized ${req.url} ${encodeURIComponent(token!)}`);
-    } else if (method === 'getUpdates') {
-      await wait(25);
-      if (!res.destroyed)
-        apiResult(
-          res,
-          (updates.get(token!) ?? []).filter(({ update_id }) => update_id >= Number(params.offset)),
-        );
-    } else if (method === 'sendChatAction') apiResult(res, true);
-    else if (method === 'sendMediaGroup') {
-      const media = JSON.parse(params.media as string) as unknown[];
-      apiResult(
-        res,
-        media.map(() => ({ message_id: sentId++ })),
-      );
-    } else if (method === 'sendMessage' || method === 'sendPhoto')
-      apiResult(res, { message_id: sentId++ });
-    else apiError(res, 404, `Unknown method ${req.url}`);
-  };
-  const server = createServer((req, res) => {
-    void handle(req, res).catch(() => {
-      if (res.headersSent) res.destroy();
-      else res.writeHead(500).end();
-    });
-  });
-  const port = await listen(server);
-  const baseUrl = `http://127.0.0.1:${port}/bot-api`;
-  cleanups.push(async () => {
-    if (!server.listening) return;
-    const close = once(server, 'close');
-    server.close();
-    server.closeAllConnections();
-    await close;
-  });
-  return {
-    baseUrl,
-    port,
-    profiles,
-    handlers,
-    enqueue: (token: string, ...batch: { update_id: number; [key: string]: unknown }[]) => {
-      updates.set(token, [...(updates.get(token) ?? []), ...batch]);
-    },
-    calls: (method: string, token?: string) =>
-      calls.filter((call) => call.method === method && (!token || call.token === token)),
-  };
+  const mock = await startTelegramMock();
+  mock.profiles.set(tokenA, { id: 101, is_bot: true, first_name: 'Bot A', username: 'first_bot' });
+  mock.profiles.set(tokenB, { id: 102, is_bot: true, first_name: 'Bot B', username: 'second_bot' });
+  cleanups.push(mock.close);
+  return mock;
 }
-
-type MockTelegram = Awaited<ReturnType<typeof mockTelegram>>;
 
 function incoming(
   updateId: number,
@@ -471,7 +368,7 @@ describe('Telegram accounts and polling', () => {
       incoming(43, 11, 'first'),
     );
     await expect
-      .poll(async () => JSON.parse(await readFile(f.statePath(account), 'utf8')))
+      .poll(async () => JSON.parse(await readFile(f.statePath(account), 'utf8')), { timeout: 4000 })
       .toEqual({ lastUpdateId: 45 });
     if (process.platform !== 'win32')
       expect((await stat(f.statePath(account))).mode & 0o777).toBe(0o600);
@@ -489,7 +386,7 @@ describe('Telegram accounts and polling', () => {
     mock.enqueue(tokenA, incoming(46, 13, 'after restart'));
     await f.reopen();
     await expect
-      .poll(async () => JSON.parse(await readFile(f.statePath(account), 'utf8')))
+      .poll(async () => JSON.parse(await readFile(f.statePath(account), 'utf8')), { timeout: 4000 })
       .toEqual({ lastUpdateId: 46 });
     expect(mock.calls('getUpdates', tokenA)[cutoff]?.params.offset).toBe(46);
     expect((await f.history(channel!)).map(({ body }) => body)).toEqual([
