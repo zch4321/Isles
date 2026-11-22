@@ -4,7 +4,7 @@
 >
 > [需求](requirements.md)与[架构](architecture.md)已形成基线。本文的阶段用于组织产品开发，不要求产品里的 agent 按固定流水线工作。
 
-后续多平台接入的功能与架构见 [多平台接入设计](multi-platform-design.md)，设计确认后制定实施阶段与验收。
+后续多平台接入（首个外部平台为 Telegram）的产品规则、架构与 P1–P3 阶段计划见 [多平台接入设计](multi-platform-design.md)，当前正在推进阶段 P1。
 
 ## 1. 已确定的方向
 
