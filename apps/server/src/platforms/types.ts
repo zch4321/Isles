@@ -12,6 +12,9 @@ export interface AccountContext {
   account: Account;
   credentials: unknown;
   signal: AbortSignal;
+  /** Returns undefined before the adapter has written any state. */
+  readState(): Promise<unknown>;
+  writeState(state: unknown): Promise<void>;
 }
 
 export interface PlatformAdapter extends PlatformSummary {

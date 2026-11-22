@@ -6,7 +6,7 @@ import {
   type UpdateAccount,
 } from '@isles/contracts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -25,7 +25,10 @@ import { externalScope, PlatformStore, type AccountRecord } from '../storage/pla
 import type { Store } from '../storage/store.js';
 import { inboundText, type MessageService } from './message-service.js';
 
-type Credentials = z.infer<ReturnType<typeof z.json>>;
+const jsonSchema = z.json();
+type Credentials = z.infer<typeof jsonSchema>;
+const accountFiles = { 'credentials.json': '凭据', 'state.json': '状态' } as const;
+type AccountFile = keyof typeof accountFiles;
 type CredentialRedactor = (value: unknown) => string;
 type ConnectionStatus = { status: 'connected' | 'disconnected'; error: string | null };
 interface ActiveConnection {
@@ -41,6 +44,19 @@ const linkCodeLifetimeMs = 10 * 60_000;
 const hashCode = (code: string) => createHash('sha256').update(code).digest('hex');
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
 const publicAccount = (record: AccountRecord): Account => accountSchema.parse(record);
+
+function sameFile(left: Stats | undefined, right: Stats | undefined): boolean {
+  return left && right ? left.dev === right.dev && left.ino === right.ino : left === right;
+}
+
+async function accountFileEntry(path: string, name: AccountFile): Promise<Stats | undefined> {
+  const entry = await lstat(path).catch((error: unknown) => {
+    if (!missing(error)) throw error;
+  });
+  if (entry && (!entry.isFile() || entry.isSymbolicLink()))
+    throw new Error(`平台账号${accountFiles[name]}文件无效`);
+  return entry || undefined;
+}
 
 export class AccountConflictError extends HttpError {
   constructor(
@@ -150,20 +166,26 @@ export class AccountService {
         entry.isSymbolicLink() ||
         workspacePathKey(await realpath(path)) !== workspacePathKey(path)
       )
-        throw new Error('平台账号凭据目录无效');
+        throw new Error('平台账号目录无效');
     }
     return directory;
   }
 
-  private async writeCredentials(id: string, credentials: Credentials): Promise<void> {
-    const directory = await this.accountsDirectory(id, true);
+  private async writeAccountFile(id: string, name: AccountFile, value: unknown): Promise<void> {
+    const json = jsonSchema.safeParse(value);
+    if (!json.success) throw new Error(`平台账号${accountFiles[name]}内容无效`);
+    const directory = await this.accountsDirectory(id, name === 'credentials.json');
+    const file = join(directory, name);
+    const entry = await accountFileEntry(file, name);
     const temporary = join(directory, `${randomUUID()}.tmp`);
     const handle = await open(temporary, 'wx', 0o600);
     try {
-      await handle.writeFile(JSON.stringify(credentials), 'utf8');
+      await handle.writeFile(JSON.stringify(json.data), 'utf8');
       await handle.sync();
       await handle.close();
-      await rename(temporary, join(directory, 'credentials.json'));
+      if (!sameFile(entry, await accountFileEntry(file, name)))
+        throw new Error(`平台账号${accountFiles[name]}文件已变更，请重试`);
+      await rename(temporary, file);
     } catch (error) {
       await handle.close();
       await rm(temporary, { force: true });
@@ -171,35 +193,43 @@ export class AccountService {
     }
   }
 
-  private async readCredentials(id: string): Promise<Credentials> {
+  private async readAccountFile(id: string, name: AccountFile): Promise<Credentials | undefined> {
     const directory = await this.accountsDirectory(id, false);
-    const file = join(directory, 'credentials.json');
-    const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const file = join(directory, name);
+    const entry = await accountFileEntry(file, name);
+    if (!entry) return undefined;
+    const handle = await open(
+      file,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
     try {
-      const entry = await lstat(file);
       const opened = await handle.stat();
       if (
-        !entry.isFile() ||
-        entry.isSymbolicLink() ||
-        opened.dev !== entry.dev ||
-        opened.ino !== entry.ino
+        !opened.isFile() ||
+        !sameFile(opened, entry) ||
+        !sameFile(opened, await accountFileEntry(file, name))
       )
-        throw new Error('平台账号凭据文件无效');
+        throw new Error(`平台账号${accountFiles[name]}文件无效`);
       const contents = await handle.readFile('utf8');
       try {
-        return z.json().parse(JSON.parse(contents));
+        return jsonSchema.parse(JSON.parse(contents));
       } catch {
-        throw new Error('平台账号凭据内容无效，请更新凭据');
+        throw new Error(
+          name === 'credentials.json'
+            ? '平台账号凭据内容无效，请更新凭据'
+            : '平台账号状态内容无效，请检查账号目录',
+        );
       }
     } finally {
       await handle.close();
     }
   }
 
-  private async removeCredentials(id: string): Promise<void> {
+  private async removeAccountFiles(id: string): Promise<void> {
     try {
       const directory = await this.accountsDirectory(id, false);
-      await rm(join(directory, 'credentials.json'), { force: true });
+      for (const name of Object.keys(accountFiles))
+        await rm(join(directory, name), { force: true });
     } catch (error) {
       if (!missing(error)) throw error;
     }
@@ -208,7 +238,7 @@ export class AccountService {
   private async verify(adapter: PlatformAdapter, input: Credentials) {
     const redactInput = this.credentialRedactor(input);
     const parsed = await adapter.credentialSchema.safeParseAsync(input).catch(() => undefined);
-    const json = parsed?.success && z.json().safeParse(parsed.data);
+    const json = parsed?.success && jsonSchema.safeParse(parsed.data);
     if (!json || !json.success) throw new HttpError(400, '请检查平台账号凭据格式');
     const credentials = json.data;
     const redact = this.credentialRedactor(credentials);
@@ -241,7 +271,7 @@ export class AccountService {
     const duplicate = this.platform.accountByExternalId(adapter.id, profile.externalId);
     if (duplicate) throw new AccountConflictError(duplicate.id, duplicate.agentId);
     const id = randomUUID();
-    await this.writeCredentials(id, credentials);
+    await this.writeAccountFile(id, 'credentials.json', credentials);
     const time = new Date().toISOString();
     const record: AccountRecord = {
       id,
@@ -262,7 +292,7 @@ export class AccountService {
         this.platform.insertAccount(record);
       });
     } catch (error) {
-      await this.removeCredentials(id);
+      await this.removeAccountFiles(id);
       throw error;
     }
     return this.serialize(id, () => this.connect(record, credentials));
@@ -277,7 +307,7 @@ export class AccountService {
       this.assertAgentAvailable(account.agentId);
       if (profile.externalId !== account.externalId)
         throw new HttpError(409, '请使用当前平台账号的凭据');
-      await this.writeCredentials(id, credentials);
+      await this.writeAccountFile(id, 'credentials.json', credentials);
       this.assertOpen();
       const closed = this.disconnect(id);
       const next = this.store.change(() =>
@@ -333,7 +363,7 @@ export class AccountService {
         this.platform.updateAccount(account, { status: 'disabled', error: null }),
       );
       await Promise.all([closing, this.disconnect(id)]);
-      await this.removeCredentials(id);
+      await this.removeAccountFiles(id);
       this.assertOpen();
       return this.store.change(() => {
         const next = this.platform.updateAccount(this.record(id), {
@@ -469,7 +499,8 @@ export class AccountService {
     let entry: ActiveConnection | undefined;
     try {
       const adapter = this.platforms.get(account.platform);
-      const credentials = supplied ?? (await this.readCredentials(account.id));
+      const credentials = supplied ?? (await this.readAccountFile(account.id, 'credentials.json'));
+      if (credentials === undefined) throw new Error('平台账号缺少凭据，请更新凭据');
       this.assertOpen();
       const connection: ActiveConnection = {
         adapter,
@@ -489,6 +520,8 @@ export class AccountService {
             account: publicAccount(account),
             credentials,
             signal,
+            readState: () => this.readAccountFile(account.id, 'state.json'),
+            writeState: (state) => this.writeAccountFile(account.id, 'state.json', state),
           },
           {
             message: (event) => this.receive(account, connection, event),
@@ -520,10 +553,7 @@ export class AccountService {
         return publicAccount(account);
       }
       connection.connection = platform;
-      const updated = this.status(
-        account.id,
-        connection.reported ?? { status: 'connected', error: null },
-      );
+      const updated = connection.reported ? this.status(account.id, connection.reported) : account;
       for (const conversation of connection.confirmations.splice(0))
         void this.confirmLink(account, connection, conversation);
       return publicAccount(updated);

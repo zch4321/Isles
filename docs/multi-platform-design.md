@@ -377,7 +377,7 @@ Admin 和 Agent 在 Isles 频道的消息保存后直接进入投递，不创建
 
 - **协议**：Telegram Bot API（HTTPS JSON + `multipart/form-data`），使用**出站 `getUpdates` 长轮询**（默认 timeout 30s），无需公网 IP、域名或 Webhook 端口。
 - **身份作用域**：`identityScope: 'platform'`。Telegram `user.id` 与群 `chat.id` 全局唯一。
-- **账号凭据**：`{ botToken: string }`。添加账号时调用 `getMe` 校验，读取 Bot 的 `id`、`first_name`、`username`；凭据单独保存在 `<dataDir>/accounts/<accountId>/credentials.json`（仅当前用户读写），日志通过 `Redactor` 脱敏 Bot Token。
+- **账号凭据**：添加账号时用 `getMe` 校验 `{ botToken: string }` 并读取 Bot 资料。`<dataDir>/accounts/<accountId>/` 下的 `credentials.json` 保存凭据，`state.json` 保存轮询游标。两个文件均以当前用户读写权限原子写入，删除账号时一并清理。连接状态和日志使用脱敏后的错误原因。
 - **网络与代理配置**：
   - `config.toml` 新增可选 `[platforms.telegram]` 段：
     ```toml
@@ -386,23 +386,24 @@ Admin 和 Agent 在 Isles 频道的消息保存后直接进入投递，不创建
     # proxy = "http://127.0.0.1:7890"
     ```
   - 环境变量覆盖：`ISLES_TELEGRAM_API_BASE_URL`、`ISLES_TELEGRAM_PROXY`。
-  - 未显式配置 `proxy` 时，自动读取进程环境中的 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（支持 HTTP/HTTPS/SOCKS5 代理）。
+  - 代理按环境变量覆盖、TOML、进程代理的顺序选取。进程代理优先选取与 API 地址协议对应的 `HTTPS_PROXY` 或 `HTTP_PROXY`，再查找另一协议和 `ALL_PROXY`，同时支持小写变量。`NO_PROXY` / `no_proxy` 指定的地址及 `localhost`、`127.0.0.1`、`[::1]` 在使用进程代理配置时直连。
+  - 支持 `http://`、`https://`、`socks://`、`socks4://`、`socks5://` 与 `socks5h://`，其中 `socks://` 和 `socks5h://` 由代理解析 API 域名。
 
 ### 10.2 事件映射与群隐私说明
 
 - **支持会话类型**：`private` 映射为 `direct`；`group` 与 `supergroup` 映射为 `group`（忽略 `channel` 广播频道或非聊天更新）。若群开启话题（Forum Topics），在 `platformRef` 中保留 `message_thread_id` 以便同话题回复。
 - **游标持久化**：每个 Telegram 账号持久化最后确认落库的 `update_id`，重启或断线重连从 `lastUpdateId + 1` 续接；结合 Core 的 `dedupeKey` 保证不丢不重。
 - **入站内容**：
-  - 文本消息（`message.text`）与带说明的图片消息（`message.photo` + `message.caption`）；`photo` 取最大尺寸规格，经 `getFile` 下载原始字节交由 `MessageImages` 校验存储。
-  - 原生回复：`reply_to_message.message_id` 映射为 `replyToExternalId`。
+  - 接收文字、图片说明、最大尺寸的 `photo`，以及 PNG、JPEG、WebP 和 GIF 文档。图片通过 `getFile` 按需下载，单张上限 10 MiB，由 `MessageImages` 校验存储。
+  - `reply_to_message.message_id` 映射为 `replyToExternalId`。Telegram 随话题消息附带的创建事件只用于标识话题。
   - 提及解析：解析 `entities` / `caption_entities` 中的 `mention`（`@username`，匹配本 Bot 或频道内已知参与者 `username`）与 `text_mention`（带 `user.id`）。
   - 群成员与群名变更：处理 `my_chat_member`（Bot 被拉入群或移出群）与 `new_chat_title` 更新群状态与标题。
 - **群消息范围说明**：界面添加 Telegram 账号成功后，正向提示：“在群聊中接收全部消息，请在 @BotFather 关闭 Group Privacy 或将 Bot 设为群管理员。”（未关闭时 Telegram 仅推送 `/命令`、`@Bot` 与回复 Bot 的消息，适配器均正常接收）。
 - **出站发送**：
   - 执行开始或准备发信时可调用 `sendChatAction(chat_id, 'typing')`。
-  - 纯文本使用 `sendMessage`（超过 4096 字符按段落/换行安全切分为多条顺序发送，汇总所有返回的 `message_id`）；优先尝试安全的格式转换或纯文本回退，确保不会因格式字符报错丢信。
-  - 含图片消息：单张图片且正文 ≤ 1024 字符使用 `sendPhoto` 附 `caption`；多张图片（最多 4 张）使用 `sendMediaGroup` 或逐张 `sendPhoto` + 文本，返回全部 `message_id`。
-  - 速率限制与错误分类：HTTP `429 Too Many Requests` 读取 `parameters.retry_after` 返回 `{ status: 'failed', retryable: true, retryAfterMs }`；`400`/`403`（如用户屏蔽 Bot、Bot 被移出群、被回复消息不存在—其中被回复消息不存在自动去掉 `reply_parameters` 发送正文）归为不可重试 `failed`（明确原因）；网络超时/连接重置在请求已发出后归为 `unknown`（连接建立前失败归为 `retryable: true`）。
+  - Markdown 转为 Telegram 支持的 HTML。平台拒绝格式时自动用纯文本重试该请求。`sendMessage` 按每条 4096 字符切分，汇总返回的 `message_id`。
+  - 单张图片使用 `sendPhoto`，两至四张图片使用 `sendMediaGroup`。图片说明最多 1024 字符，较长的正文在图片之后分条发出。
+  - `429` 按 `parameters.retry_after` 退避。首个请求遇到 `5xx` 或连接建立失败时可重试。回复目标失效时在原话题发送正文。平台明确拒绝的其他 `400` 和 `403` 提供处理原因。部分内容已发出，或请求发出后连接中断时保留 `unknown`，供 Admin 在 Telegram 核对。
 
 ## 11. 后端模块与数据基线
 
@@ -459,10 +460,14 @@ P1 实现使用一份 SQLite 基线。基线中的 `channel_account_memberships`
 - **范围**：
   1. 在 `@isles/config` 增加 `[platforms.telegram]`（`api_base_url`、`proxy`）及环境变量覆盖，支持显式代理与系统环境变量代理（HTTP/HTTPS/SOCKS）。
   2. 实现 `apps/server/src/platforms/telegram`：`getMe` 凭据校验、`getUpdates` 长轮询与 `update_id` 游标持久化、断线重连、文本与图片入站下载校验、回复与 `@username`/`text_mention` 映射、群标题与 `my_chat_member` 处理、`sendChatAction('typing')`、超长消息拆分、单图/多图发送、`429` 退避重试与错误精确分类、Bot Token 脱敏。
-  3. 在服务启动时默认注册 `TelegramAdapter`，自动恢复已启用账号的连接。
+  3. 在服务启动时默认注册 `TelegramPlatformAdapter`，自动恢复已启用账号的连接。
 - **验收标准**：
   - 本地模拟 Telegram Bot API HTTP 服务测试覆盖：Token 校验、长轮询 offset 续接、私聊与多 Bot 同群去重、Admin 验证码私聊绑定、双向图文与回复提及、超长切分、429 重试、被回复消息失效降级、断连结果不明（`unknown`）与 Token 日志脱敏。
   - 全仓 `pnpm check` 100% 通过。
+
+2026-11-22 P2 本地验收通过。测试覆盖账号状态文件的原子写入与重启续接、双 Bot 同群协作、图片大小限制、格式回退、部分发送待核对、HTTP 代理和 SOCKS5h 转发。[Telegram 集成测试](../apps/server/test/telegram-platform.test.ts) · [配置测试](../packages/config/test/config.test.ts)
+
+`pnpm.cmd check` 完成格式检查、Lint、类型检查、测试和生产构建。777 项测试通过，3 项按运行环境条件跳过。
 
 ### 阶段 P3：Web 多平台客户端、控制台与全量 E2E 验收
 

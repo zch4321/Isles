@@ -74,6 +74,7 @@ export const platformSummarySchema = z.object({
   displayName: z.string(),
   identityScope: identityScopeSchema,
   capabilities: platformCapabilitiesSchema,
+  setupHint: z.string().optional(),
 });
 export const platformListSchema = z.object({ platforms: z.array(platformSummarySchema) });
 

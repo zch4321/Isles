@@ -36,6 +36,7 @@ import type { HarnessAdapter } from './harness/types.js';
 import type { LogStream } from './logging.js';
 import { registerMcp } from './mcp/server.js';
 import { PlatformRegistry } from './platforms/registry.js';
+import { TelegramPlatformAdapter } from './platforms/telegram/adapter.js';
 import type { PlatformAdapter } from './platforms/types.js';
 import { Runtime } from './runtime/runtime.js';
 import { AgentWorkspace } from './runtime/workspace.js';
@@ -88,7 +89,13 @@ export async function buildApp(options: AppOptions) {
       new Store(database, workspaceDir),
       harnesses,
       workspace,
-      new PlatformRegistry(options.platformAdapters),
+      new PlatformRegistry(
+        options.platformAdapters ?? [
+          new TelegramPlatformAdapter(options.config.current.platforms.telegram, {
+            log: workspace.log.child({ module: 'telegram' }),
+          }),
+        ],
+      ),
     );
   } catch (error) {
     database.sqlite.close();

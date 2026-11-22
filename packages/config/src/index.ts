@@ -25,6 +25,28 @@ const portSchema = z.number().int().min(1).max(65_535);
 export const logLevels = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
 export type LogLevel = (typeof logLevels)[number];
 const logLevelSchema = z.enum(logLevels);
+const defaultTelegramBaseUrl = 'https://api.telegram.org';
+const telegramBaseUrlSchema = z.string().refine(
+  (value) => {
+    const url = URL.parse(value.trim());
+    return (
+      /^https?:\/\/[^/\\]/i.test(value.trim()) &&
+      url?.hostname &&
+      !url.username &&
+      !url.password &&
+      !/[?#]/.test(value)
+    );
+  },
+  { message: '请输入 HTTP 或 HTTPS API 基础地址' },
+);
+const telegramProxySchema = z
+  .string()
+  .refine(
+    (value) =>
+      /^(?:https?|socks|socks4|socks5|socks5h):\/\/[^/\\]/i.test(value.trim()) &&
+      Boolean(URL.parse(value.trim())?.hostname),
+    { message: '请输入 HTTP、HTTPS 或 SOCKS 代理地址' },
+  );
 
 /** Native CLI harnesses whose executable and home Isles configures. */
 const cliHarnesses = {
@@ -83,6 +105,16 @@ const fileSchema = z.strictObject({
   kimi: cliSectionSchema,
   opencode: cliSectionSchema,
   dsh: cliSectionSchema,
+  platforms: z
+    .strictObject({
+      telegram: z
+        .strictObject({
+          api_base_url: telegramBaseUrlSchema.optional(),
+          proxy: telegramProxySchema.optional(),
+        })
+        .optional(),
+    })
+    .optional(),
   dev: z.strictObject({ port: portSchema.optional() }).optional(),
 });
 const environmentSchema = z.object({
@@ -112,6 +144,8 @@ const environmentSchema = z.object({
   ISLES_DSH_BIN: binarySchema.optional(),
   ISLES_DSH_HOME: pathSchema.optional(),
   DSH_HOME: pathSchema.optional(),
+  ISLES_TELEGRAM_API_BASE_URL: telegramBaseUrlSchema.optional(),
+  ISLES_TELEGRAM_PROXY: telegramProxySchema.optional(),
 });
 
 const defaultToml = `# Isles configuration. Paths are relative to this file's directory.
@@ -148,6 +182,10 @@ level = "info"
 # binary_path = "dsh"
 # home = "~/.dsh"
 
+[platforms.telegram]
+# api_base_url = "https://api.telegram.org"
+# proxy = "http://127.0.0.1:7890"
+
 [dev]
 port = 5173
 `;
@@ -166,6 +204,12 @@ export interface AppConfig {
   readonly logDir: string;
   readonly logLevel: LogLevel;
   readonly cli: Readonly<Record<CliHarness, CliPaths>>;
+  readonly platforms: Readonly<{ telegram: TelegramConfig }>;
+}
+
+export interface TelegramConfig {
+  readonly apiBaseUrl: string;
+  readonly proxy?: string;
 }
 
 export interface CliPaths {
@@ -204,6 +248,34 @@ function describeValidation(error: z.ZodError): string {
     .join('; ');
 }
 
+function bypassProxy(url: URL, noProxy: string): boolean {
+  const host = url.hostname.replace(/\.$/, '');
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') return true;
+  const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+  return noProxy.split(/[,\s]+/).some((value) => {
+    if (value === '*') return true;
+    const entry = /^(\[[^\]]+\]|[^:]+?)(?::(\d+))?$/.exec(value.toLowerCase());
+    if (!entry || (entry[2] && Number(entry[2]) !== port)) return false;
+    const pattern = entry[1]!.replace(/^\*\./, '.').replace(/\.$/, '');
+    return pattern.startsWith('.') ? host.endsWith(pattern) : host === pattern;
+  });
+}
+
+function ambientProxy(url: URL, environment: NodeJS.ProcessEnv): string | undefined {
+  if (bypassProxy(url, environment.no_proxy?.trim() || environment.NO_PROXY || '')) return;
+  const http = [environment.http_proxy, environment.HTTP_PROXY];
+  const https = [environment.https_proxy, environment.HTTPS_PROXY];
+  const values = [
+    ...(url.protocol === 'https:' ? [...https, ...http] : [...http, ...https]),
+    environment.all_proxy,
+    environment.ALL_PROXY,
+  ];
+  for (const value of values) {
+    const parsed = telegramProxySchema.safeParse(value);
+    if (parsed.success) return parsed.data.trim();
+  }
+}
+
 /** Node-only configuration shared by the server, database tools, and Vite. */
 export class ConfigManager {
   private static readonly writes = new Map<string, Promise<void>>();
@@ -237,6 +309,12 @@ export class ConfigManager {
     }
     const file = this.readFile(configFilePath);
     const env = parsedEnvironment.data;
+    const telegram = file.platforms?.telegram;
+    const apiBase = new URL(
+      (env.ISLES_TELEGRAM_API_BASE_URL ?? telegram?.api_base_url ?? defaultTelegramBaseUrl).trim(),
+    );
+    const proxy =
+      (env.ISLES_TELEGRAM_PROXY ?? telegram?.proxy)?.trim() ?? ambientProxy(apiBase, environment);
     const base = dirname(configFilePath);
     const workspaceDir = this.resolvePath(file.paths?.workspace_dir ?? 'workspace', base);
     const cli = {} as Record<CliHarness, CliPaths>;
@@ -286,6 +364,12 @@ export class ConfigManager {
       logDir: this.resolvePath(file.paths?.log_dir ?? 'logs', base),
       logLevel: env.ISLES_LOG_LEVEL ?? file.log?.level ?? 'info',
       cli: Object.freeze(cli),
+      platforms: Object.freeze({
+        telegram: Object.freeze({
+          apiBaseUrl: apiBase.href.replace(/\/+$/, ''),
+          ...(proxy !== undefined && { proxy }),
+        }),
+      }),
     });
   }
 

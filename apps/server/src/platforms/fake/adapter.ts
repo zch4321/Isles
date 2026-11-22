@@ -72,6 +72,7 @@ export class FakePlatformAdapter implements PlatformAdapter {
   connect({ account, signal }: AccountContext, sink: InboundSink): Promise<PlatformConnection> {
     signal.throwIfAborted();
     this.sinks.set(account.id, sink);
+    sink.status('connected');
     return Promise.resolve({
       send: async (job) => {
         if (this.sink(account.id) !== sink) throw new Error('Fake 平台连接已更新');

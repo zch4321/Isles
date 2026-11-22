@@ -43,6 +43,7 @@ describe('ConfigManager startup configuration', () => {
       sharedWorkspacePaths: [],
       logDir: join(homeDir, '.Isles', 'logs'),
       logLevel: 'info',
+      platforms: { telegram: { apiBaseUrl: 'https://api.telegram.org' } },
       cli: {
         codex: { home: join(homeDir, '.codex'), binaryPath: null },
         claude: { home: join(homeDir, '.claude'), binaryPath: null },
@@ -65,8 +66,11 @@ describe('ConfigManager startup configuration', () => {
       kimi: {},
       opencode: {},
       dsh: {},
+      platforms: { telegram: {} },
       dev: { port: 5173 },
     });
+    expect(contents).toContain('# api_base_url = "https://api.telegram.org"');
+    expect(contents).toContain('# proxy = "http://127.0.0.1:7890"');
     create();
     expect(readFileSync(configFilePath, 'utf8')).toBe(contents);
     expect(Object.isFrozen(manager.current)).toBe(true);
@@ -310,6 +314,136 @@ home = "~/profiles/codex"
     const { create, configFilePath } = fixture('');
     expect(() => create({ [key]: value })).toThrow(key);
     expect(() => create({ [key]: value })).toThrow(configFilePath);
+  });
+});
+
+describe('ConfigManager Telegram network settings', () => {
+  const fallback = 'socks5h://proxy.example:1080';
+
+  it('normalizes the base address and applies environment overrides before TOML and ambient proxies', () => {
+    const { create } = fixture(`
+[platforms.telegram]
+api_base_url = "https://mirror.example/bot-api///"
+proxy = "https://file-proxy.example:8443"
+`);
+    expect(create({ HTTPS_PROXY: fallback, NO_PROXY: '*' }).current.platforms.telegram).toEqual({
+      apiBaseUrl: 'https://mirror.example/bot-api',
+      proxy: 'https://file-proxy.example:8443',
+    });
+    expect(
+      create({
+        ISLES_TELEGRAM_API_BASE_URL: ' http://localhost:8080/shared/ ',
+        ISLES_TELEGRAM_PROXY: ' http://env-proxy.example:8080 ',
+        HTTPS_PROXY: fallback,
+        NO_PROXY: '*',
+      }).current.platforms.telegram,
+    ).toEqual({
+      apiBaseUrl: 'http://localhost:8080/shared',
+      proxy: 'http://env-proxy.example:8080',
+    });
+  });
+
+  it.each(['http', 'https', 'socks', 'socks4', 'socks5', 'socks5h'])(
+    'accepts %s proxy addresses',
+    (protocol) => {
+      const proxy = `${protocol}://name:password@proxy.example:8888`;
+      expect(
+        fixture(`[platforms.telegram]\nproxy = "${proxy}"`).create().current.platforms.telegram
+          .proxy,
+      ).toBe(proxy);
+      expect(
+        fixture().create({ ISLES_TELEGRAM_PROXY: proxy }).current.platforms.telegram.proxy,
+      ).toBe(proxy);
+    },
+  );
+
+  it.each(['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'])(
+    'uses %s as an ambient fallback',
+    (key) => {
+      expect(fixture().create({ [key]: fallback }).current.platforms.telegram.proxy).toBe(fallback);
+    },
+  );
+
+  it('prefers the target protocol and lowercase variable, and skips unusable ambient values', () => {
+    const { create } = fixture();
+    const proxy = 'http://http-proxy.example:8080';
+    const environment = {
+      https_proxy: fallback,
+      HTTPS_PROXY: 'http://upper.example',
+      HTTP_PROXY: proxy,
+    };
+    expect(create(environment).current.platforms.telegram.proxy).toBe(fallback);
+    expect(
+      create({ ...environment, ISLES_TELEGRAM_API_BASE_URL: 'http://api.example' }).current
+        .platforms.telegram.proxy,
+    ).toBe(proxy);
+    expect(
+      create({ HTTPS_PROXY: 'ftp://invalid.example', ALL_PROXY: fallback }).current.platforms
+        .telegram.proxy,
+    ).toBe(fallback);
+  });
+
+  it.each(['127.0.0.1', 'localhost', '[::1]'])('bypasses ambient proxies for %s', (host) => {
+    const { create } = fixture();
+    const env = {
+      ISLES_TELEGRAM_API_BASE_URL: `http://${host}:8080///`,
+      HTTPS_PROXY: fallback,
+      HTTP_PROXY: fallback,
+      ALL_PROXY: fallback,
+    };
+    expect(create(env).current.platforms.telegram).toEqual({ apiBaseUrl: `http://${host}:8080` });
+    expect(
+      create({ ...env, ISLES_TELEGRAM_PROXY: fallback }).current.platforms.telegram.proxy,
+    ).toBe(fallback);
+  });
+
+  it.each([
+    ['NO_PROXY', '*', 'https://api.telegram.org', undefined],
+    ['no_proxy', 'other.example, API.Telegram.org:443', 'https://api.telegram.org', undefined],
+    ['NO_PROXY', '.telegram.org', 'https://api.telegram.org:8443', undefined],
+    ['no_proxy', '*.telegram.org:8443', 'https://api.telegram.org:8443/base', undefined],
+    ['NO_PROXY', 'api.telegram.org:80', 'https://api.telegram.org', fallback],
+    ['NO_PROXY', 'telegram.org', 'https://api.telegram.org', fallback],
+    ['NO_PROXY', '[2001:db8::2]:8443', 'https://[2001:db8::2]:8443', undefined],
+  ])('uses %s=%s for %s', (key, bypass, apiBaseUrl, expected) => {
+    const { create } = fixture();
+    expect(
+      create({ ISLES_TELEGRAM_API_BASE_URL: apiBaseUrl, HTTPS_PROXY: fallback, [key]: bypass })
+        .current.platforms.telegram.proxy,
+    ).toBe(expected);
+  });
+
+  it.each([
+    ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', 'ftp://api.example'],
+    ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', 'https://api.example?secret=hidden'],
+    ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', 'https://user:password@api.example'],
+    ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', '//api.example'],
+    ['proxy', 'ISLES_TELEGRAM_PROXY', 'file:///proxy'],
+    ['proxy', 'ISLES_TELEGRAM_PROXY', 'http://proxy.example:99999'],
+    ['proxy', 'ISLES_TELEGRAM_PROXY', ''],
+  ])('rejects an invalid %s or %s', (key, variable, value) => {
+    expect(() => fixture(`[platforms.telegram]\n${key} = "${value}"`).create()).toThrow(
+      `platforms.telegram.${key}`,
+    );
+    expect(() => fixture().create({ [variable]: value })).toThrow(variable);
+  });
+
+  it('retains TOML platform values across binary and shared workspace saves', async () => {
+    const platforms = {
+      telegram: { api_base_url: 'https://mirror.example/api///', proxy: fallback },
+    };
+    const { create, configFilePath, homeDir } = fixture(stringify({ platforms }));
+    const manager = create({ ISLES_TELEGRAM_PROXY: 'https://override.example:8443' });
+    await manager.configureCliBinary('codex', 'codex-custom');
+    expect(parse(readFileSync(configFilePath, 'utf8'))).toMatchObject({ platforms });
+    await manager.configureSharedWorkspaces(['shared-project']);
+    expect(parse(readFileSync(configFilePath, 'utf8'))).toMatchObject({ platforms });
+    expect(manager.current.platforms.telegram.proxy).toBe('https://override.example:8443');
+    expect(create().current).toMatchObject({
+      platforms: { telegram: { apiBaseUrl: 'https://mirror.example/api', proxy: fallback } },
+      cli: { codex: { binaryPath: 'codex-custom' } },
+      sharedWorkspacePaths: [join(homeDir, '.Isles', 'shared-project')],
+    });
   });
 });
 

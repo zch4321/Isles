@@ -390,7 +390,7 @@ export class MessageService {
         imageIds.add(saved.id);
       } catch (error) {
         this.currentAccount(context);
-        this.log.warn({ err: this.redactor.error(error), channelId }, '平台图片读取失败');
+        this.log.warn({ reason: this.redactor.text(error), channelId }, '平台图片读取失败');
       }
     }
     this.observeMessage(context, event, body, images.length, [...imageIds]);
