@@ -36,9 +36,9 @@ describe('Agent native execution access', () => {
       nativeHome: join(root, 'native'),
       canCreateGroups: false,
     };
-    const ordinary = store.createAgent(input);
-    const full = store.createAgent({ ...input, name: 'Full access', dangerFullAccess: true });
-    store.updateAgent(full.id, { threadId: 'fixed-native-session' });
+    const ordinary = store.agents.create(input);
+    const full = store.agents.create({ ...input, name: 'Full access', dangerFullAccess: true });
+    store.agents.update(full.id, { threadId: 'fixed-native-session' });
     const baseline = database.sqlite.prepare('SELECT * FROM __drizzle_migrations').all();
     expect(ordinary.dangerFullAccess).toBe(false);
     expect(full.dangerFullAccess).toBe(true);
@@ -48,17 +48,17 @@ describe('Agent native execution access', () => {
       store = new Store(database, workspace);
     };
     reopen();
-    expect(store.getAgent(ordinary.id).dangerFullAccess).toBe(false);
-    expect(store.getAgent(full.id)).toMatchObject({
+    expect(store.agents.get(ordinary.id).dangerFullAccess).toBe(false);
+    expect(store.agents.get(full.id)).toMatchObject({
       dangerFullAccess: true,
       threadId: 'fixed-native-session',
       workspace: full.workspace,
       channelId: full.channelId,
     });
-    store.updateAgent(full.id, { dangerFullAccess: false });
-    store.updateAgent(full.id, { name: 'Renamed', lifecycle: 'active', health: 'ok' });
+    store.agents.update(full.id, { dangerFullAccess: false });
+    store.agents.update(full.id, { name: 'Renamed', lifecycle: 'active', health: 'ok' });
     reopen();
-    expect(store.getAgent(full.id)).toMatchObject({ dangerFullAccess: false, name: 'Renamed' });
+    expect(store.agents.get(full.id)).toMatchObject({ dangerFullAccess: false, name: 'Renamed' });
     expect(database.sqlite.prepare('SELECT * FROM __drizzle_migrations').all()).toEqual(baseline);
   });
 
@@ -72,20 +72,22 @@ describe('Agent native execution access', () => {
     });
     harness.useStore(app.isles.store);
     cleanups.push(() => app.close());
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name: 'Access test',
       model: 'test-model',
       reasoningEffort: 'high',
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
-    const fixed = app.isles.store.getAgent(agent.id).threadId;
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
+    const fixed = app.isles.store.agents.get(agent.id).threadId;
     for (const mode of [true, false]) {
       app.isles.runtime.send(agent.channelId, {
         body: 'Start native execution',
         clientId: randomUUID(),
       });
-      await expect.poll(() => app.isles.store.agentDetail(agent.id).runs[0]?.phase).toBe('running');
+      await expect
+        .poll(() => app.isles.store.views.agentDetail(agent.id).runs[0]?.phase)
+        .toBe('running');
       const before = harness.latest(agent.id);
       const currentMode = before.agent.dangerFullAccess;
       const response = await app.inject({
@@ -99,9 +101,9 @@ describe('Agent native execution access', () => {
       expect(before.agent.dangerFullAccess).toBe(currentMode);
       before.complete();
       await expect.poll(() => harness.latest(agent.id).agent.dangerFullAccess).toBe(mode);
-      await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+      await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
       expect(before.closed).toBe(true);
-      expect(app.isles.store.getAgent(agent.id).threadId).toBe(fixed);
+      expect(app.isles.store.agents.get(agent.id).threadId).toBe(fixed);
       const guidance = await readFile(join(agent.workspace, 'AGENTS.md'), 'utf8');
       expect(guidance.includes('Native execution uses full access.')).toBe(mode);
     }
@@ -117,15 +119,17 @@ describe('Agent native execution access', () => {
     });
     harness.useStore(app.isles.store);
     cleanups.push(() => app.close());
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name: 'Native approval',
       model: 'test-model',
       reasoningEffort: 'high',
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     app.isles.runtime.send(agent.channelId, { body: 'Run command', clientId: randomUUID() });
-    await expect.poll(() => app.isles.store.agentDetail(agent.id).runs[0]?.phase).toBe('running');
+    await expect
+      .poll(() => app.isles.store.views.agentDetail(agent.id).runs[0]?.phase)
+      .toBe('running');
     const client = harness.latest(agent.id);
     const ask = (id: number) =>
       client.handlers.request(id, 'item/commandExecution/requestApproval', {
@@ -137,7 +141,7 @@ describe('Agent native execution access', () => {
         reason: 'Native approval required',
       });
     ask(601);
-    const first = app.isles.store.agentDetail(agent.id).questions[0]!;
+    const first = app.isles.store.views.agentDetail(agent.id).questions[0]!;
     const invalid = await app.inject({
       method: 'POST',
       url: `/api/agents/${agent.id}/questions/${first.id}/answer`,
@@ -152,11 +156,11 @@ describe('Agent native execution access', () => {
     });
     expect(accepted.statusCode).toBe(200);
     expect(client.responses).toContainEqual({ id: 601, result: { decision: 'accept' } });
-    expect(app.isles.store.getQuestion(first.id).status).toBe('answered');
+    expect(app.isles.store.questions.get(first.id).status).toBe('answered');
     ask(602);
-    const stopped = app.isles.store.agentDetail(agent.id).questions[0]!;
-    await app.isles.runtime.stop(agent.id);
-    expect(app.isles.store.getQuestion(stopped.id).status).toBe('expired');
+    const stopped = app.isles.store.views.agentDetail(agent.id).questions[0]!;
+    await app.isles.runtime.scheduler.stop(agent.id);
+    expect(app.isles.store.questions.get(stopped.id).status).toBe('expired');
     const late = await app.inject({
       method: 'POST',
       url: `/api/agents/${agent.id}/questions/${stopped.id}/answer`,

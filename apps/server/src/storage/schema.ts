@@ -141,6 +141,8 @@ export const channels = sqliteTable(
       .references(() => participants.id),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
+    // Set once when an Isles group is deleted; its history stays readable.
+    deletedAt: text('deleted_at'),
   },
   (t) => [
     uniqueIndex('channels_isles_direct').on(t.agentId),

@@ -46,7 +46,9 @@ async function fixture(injectAdapter = true) {
     });
     expect(result.statusCode).toBe(201);
     const agent = result.json() as Agent;
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'));
+    await vi.waitFor(() =>
+      expect(app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle'),
+    );
     return agent;
   };
   const send = (agent: Agent, body: string) =>
@@ -62,7 +64,7 @@ describe('OpenCode application integration', () => {
   it('answers native permissions through Isles REST and expires replies made by another client', async () => {
     const { app, native, create, send } = await fixture();
     const agent = await create();
-    const sessionID = app.isles.store.publicAgent(agent.id).threadId!;
+    const sessionID = app.isles.store.agents.public(agent.id).threadId!;
     let inboxID = '';
     native.onRequest = ({ path, body }) => {
       if (!path.endsWith('/prompt')) return;
@@ -81,8 +83,10 @@ describe('OpenCode application integration', () => {
         resources: ['/reference/document.txt'],
       }),
     );
-    await vi.waitFor(() => expect(app.isles.store.agentDetail(agent.id).questions).toHaveLength(1));
-    const question = app.isles.store.agentDetail(agent.id).questions[0]!;
+    await vi.waitFor(() =>
+      expect(app.isles.store.views.agentDetail(agent.id).questions).toHaveLength(1),
+    );
+    const question = app.isles.store.views.agentDetail(agent.id).questions[0]!;
     const answer = { answers: { permission: { answers: ['允许本次'] } } };
     const response = await app.inject({
       method: 'POST',
@@ -97,7 +101,7 @@ describe('OpenCode application integration', () => {
         body: { decision: 'once' },
       }),
     );
-    expect(app.isles.store.getQuestion(question.id).status).toBe('answered');
+    expect(app.isles.store.questions.get(question.id).status).toBe('answered');
     expect(
       (
         await app.inject({
@@ -114,7 +118,7 @@ describe('OpenCode application integration', () => {
         resources: ['git push'],
       }),
     );
-    const external = app.isles.store
+    const external = app.isles.store.views
       .agentDetail(agent.id)
       .questions.find((value) => value.status === 'pending')!;
     native.emit(
@@ -123,7 +127,7 @@ describe('OpenCode application integration', () => {
         reply: 'once',
       }),
     );
-    expect(app.isles.store.getQuestion(external.id).status).toBe('expired');
+    expect(app.isles.store.questions.get(external.id).status).toBe('expired');
     expect(
       (
         await app.inject({
@@ -187,7 +191,7 @@ describe('OpenCode application integration', () => {
   it('creates an Agent with steer disabled and waits for durable delivery before marking input received', async () => {
     const { app, native, create, send } = await fixture();
     const agent = await create();
-    const stored = app.isles.store.publicAgent(agent.id);
+    const stored = app.isles.store.agents.public(agent.id);
     expect(stored.steerEnabled).toBe(false);
     expect(stored.threadId).toMatch(/^ses_/);
     let inboxID = '';
@@ -204,22 +208,24 @@ describe('OpenCode application integration', () => {
     };
     await send(agent, 'hello');
     await vi.waitFor(() => expect(inboxID).not.toBe(''));
-    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe(
+    expect(app.isles.store.messages.list(agent.channelId)[0]!.deliveries[0]!.status).toBe(
       'in_flight',
     );
     const turnID = native.execution(stored.threadId!);
     native.deliver(stored.threadId!, inboxID);
     await vi.waitFor(() =>
-      expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([{ turnId: turnID }]),
+      expect(app.isles.store.views.agentDetail(agent.id).runs).toMatchObject([{ turnId: turnID }]),
     );
     await vi.waitFor(() =>
-      expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen'),
+      expect(app.isles.store.messages.list(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen'),
     );
     native.emit(native.frame(stored.threadId!, 'session.execution.succeeded'));
     await vi.waitFor(() =>
-      expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([{ status: 'completed' }]),
+      expect(app.isles.store.views.agentDetail(agent.id).runs).toMatchObject([
+        { status: 'completed' },
+      ]),
     );
-    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen');
+    expect(app.isles.store.messages.list(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen');
     expect((await app.inject('/api/health')).statusCode).toBe(200);
   });
   it('keeps an Agent out of ready when its Isles MCP connection fails', async () => {
@@ -243,7 +249,7 @@ describe('OpenCode application integration', () => {
     expect(created.statusCode).toBe(201);
     const agent = created.json() as Agent;
     await vi.waitFor(() =>
-      expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
+      expect(app.isles.store.agents.public(agent.id)).toMatchObject({
         health: 'error',
         error: expect.stringContaining('Fixture MCP unavailable'),
       }),

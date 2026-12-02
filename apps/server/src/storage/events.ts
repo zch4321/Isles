@@ -6,10 +6,7 @@ type Listener = (event: IslesEvent) => void;
 export class EventsBus {
   private readonly listeners = new Set<Listener>();
 
-  constructor(
-    private readonly reportError: (error: unknown, event: IslesEvent) => void = (_, event) =>
-      process.emitWarning(`Isles event listener failed for ${event.type} #${event.id}`),
-  ) {}
+  constructor(private readonly reportError: (error: unknown, event: IslesEvent) => void) {}
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);

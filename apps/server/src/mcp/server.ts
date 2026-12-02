@@ -13,7 +13,8 @@ import {
   platformIdSchema,
   type Channel,
 } from '@isles/contracts';
-import { takeMessagesWithinImageBudget, type ClaimedChannel } from '../storage/store.js';
+import { takeMessagesWithinImageBudget } from '../storage/images.js';
+import type { ClaimedChannel } from '../storage/store.js';
 import { agentRoot } from '../runtime/workspace.js';
 import { HttpError } from '../errors.js';
 import {
@@ -21,6 +22,7 @@ import {
   formatChannelMessages,
   formatImageLabel,
   formatMessages,
+  messageLabelsFor,
 } from '../runtime/envelope.js';
 import type { Runtime } from '../runtime/runtime.js';
 
@@ -47,7 +49,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
     url: '/mcp/:id',
     async handler(request, reply) {
       const store = runtime.store;
-      const agent = store.getAgent(request.params.id);
+      const agent = store.agents.get(request.params.id);
       if (agent.lifecycle === 'deleted') throw new HttpError(401, 'Agent 已删除，MCP 身份已失效');
       let token: string;
       try {
@@ -64,7 +66,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
       const expected = Buffer.from(`Bearer ${token}`);
       if (authorization.length !== expected.length || !timingSafeEqual(authorization, expected))
         throw new HttpError(401, 'MCP Agent 身份无效');
-      if (store.getAgent(agent.id).lifecycle === 'deleted')
+      if (store.agents.get(agent.id).lifecycle === 'deleted')
         throw new HttpError(401, 'Agent 已删除，MCP 身份已失效');
       const id = agent.id;
       const server = new McpServer({ name: 'isles', version: '0.4.0' });
@@ -72,10 +74,11 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         channelId === 'private' ? agent.channelId : channelId;
       // Membership and permissions are read again on every call, not from this connection.
       const member = (channelId: string) => {
-        store.getChannel(channelId);
-        if (store.groupDeletedAt(channelId) !== null)
+        store.channels.get(channelId);
+        if (store.channels.deletedAt(channelId) !== null)
           throw new HttpError(410, '群聊已删除，不能继续访问');
-        if (!store.isMember(channelId, id)) throw new HttpError(403, '只能访问自己所在的频道');
+        if (!store.channels.isMember(channelId, id))
+          throw new HttpError(403, '只能访问自己所在的频道');
       };
       const result = (value: unknown) => ({
         content: [{ type: 'text' as const, text: JSON.stringify(value) }],
@@ -84,7 +87,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         const content: (
           { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
         )[] = [{ type: 'text', text }];
-        const labels = runtime.messageLabels(id);
+        const labels = messageLabelsFor(store, id);
         for (const entry of input) {
           member(entry.channel.id);
           for (const message of entry.messages)
@@ -101,12 +104,12 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
             }
         }
         // A group or Agent may have been removed while image bytes were being read.
-        if (store.getAgent(id).lifecycle === 'deleted')
+        if (store.agents.get(id).lifecycle === 'deleted')
           throw new HttpError(401, 'Agent 已删除，MCP 身份已失效');
         for (const entry of input) member(entry.channel.id);
         return { content };
       };
-      const models = () => new Map(store.listAgents().map((entry) => [entry.id, entry.model]));
+      const models = () => new Map(store.agents.list().map((entry) => [entry.id, entry.model]));
       const viewChannel = (value: Channel, agentModels: ReturnType<typeof models>) => {
         const account = value.members.find(({ participant }) => participant.id === id);
         return {
@@ -114,8 +117,8 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
           account_id: account?.accountId ?? null,
           workspace_paths: value.workspacePaths,
           paused: value.paused,
-          attention: runtime.getAttention(id, value.id),
-          unread_count: store.unreadCount(id, value.id),
+          attention: runtime.messages.getAttention(id, value.id),
+          unread_count: store.deliveries.unreadCount(id, value.id),
           members: value.members.map(({ participant, accountId }) => ({
             id: participant.id,
             kind: participant.kind,
@@ -200,8 +203,8 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
               forward ? 'start' : 'end',
             );
             const more = all.length > page.length;
-            const storedChannel = store.getChannel(channelId);
-            const labels = runtime.messageLabels(id);
+            const storedChannel = store.channels.get(channelId);
+            const labels = messageLabelsFor(store, id);
             let text =
               formatChannelMessages(labels, storedChannel, page, { showOutbound: true }) ||
               '[history: empty]';
@@ -238,7 +241,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
             id,
             { channelId: resolved, platform, limit },
             async ({ input, hasMore }) => {
-              const text = formatMessages(runtime.messageLabels(id), input) || '[unread: none]';
+              const text = formatMessages(messageLabelsFor(store, id), input) || '[unread: none]';
               return messageResult(input, text + (hasMore ? '\n\n[has_more: true]' : ''));
             },
           );
@@ -254,8 +257,8 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         },
         ({ platform }) => {
           const agentModels = models();
-          const channels = store
-            .channelsOf(id)
+          const channels = store.channels
+            .forAgent(id)
             .filter((entry) => platform === undefined || entry.platform === platform)
             .map((entry) => viewChannel(entry, agentModels));
           return result({ channels });
@@ -284,7 +287,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         },
         () =>
           result({
-            agents: store.listAgents().map((a) => ({
+            agents: store.agents.list().map((a) => ({
               id: a.id,
               name: a.name,
               harness: a.harness,

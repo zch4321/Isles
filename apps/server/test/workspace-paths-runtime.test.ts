@@ -167,7 +167,7 @@ async function fixture(
     steerEnabled: true,
   });
   const ready = (agent: Pick<Agent, 'id'>) =>
-    expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
   const create = async (workspacePaths: string[] = [], wait = true) => {
     const response = await app.inject({
       method: 'POST',
@@ -177,7 +177,7 @@ async function fixture(
     expect(response.statusCode).toBe(201);
     const agent = response.json<Agent>();
     if (wait) await ready(agent);
-    return app.isles.store.publicAgent(agent.id);
+    return app.isles.store.agents.public(agent.id);
   };
   const save = (workspacePaths: string[]) =>
     app.inject({ method: 'PUT', url: '/api/workspaces', payload: { workspacePaths } });
@@ -192,14 +192,15 @@ async function fixture(
     expect(response.statusCode).toBe(201);
     return response.json<Channel>();
   };
-  const paths = (agent: Pick<Agent, 'id'>) => app.isles.store.publicAgent(agent.id).workspacePaths;
+  const paths = (agent: Pick<Agent, 'id'>) =>
+    app.isles.store.agents.public(agent.id).workspacePaths;
   const connections = (agent: Pick<Agent, 'id'>) =>
     sessions.filter((session) => session.agent.id === agent.id);
   const latest = (agent: Pick<Agent, 'id'>) => connections(agent).at(-1)!;
   const send = (agent: Agent, body = 'Continue work') =>
     app.isles.runtime.send(agent.channelId, { body, clientId: randomUUID() });
   const deliveries = (agent: Agent) =>
-    app.isles.store.listMessages(agent.channelId).map((message) => message.deliveries[0]!.status);
+    app.isles.store.messages.list(agent.channelId).map((message) => message.deliveries[0]!.status);
   return {
     root,
     app,
@@ -245,8 +246,8 @@ describe('workspace paths through HTTP and native runtime', () => {
     const room = await f.group([agent.id], []);
     const file = join(f.root, 'project.txt');
     await writeFile(file, 'file');
-    const originalAgents = f.app.isles.store.listAgents().map((value) => value.id);
-    const originalChannels = f.app.isles.store.listChannels().map((value) => value.id);
+    const originalAgents = f.app.isles.store.agents.list().map((value) => value.id);
+    const originalChannels = f.app.isles.store.channels.list().map((value) => value.id);
     for (const path of ['relative-project', join(f.root, 'missing'), file]) {
       const requests = [
         { method: 'PUT' as const, url: '/api/workspaces', payload: { workspacePaths: [path] } },
@@ -274,10 +275,10 @@ describe('workspace paths through HTTP and native runtime', () => {
       ];
       for (const request of requests) expect((await f.app.inject(request)).statusCode).toBe(400);
     }
-    expect(f.app.isles.store.listAgents().map((value) => value.id)).toEqual(originalAgents);
-    expect(f.app.isles.store.listChannels().map((value) => value.id)).toEqual(originalChannels);
+    expect(f.app.isles.store.agents.list().map((value) => value.id)).toEqual(originalAgents);
+    expect(f.app.isles.store.channels.list().map((value) => value.id)).toEqual(originalChannels);
     expect(f.paths(agent)).toEqual([]);
-    expect(f.app.isles.store.publicChannel(room.id).workspacePaths).toEqual([]);
+    expect(f.app.isles.store.channels.public(room.id).workspacePaths).toEqual([]);
     expect(
       (await f.app.inject('/api/workspaces')).json<WorkspaceSettings>().workspacePaths,
     ).toEqual([]);
@@ -320,15 +321,15 @@ describe('workspace paths through HTTP and native runtime', () => {
     const a = await f.create([own]);
     const stopped = await f.create();
     const deleted = await f.create();
-    await f.app.isles.runtime.stop(stopped.id);
-    await f.app.isles.runtime.deleteAgent(deleted.id);
+    await f.app.isles.runtime.scheduler.stop(stopped.id);
+    await f.app.isles.runtime.agents.deleteAgent(deleted.id);
     const stoppedConnections = f.connections(stopped).length;
     expect((await f.save([first])).statusCode).toBe(200);
     await f.ready(a);
     expect(f.paths(a)).toEqual([own, first]);
     expect(f.paths(stopped)).toEqual([first]);
     expect(f.paths(deleted)).toEqual([]);
-    expect(f.app.isles.store.publicAgent(stopped.id).control).toBe('stopped');
+    expect(f.app.isles.store.agents.public(stopped.id).control).toBe('stopped');
     expect(f.connections(stopped)).toHaveLength(stoppedConnections);
     expect((await f.patch(a, [own])).statusCode).toBe(200);
     await f.ready(a);
@@ -355,7 +356,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       [first, second, own],
     ]);
     for (const agent of batch) await f.ready(agent);
-    await f.app.isles.runtime.resume(stopped.id);
+    await f.app.isles.runtime.scheduler.resume(stopped.id);
     await f.ready(stopped);
     expect(f.latest(stopped).agent.workspacePaths).toEqual([first, second]);
     expect(f.latest(stopped).resumedIds).toEqual([stopped.threadId]);
@@ -368,11 +369,11 @@ describe('workspace paths through HTTP and native runtime', () => {
     await f.ready(a);
     await f.app.close();
     const restored = await f.open();
-    await expect.poll(() => restored.app.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
+    await expect.poll(() => restored.app.isles.store.agents.public(a.id).onlineStatus).toBe('idle');
     expect(
       (await restored.app.inject('/api/workspaces')).json<WorkspaceSettings>().workspacePaths,
     ).toEqual([second]);
-    expect(restored.app.isles.store.publicAgent(a.id)).toMatchObject({
+    expect(restored.app.isles.store.agents.public(a.id)).toMatchObject({
       workspacePaths: [own],
       threadId: a.threadId,
     });
@@ -514,7 +515,7 @@ describe('workspace paths through HTTP and native runtime', () => {
     expect(f.paths(a)).toEqual([own, first, second, third]);
     expect(f.paths(b)).toEqual([first, second]);
     expect((await list()).map((value) => value.channel_id)).toEqual([a.channelId]);
-    expect(f.app.isles.store.publicAgent(a.id)).toMatchObject({
+    expect(f.app.isles.store.agents.public(a.id)).toMatchObject({
       threadId: a.threadId,
       workspace: a.workspace,
     });
@@ -595,7 +596,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       expect(original.steers).toEqual([]);
       original.completeInput();
       await nextTick();
-      expect(f.app.isles.store.publicAgent(agent.id).onlineStatus).toBe('busy');
+      expect(f.app.isles.store.agents.public(agent.id).onlineStatus).toBe('busy');
       expect(f.connections(agent)).toHaveLength(1);
       expect(original.closed).toBe(false);
       expect(original.agent.workspacePaths).toEqual([originalPath]);
@@ -636,7 +637,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       let agent: Agent;
       if (phase === 'resume') {
         agent = await f.create([first]);
-        await f.app.isles.runtime.stop(agent.id);
+        await f.app.isles.runtime.scheduler.stop(agent.id);
       }
       f.hooks.initialize = async (session, currentPhase) => {
         if (currentPhase !== phase || held) return;
@@ -644,7 +645,7 @@ describe('workspace paths through HTTP and native runtime', () => {
         entered.resolve();
         await gate.promise;
       };
-      if (phase === 'resume') await f.app.isles.runtime.resume(agent!.id);
+      if (phase === 'resume') await f.app.isles.runtime.scheduler.resume(agent!.id);
       else agent = await f.create([first], false);
       await entered.promise;
       const original = held!;
@@ -654,7 +655,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       gate.resolve();
       await expect.poll(() => f.deliveries(agent!)).toEqual(['seen']);
       const refreshed = f.latest(agent!);
-      const sessionId = f.app.isles.store.publicAgent(agent!.id).threadId;
+      const sessionId = f.app.isles.store.agents.public(agent!.id).threadId;
       expect(original.closed).toBe(true);
       expect(original.submissions).toEqual([]);
       expect(original.agent.workspacePaths).toEqual([first]);
@@ -679,7 +680,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       const first = await f.directory('first');
       const appended = await f.directory('appended');
       const agent = await f.create([first]);
-      if (stopped) await f.app.isles.runtime.stop(agent.id);
+      if (stopped) await f.app.isles.runtime.scheduler.stop(agent.id);
       await nextTick();
       const gate = deferred();
       const entered = deferred();
@@ -691,7 +692,7 @@ describe('workspace paths through HTTP and native runtime', () => {
         entered.resolve();
         await gate.promise;
       };
-      const replacing = f.app.isles.runtime.newSession(agent.id);
+      const replacing = f.app.isles.runtime.agents.newSession(agent.id);
       await entered.promise;
       if (source === 'global') expect((await f.save([appended])).statusCode).toBe(200);
       else await f.group([agent.id], [appended]);
@@ -702,11 +703,11 @@ describe('workspace paths through HTTP and native runtime', () => {
       expect(replaced.threadId).not.toBe(agent.threadId);
       if (stopped) {
         await nextTick();
-        expect(f.app.isles.store.publicAgent(agent.id)).toMatchObject({
+        expect(f.app.isles.store.agents.public(agent.id)).toMatchObject({
           control: 'stopped',
         });
         expect(f.connections(agent)).toHaveLength(2);
-        await f.app.isles.runtime.resume(agent.id);
+        await f.app.isles.runtime.scheduler.resume(agent.id);
       }
       await expect.poll(() => f.connections(agent).length).toBe(3);
       await f.ready(agent);
@@ -716,7 +717,7 @@ describe('workspace paths through HTTP and native runtime', () => {
       expect(refreshed.resumedIds).toEqual([replaced.threadId]);
       expect(refreshed.createdIds).toEqual([]);
       expect(f.connections(agent).flatMap((session) => session.submissions)).toEqual([]);
-      expect(f.app.isles.store.publicAgent(agent.id).threadId).toBe(replaced.threadId);
+      expect(f.app.isles.store.agents.public(agent.id).threadId).toBe(replaced.threadId);
     },
   );
 
@@ -737,8 +738,8 @@ describe('workspace paths through HTTP and native runtime', () => {
         await configure(paths);
       });
     try {
-      const firstWrite = f.app.isles.runtime.configureSharedWorkspaces([first]);
-      const secondWrite = f.app.isles.runtime.configureSharedWorkspaces([second]);
+      const firstWrite = f.app.isles.runtime.agents.configureSharedWorkspaces([first]);
+      const secondWrite = f.app.isles.runtime.agents.configureSharedWorkspaces([second]);
       await entered.promise;
       let closed = false;
       const close = f.app.close().then(() => {
@@ -754,10 +755,10 @@ describe('workspace paths through HTTP and native runtime', () => {
       await close;
       const restored = await f.open();
       await expect
-        .poll(() => restored.app.isles.store.publicAgent(agent.id).onlineStatus)
+        .poll(() => restored.app.isles.store.agents.public(agent.id).onlineStatus)
         .toBe('idle');
       expect(restored.config.current.sharedWorkspacePaths).toEqual([second]);
-      expect(restored.app.isles.store.publicAgent(agent.id)).toMatchObject({
+      expect(restored.app.isles.store.agents.public(agent.id)).toMatchObject({
         workspacePaths: [first, second],
         threadId: agent.threadId,
       });

@@ -81,11 +81,11 @@ try {
   assert.equal(response.statusCode, 201, response.body);
   const created = response.json() as { id: string; channelId: string };
   await waitFor(() => {
-    const agent = app.isles.store.publicAgent(created.id);
+    const agent = app.isles.store.agents.public(created.id);
     if (agent.health === 'error') throw new Error(agent.error ?? 'Native agent failed');
     return agent.onlineStatus === 'idle';
   });
-  const rootSessionId = app.isles.store.publicAgent(created.id).threadId;
+  const rootSessionId = app.isles.store.agents.public(created.id).threadId;
   const sent = await app.inject({
     method: 'POST',
     url: `/api/channels/${created.channelId}/messages`,
@@ -93,10 +93,10 @@ try {
   });
   assert.equal(sent.statusCode, 201, sent.body);
   await waitFor(() => {
-    const runs = app.isles.store.agentDetail(created.id).runs;
+    const runs = app.isles.store.views.agentDetail(created.id).runs;
     return runs.length === 3 && runs.every((run) => run.status === 'completed');
   });
-  const detail = app.isles.store.agentDetail(created.id);
+  const detail = app.isles.store.views.agentDetail(created.id);
   const rootRuns = detail.runs.filter((run) => run.threadId === rootSessionId);
   const childRuns = detail.runs.filter((run) => run.threadId === 'external-child');
   assert.deepEqual(rootRuns.map((run) => run.turnId).sort(), ['1', '2']);
@@ -114,14 +114,14 @@ try {
     ),
   );
   assert.equal(
-    app.isles.store.listMessages(created.channelId)[0]!.deliveries[0]!.status,
+    app.isles.store.messages.list(created.channelId)[0]!.deliveries[0]!.status,
     'accepted',
   );
-  await app.isles.runtime.stop(created.id);
-  await app.isles.runtime.resume(created.id);
-  await waitFor(() => app.isles.store.publicAgent(created.id).onlineStatus === 'idle');
-  assert.equal(app.isles.store.publicAgent(created.id).threadId, rootSessionId);
-  assert.equal(app.isles.store.agentDetail(created.id).runs.length, 3);
+  await app.isles.runtime.scheduler.stop(created.id);
+  await app.isles.runtime.scheduler.resume(created.id);
+  await waitFor(() => app.isles.store.agents.public(created.id).onlineStatus === 'idle');
+  assert.equal(app.isles.store.agents.public(created.id).threadId, rootSessionId);
+  assert.equal(app.isles.store.views.agentDetail(created.id).runs.length, 3);
   const backgroundResponse = await app.inject({
     method: 'POST',
     url: '/api/agents',
@@ -134,33 +134,33 @@ try {
   });
   assert.equal(backgroundResponse.statusCode, 201, backgroundResponse.body);
   const background = backgroundResponse.json() as { id: string; channelId: string };
-  await waitFor(() => app.isles.store.publicAgent(background.id).onlineStatus === 'idle');
-  const backgroundSessionId = app.isles.store.publicAgent(background.id).threadId;
+  await waitFor(() => app.isles.store.agents.public(background.id).onlineStatus === 'idle');
+  const backgroundSessionId = app.isles.store.agents.public(background.id).threadId;
   await app.inject({
     method: 'POST',
     url: `/api/channels/${background.channelId}/messages`,
     payload: { body: 'Stop the background child', clientId: randomUUID() },
   });
   await waitFor(() => {
-    const runs = app.isles.store.agentDetail(background.id).runs;
+    const runs = app.isles.store.views.agentDetail(background.id).runs;
     return (
       runs.some((run) => run.threadId === backgroundSessionId && run.status === 'completed') &&
       runs.some((run) => run.threadId === 'external-child' && run.phase === 'running')
     );
   });
-  await app.isles.runtime.stop(background.id);
-  const stopped = app.isles.store.agentDetail(background.id);
+  await app.isles.runtime.scheduler.stop(background.id);
+  const stopped = app.isles.store.views.agentDetail(background.id);
   assert.equal(
     stopped.runs.find((run) => run.threadId === 'external-child')?.status,
     'interrupted',
   );
-  assert.equal(app.isles.store.publicAgent(background.id).onlineStatus, 'stopped');
+  assert.equal(app.isles.store.agents.public(background.id).onlineStatus, 'stopped');
   await delay(600);
-  assert.equal(app.isles.store.agentDetail(background.id).runs.length, 2);
-  await app.isles.runtime.resume(background.id);
-  await waitFor(() => app.isles.store.publicAgent(background.id).onlineStatus === 'idle');
-  assert.equal(app.isles.store.publicAgent(background.id).threadId, backgroundSessionId);
-  assert.equal(app.isles.store.agentDetail(background.id).runs.length, 2);
+  assert.equal(app.isles.store.views.agentDetail(background.id).runs.length, 2);
+  await app.isles.runtime.scheduler.resume(background.id);
+  await waitFor(() => app.isles.store.agents.public(background.id).onlineStatus === 'idle');
+  assert.equal(app.isles.store.agents.public(background.id).threadId, backgroundSessionId);
+  assert.equal(app.isles.store.views.agentDetail(background.id).runs.length, 2);
   Object.assign(report, {
     passed: true,
     rootSessionId,

@@ -85,14 +85,14 @@ describe('Agent batch creation', () => {
         steerEnabled: true,
         dangerFullAccess: true,
       });
-      await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+      await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
       expect(harness.latest(agent.id).calls[0]!.method).toBe('thread/start');
     }
-    expect(new Set(agents.map((agent) => app.isles.store.getAgent(agent.id).nativeHome)).size).toBe(
-      1,
-    );
     expect(
-      new Set(agents.map((agent) => app.isles.store.publicAgent(agent.id).threadId)).size,
+      new Set(agents.map((agent) => app.isles.store.agents.get(agent.id).nativeHome)).size,
+    ).toBe(1);
+    expect(
+      new Set(agents.map((agent) => app.isles.store.agents.public(agent.id).threadId)).size,
     ).toBe(3);
   });
 
@@ -122,21 +122,21 @@ describe('Agent batch creation', () => {
       'solax-2-99',
       `other-${prefix}-100`,
     ])
-      store.createAgent({ ...storedInput, name });
-    const deleted = store.createAgent({ ...storedInput, name: `${prefix}-9` });
-    store.deleteAgent(deleted.id);
+      store.agents.create({ ...storedInput, name });
+    const deleted = store.agents.create({ ...storedInput, name: `${prefix}-9` });
+    store.agents.delete(deleted.id);
     expect(
-      store.createAgents({ ...storedInput, name: prefix }, 2).map((agent) => agent.name),
+      store.agents.createMany({ ...storedInput, name: prefix }, 2).map((agent) => agent.name),
     ).toEqual([`${prefix}-10`, `${prefix}-11`]);
-    expect(store.createAgents({ ...storedInput, name: 'some name ' }, 1)[0]!.name).toBe(
+    expect(store.agents.createMany({ ...storedInput, name: 'some name ' }, 1)[0]!.name).toBe(
       'some name -1',
     );
   });
 
   it('increments large integer suffixes without losing precision', async () => {
     const store = await storage();
-    store.createAgent({ ...storedInput, name: 'sol-9007199254740993' });
-    expect(store.createAgents(storedInput, 2).map((agent) => agent.name)).toEqual([
+    store.agents.create({ ...storedInput, name: 'sol-9007199254740993' });
+    expect(store.agents.createMany(storedInput, 2).map((agent) => agent.name)).toEqual([
       'sol-9007199254740994',
       'sol-9007199254740995',
     ]);
@@ -145,25 +145,27 @@ describe('Agent batch creation', () => {
   it('validates every generated length before inserting or publishing an event', async () => {
     const store = await storage();
     const prefix = 'a'.repeat(78);
-    store.createAgent({ ...storedInput, name: `${prefix}-8` });
+    store.agents.create({ ...storedInput, name: `${prefix}-8` });
     const cursor = store.cursor();
     const listener = vi.fn();
     store.subscribe(listener);
-    expect(() => store.createAgents({ ...storedInput, name: prefix }, 2)).toThrow('请缩短名称前缀');
-    expect(store.listAgents()).toHaveLength(1);
+    expect(() => store.agents.createMany({ ...storedInput, name: prefix }, 2)).toThrow(
+      '请缩短名称前缀',
+    );
+    expect(store.agents.list()).toHaveLength(1);
     expect(store.cursor()).toBe(cursor);
     expect(listener).not.toHaveBeenCalled();
     const huge = '9'.repeat(76);
-    store.createAgent({ ...storedInput, name: `sol-${huge}` });
-    expect(() => store.createAgents(storedInput, 1)).toThrow('请缩短名称前缀');
-    expect(store.listAgents()).toHaveLength(2);
+    store.agents.create({ ...storedInput, name: `sol-${huge}` });
+    expect(() => store.agents.createMany(storedInput, 1)).toThrow('请缩短名称前缀');
+    expect(store.agents.list()).toHaveLength(2);
   });
 
   it('commits the whole batch before publishing its first event and rolls back an insert failure', async () => {
     const store = await storage();
     const visibleCounts: number[] = [];
-    const unsubscribe = store.subscribe(() => visibleCounts.push(store.listAgents().length));
-    store.createAgents(storedInput, 3);
+    const unsubscribe = store.subscribe(() => visibleCounts.push(store.agents.list().length));
+    store.agents.createMany(storedInput, 3);
     expect(visibleCounts).toEqual([3, 3, 3, 3, 3, 3]);
     unsubscribe();
     const cursor = store.cursor();
@@ -174,11 +176,11 @@ describe('Agent batch creation', () => {
       WHEN NEW.name = 'rollback-2'
       BEGIN SELECT RAISE(ABORT, 'batch insert rejected'); END;
     `);
-    expect(() => store.createAgents({ ...storedInput, name: 'rollback' }, 3)).toThrow(
+    expect(() => store.agents.createMany({ ...storedInput, name: 'rollback' }, 3)).toThrow(
       'batch insert rejected',
     );
-    expect(store.listAgents()).toHaveLength(3);
-    expect(store.listChannels()).toHaveLength(3);
+    expect(store.agents.list()).toHaveLength(3);
+    expect(store.channels.list()).toHaveLength(3);
     expect(store.cursor()).toBe(cursor);
     expect(listener).not.toHaveBeenCalled();
   });
@@ -216,7 +218,7 @@ describe('Agent batch creation', () => {
       { ...input, name: 'a'.repeat(79) },
     ]) {
       expect((await create(payload)).statusCode).toBe(400);
-      expect(app.isles.store.listAgents()).toEqual([]);
+      expect(app.isles.store.agents.list()).toEqual([]);
       expect(app.isles.store.cursor()).toBe(0);
       expect(harness.clients).toHaveLength(0);
     }
@@ -228,7 +230,7 @@ describe('Agent batch creation', () => {
       const { app, harness, create } = await fixture();
       const response = await create({ ...input, count: 3, ...selection });
       expect(response.statusCode).toBe(selection.harness ? 404 : 400);
-      expect(app.isles.store.listAgents()).toEqual([]);
+      expect(app.isles.store.agents.list()).toEqual([]);
       expect(harness.clients).toHaveLength(0);
     },
   );
@@ -239,11 +241,11 @@ describe('Agent batch creation', () => {
       status: async () => ({ ...(await testCatalog.status()), authenticated: false }),
     });
     expect((await unavailable.create({ ...input, count: 3 })).statusCode).toBe(503);
-    expect(unavailable.app.isles.store.listAgents()).toEqual([]);
+    expect(unavailable.app.isles.store.agents.list()).toEqual([]);
     const unsupported = await fixture(testCatalog, false);
     expect((await unsupported.create({ ...input, count: 3, steerEnabled: true })).statusCode).toBe(
       400,
     );
-    expect(unsupported.app.isles.store.listAgents()).toEqual([]);
+    expect(unsupported.app.isles.store.agents.list()).toEqual([]);
   });
 });

@@ -40,15 +40,15 @@ async function fixture(catalog: HarnessCatalog = testCatalog) {
   const app = await open();
   cleanups.push(() => app.close());
   const create = async (name = '测试 Agent', canCreateGroups = false) => {
-    const result = await app.isles.runtime.createAgent({
+    const result = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name,
       model: 'test-model',
       reasoningEffort: 'max',
       canCreateGroups,
     });
-    await expect.poll(() => app.isles.store.publicAgent(result.id).onlineStatus).toBe('idle');
-    return app.isles.store.publicAgent(result.id);
+    await expect.poll(() => app.isles.store.agents.public(result.id).onlineStatus).toBe('idle');
+    return app.isles.store.agents.public(result.id);
   };
   const say = (channelId: string, body: string, extra: { mentions?: string[] } = {}) =>
     app.isles.runtime.send(channelId, { body, clientId: randomUUID(), ...extra });
@@ -56,11 +56,11 @@ async function fixture(catalog: HarnessCatalog = testCatalog) {
     app.isles.runtime.createGroup('admin', { name, memberIds });
   /** Delivery status of each channel message for one Agent. */
   const deliveries = (channelId: string, agentId: string) =>
-    app.isles.store
-      .listMessages(channelId)
+    app.isles.store.messages
+      .list(channelId)
       .map((m) => m.deliveries?.find((d) => d.agentId === agentId)?.status);
   const ready = (id: string) =>
-    expect.poll(() => app.isles.store.publicAgent(id).onlineStatus).toBe('idle');
+    expect.poll(() => app.isles.store.agents.public(id).onlineStatus).toBe('idle');
   return { dir, app, harness, create, open, say, group, deliveries, ready };
 }
 
@@ -69,7 +69,7 @@ describe('durable runtime with simulated Codex', () => {
     const { app, harness, create, ready } = await fixture();
     const agent = await create('Before');
     const originalClient = harness.latest(agent.id);
-    const renamed = await app.isles.runtime.updateAgent(agent.id, { name: 'After' });
+    const renamed = await app.isles.runtime.agents.updateAgent(agent.id, { name: 'After' });
     expect(renamed).toMatchObject({
       id: agent.id,
       name: 'After',
@@ -90,7 +90,7 @@ describe('durable runtime with simulated Codex', () => {
       'Agent name: "After"',
     );
     const cursor = app.isles.store.cursor();
-    await app.isles.runtime.updateAgent(agent.id, { name: 'After' });
+    await app.isles.runtime.agents.updateAgent(agent.id, { name: 'After' });
     expect(app.isles.store.cursor()).toBe(cursor);
     expect(harness.clients).toHaveLength(2);
   });
@@ -112,7 +112,7 @@ describe('durable runtime with simulated Codex', () => {
     const agent = await create();
     say(agent.channelId, 'First turn');
     const originalClient = harness.latest(agent.id);
-    await app.isles.runtime.updateAgent(agent.id, {
+    await app.isles.runtime.agents.updateAgent(agent.id, {
       model: 'second-model',
       reasoningEffort: 'high',
     });
@@ -120,7 +120,7 @@ describe('durable runtime with simulated Codex', () => {
     expect(originalClient.calls.find((call) => call.method === 'turn/start')).toMatchObject({
       params: { model: 'test-model', effort: 'max', threadId: agent.threadId },
     });
-    expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('busy');
+    expect(app.isles.store.agents.public(agent.id).onlineStatus).toBe('busy');
     say(agent.channelId, 'Next turn');
     originalClient.complete();
     await expect.poll(() => harness.turns).toBe(2);
@@ -162,7 +162,7 @@ describe('durable runtime with simulated Codex', () => {
     });
     harness.useStore(app.isles.store);
     cleanups.push(() => app.close());
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name: 'Before connection',
       model: 'test-model',
@@ -171,7 +171,7 @@ describe('durable runtime with simulated Codex', () => {
     await expect.poll(() => Boolean(releaseConnection)).toBe(true);
     expect(harness.clients).toHaveLength(0);
     expect(guidance[0]).toContain('Agent name: "Before connection"');
-    await app.isles.runtime.updateAgent(agent.id, {
+    await app.isles.runtime.agents.updateAgent(agent.id, {
       name: 'After connection',
       reasoningEffort: 'high',
     });
@@ -194,21 +194,21 @@ describe('durable runtime with simulated Codex', () => {
     expect(refreshedClient.calls.find((call) => call.method === 'turn/start')).toMatchObject({
       params: { effort: 'high', threadId: initialClient.threadId },
     });
-    expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
+    expect(app.isles.store.agents.public(agent.id)).toMatchObject({
       name: 'After connection',
       threadId: initialClient.threadId,
       workspace: agent.workspace,
     });
     expect(harness.persistedThreads.size).toBe(1);
     refreshedClient.complete();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
   });
 
   it('rejects invalid partial edits atomically and keeps stopped Agents stopped after valid edits', async () => {
     const { app, harness, create } = await fixture();
     const agent = await create();
-    await app.isles.runtime.stop(agent.id);
-    const before = app.isles.store.publicAgent(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
+    const before = app.isles.store.agents.public(agent.id);
     const cursor = app.isles.store.cursor();
     for (const payload of [
       {},
@@ -223,10 +223,10 @@ describe('durable runtime with simulated Codex', () => {
         payload,
       });
       expect(response.statusCode).toBe(400);
-      expect(app.isles.store.publicAgent(agent.id)).toEqual(before);
+      expect(app.isles.store.agents.public(agent.id)).toEqual(before);
     }
     expect(app.isles.store.cursor()).toBe(cursor);
-    const changed = await app.isles.runtime.updateAgent(agent.id, {
+    const changed = await app.isles.runtime.agents.updateAgent(agent.id, {
       name: 'Stopped rename',
       reasoningEffort: 'high',
       canCreateGroups: true,
@@ -257,7 +257,7 @@ describe('durable runtime with simulated Codex', () => {
     const { app, create } = await fixture(catalog);
     const agent = await create();
     unavailable = true;
-    const edited = await app.isles.runtime.updateAgent(agent.id, {
+    const edited = await app.isles.runtime.agents.updateAgent(agent.id, {
       name: 'Offline rename',
       canCreateGroups: true,
       model: agent.model,
@@ -296,18 +296,18 @@ describe('durable runtime with simulated Codex', () => {
     };
     const { app, create } = await fixture(catalog);
     const agent = await create();
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     delayModels = true;
-    const delayed = app.isles.runtime.updateAgent(agent.id, {
+    const delayed = app.isles.runtime.agents.updateAgent(agent.id, {
       model: 'max-model',
       name: 'Rejected rename',
     });
     const rejection = expect(delayed).rejects.toMatchObject({ statusCode: 400 });
     await expect.poll(() => Boolean(releaseModels)).toBe(true);
-    await app.isles.runtime.updateAgent(agent.id, { reasoningEffort: 'high' });
+    await app.isles.runtime.agents.updateAgent(agent.id, { reasoningEffort: 'high' });
     releaseModels!();
     await rejection;
-    expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
+    expect(app.isles.store.agents.public(agent.id)).toMatchObject({
       name: agent.name,
       model: agent.model,
       reasoningEffort: 'high',
@@ -335,7 +335,7 @@ describe('durable runtime with simulated Codex', () => {
       clientId: 'retained-reply',
     });
     client.question();
-    const question = app.isles.store.agentDetail(agent.id).questions[0]!;
+    const question = app.isles.store.views.agentDetail(agent.id).questions[0]!;
     say(agent.channelId, 'Queued input');
     const deleted = await app.inject({ method: 'DELETE', url: `/api/agents/${agent.id}` });
     expect(deleted.statusCode).toBe(200);
@@ -348,8 +348,8 @@ describe('durable runtime with simulated Codex', () => {
     });
     expect(client.closed).toBe(true);
     expect(client.calls.map((call) => call.method)).toContain('turn/interrupt');
-    expect(app.isles.store.getQuestion(question.id).status).toBe('expired');
-    expect(app.isles.store.memberIds(shared.id)).toEqual([other.id]);
+    expect(app.isles.store.questions.get(question.id).status).toBe('expired');
+    expect(app.isles.store.channels.memberIds(shared.id)).toEqual([other.id]);
     expect(
       (await app.inject('/api/agents')).json().agents.map((a: { id: string }) => a.id),
     ).toEqual([other.id]);
@@ -362,7 +362,7 @@ describe('durable runtime with simulated Codex', () => {
       questions: [],
     });
     expect(
-      app.isles.store.channelDetail(agent.channelId).messages.map((message) => message.body),
+      app.isles.store.views.channelDetail(agent.channelId).messages.map((message) => message.body),
     ).toEqual(['Running input', 'Retained reply', 'Queued input']);
     expect(await readFile(privateFile, 'utf8')).toBe('personal');
     expect(await readFile(sharedFile, 'utf8')).toBe('shared');
@@ -419,16 +419,16 @@ describe('durable runtime with simulated Codex', () => {
     await app.close();
     const restored = await open();
     cleanups.push(() => restored.close());
-    await expect.poll(() => restored.isles.store.publicAgent(other.id).onlineStatus).toBe('idle');
-    expect(restored.isles.store.publicAgent(agent.id)).toMatchObject({
+    await expect.poll(() => restored.isles.store.agents.public(other.id).onlineStatus).toBe('idle');
+    expect(restored.isles.store.agents.public(agent.id)).toMatchObject({
       lifecycle: 'deleted',
       threadId: agent.threadId,
     });
     expect(harness.clients.filter((candidate) => candidate.agent.id === agent.id)).toHaveLength(
       clientsBefore,
     );
-    expect(restored.isles.store.listAgents().map((candidate) => candidate.id)).toEqual([other.id]);
-    expect(restored.isles.store.agentDetail(agent.id).runs).toEqual(detail.runs);
+    expect(restored.isles.store.agents.list().map((candidate) => candidate.id)).toEqual([other.id]);
+    expect(restored.isles.store.views.agentDetail(agent.id).runs).toEqual(detail.runs);
   });
 
   it('blocks management and private input while deletion waits for an initial native connection', async () => {
@@ -451,20 +451,22 @@ describe('durable runtime with simulated Codex', () => {
     cleanups.push(async () => {
       releaseConnection?.();
     });
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name: 'Connecting',
       model: 'test-model',
       reasoningEffort: 'high',
     });
     await expect.poll(() => Boolean(releaseConnection)).toBe(true);
-    const deleting = app.isles.runtime.deleteAgent(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).control).toBe('stopped');
-    await expect(app.isles.runtime.resume(agent.id)).rejects.toMatchObject({ statusCode: 409 });
+    const deleting = app.isles.runtime.agents.deleteAgent(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).control).toBe('stopped');
+    await expect(app.isles.runtime.scheduler.resume(agent.id)).rejects.toMatchObject({
+      statusCode: 409,
+    });
     await expect(
-      app.isles.runtime.updateAgent(agent.id, { name: 'Revived' }),
+      app.isles.runtime.agents.updateAgent(agent.id, { name: 'Revived' }),
     ).rejects.toMatchObject({ statusCode: 409 });
-    await expect(app.isles.runtime.deleteAgent(agent.id)).rejects.toMatchObject({
+    await expect(app.isles.runtime.agents.deleteAgent(agent.id)).rejects.toMatchObject({
       statusCode: 409,
     });
     expect(() =>
@@ -497,16 +499,16 @@ describe('durable runtime with simulated Codex', () => {
     const { app, create } = await fixture(catalog);
     const agent = await create();
     delay = true;
-    const edit = app.isles.runtime.updateAgent(agent.id, {
+    const edit = app.isles.runtime.agents.updateAgent(agent.id, {
       reasoningEffort: 'high',
       name: 'Rejected rename',
     });
     const rejection = expect(edit).rejects.toMatchObject({ statusCode: 410 });
     await expect.poll(() => Boolean(releaseModels)).toBe(true);
-    await app.isles.runtime.deleteAgent(agent.id);
+    await app.isles.runtime.agents.deleteAgent(agent.id);
     releaseModels!();
     await rejection;
-    expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
+    expect(app.isles.store.agents.public(agent.id)).toMatchObject({
       lifecycle: 'deleted',
       name: agent.name,
       reasoningEffort: 'max',
@@ -530,10 +532,10 @@ describe('durable runtime with simulated Codex', () => {
       await closed;
       client.closed = true;
     };
-    const resume = app.isles.runtime.resume(agent.id);
+    const resume = app.isles.runtime.scheduler.resume(agent.id);
     const rejection = expect(resume).rejects.toMatchObject({ statusCode: 409 });
     await expect.poll(() => closing).toBe(true);
-    const deleting = app.isles.runtime.deleteAgent(agent.id);
+    const deleting = app.isles.runtime.agents.deleteAgent(agent.id);
     releaseClose!();
     await rejection;
     expect(await deleting).toMatchObject({ lifecycle: 'deleted', control: 'stopped' });
@@ -557,19 +559,19 @@ describe('durable runtime with simulated Codex', () => {
       await closed;
       client.closed = true;
     };
-    const resume = app.isles.runtime.resume(agent.id);
+    const resume = app.isles.runtime.scheduler.resume(agent.id);
     const rejection = expect(resume).rejects.toMatchObject({ statusCode: 409 });
     await expect.poll(() => closing).toBe(true);
-    const stopping = app.isles.runtime.stop(agent.id);
+    const stopping = app.isles.runtime.scheduler.stop(agent.id);
     releaseClose!();
     await Promise.all([rejection, stopping]);
-    expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
+    expect(app.isles.store.agents.public(agent.id)).toMatchObject({
       control: 'stopped',
       threadId: agent.threadId,
     });
     expect(harness.clients).toHaveLength(1);
-    await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await app.isles.runtime.scheduler.resume(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     expect(harness.clients).toHaveLength(2);
     expect(harness.latest(agent.id).calls[0]).toMatchObject({
       method: 'thread/resume',
@@ -598,42 +600,42 @@ describe('durable runtime with simulated Codex', () => {
     await writeFile(configFile, '[paths]\nworkspace_dir = "next-workspace"\n');
     const restored = await open();
     cleanups.push(() => restored.close());
-    await expect.poll(() => restored.isles.store.publicAgent(first.id).onlineStatus).toBe('idle');
-    expect(restored.isles.store.publicAgent(first.id)).toMatchObject({
+    await expect.poll(() => restored.isles.store.agents.public(first.id).onlineStatus).toBe('idle');
+    expect(restored.isles.store.agents.public(first.id)).toMatchObject({
       workspace: first.workspace,
       threadId: first.threadId,
     });
     expect(await readFile(join(first.workspace, 'AGENTS.md'), 'utf8')).toContain(
       JSON.stringify(join(dir, 'next-workspace', 'shared')),
     );
-    const third = await restored.isles.runtime.createAgent({
+    const third = await restored.isles.runtime.agents.createAgent({
       harness: 'codex',
       name: 'New Agent',
       model: 'test-model',
       reasoningEffort: 'max',
     });
-    await expect.poll(() => restored.isles.store.publicAgent(third.id).onlineStatus).toBe('idle');
+    await expect.poll(() => restored.isles.store.agents.public(third.id).onlineStatus).toBe('idle');
     expect(third.workspace).toBe(join(dir, 'next-workspace', 'agents', third.id, 'workspace'));
     expect(await readFile(payloadPath, 'utf8')).toBe('Shared handoff');
   });
   it('refuses to run when native discovery does not load the workspace guidance, without replacing the thread', async () => {
     const { app, harness } = await fixture();
     harness.missingGuidance = true;
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name: 'Missing guidance',
       model: 'test-model',
       reasoningEffort: 'max',
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).health).toBe('error');
-    const failed = app.isles.store.publicAgent(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).health).toBe('error');
+    const failed = app.isles.store.agents.public(agent.id);
     expect(failed.error).toContain('未确认加载工作目录的 AGENTS.md');
     expect(failed.threadId).toBe(harness.latest(agent.id).threadId);
     expect(harness.turns).toBe(0);
     harness.missingGuidance = false;
-    await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
-    expect(app.isles.store.publicAgent(agent.id).threadId).toBe(failed.threadId);
+    await app.isles.runtime.scheduler.resume(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
+    expect(app.isles.store.agents.public(agent.id).threadId).toBe(failed.threadId);
     expect(harness.turns).toBe(0);
     expect(
       harness.clients
@@ -667,7 +669,7 @@ describe('durable runtime with simulated Codex', () => {
     harness.latest(agent.id).complete();
     await ready(agent.id);
     expect(deliveries(agent.channelId, agent.id)).toEqual(['seen', 'seen', 'seen']);
-    const detail = app.isles.store.agentDetail(agent.id);
+    const detail = app.isles.store.views.agentDetail(agent.id);
     expect(detail.runs).toHaveLength(2);
     expect(detail.runs.every((r) => r.threadId === agent.threadId)).toBe(true);
     expect(detail.runs.map((r) => r.inputs[0]!.messageSeqs.length).sort()).toEqual([1, 2]);
@@ -681,7 +683,7 @@ describe('durable runtime with simulated Codex', () => {
         .map((c) => c.params.clientUserMessageId)
         .sort(),
     ).toEqual(detail.runs.map((r) => r.id).sort());
-    expect(app.isles.store.listMessages(agent.channelId).map((m) => m.senderKind)).toEqual([
+    expect(app.isles.store.messages.list(agent.channelId).map((m) => m.senderKind)).toEqual([
       'admin',
       'admin',
       'admin',
@@ -701,17 +703,17 @@ describe('durable runtime with simulated Codex', () => {
       body: '停止前已送达',
       clientId: 'accepted-before-stop',
     });
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     app.isles.runtime.send(agent.channelId, { body: '停止后消息', clientId: 'pending' });
     expect(harness.turns).toBe(1);
     await app.close();
     const restarted = await open();
     cleanups.push(() => restarted.close());
-    expect(restarted.isles.store.publicAgent(agent.id).control).toBe('stopped');
+    expect(restarted.isles.store.agents.public(agent.id).control).toBe('stopped');
     expect(
-      restarted.isles.store.listMessages(agent.channelId).map((m) => m.deliveries[0]!.status),
+      restarted.isles.store.messages.list(agent.channelId).map((m) => m.deliveries[0]!.status),
     ).toEqual(['seen', 'pending']);
-    await restarted.isles.runtime.resume(agent.id);
+    await restarted.isles.runtime.scheduler.resume(agent.id);
     await expect.poll(() => harness.turns).toBe(2);
     expect(harness.bodies(agent.id)[1]).toEqual(['停止后消息']);
     const client = harness.latest(agent.id);
@@ -734,11 +736,12 @@ describe('durable runtime with simulated Codex', () => {
     await expect
       .poll(
         () =>
-          restarted.isles.store.agentDetail(agent.id).runs.filter((r) => r.status === 'completed')
-            .length,
+          restarted.isles.store.views
+            .agentDetail(agent.id)
+            .runs.filter((r) => r.status === 'completed').length,
       )
       .toBe(1);
-    expect(restarted.isles.store.agentDetail(agent.id).runs).toHaveLength(2);
+    expect(restarted.isles.store.views.agentDetail(agent.id).runs).toHaveLength(2);
   });
 
   it('resumes an Agent after an authentication failure while preserving its delivered input', async () => {
@@ -753,7 +756,7 @@ describe('durable runtime with simulated Codex', () => {
       threadId: agent.threadId,
       turn: { id: originalClient.turnId, status: 'failed', error: { message: error } },
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).error).toBe(error);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).error).toBe(error);
     app.isles.runtime.send(agent.channelId, { body: 'Queued input', clientId: 'pending' });
     await app.close();
     const restarted = await open();
@@ -765,16 +768,18 @@ describe('durable runtime with simulated Codex', () => {
       params: { threadId: agent.threadId },
     });
     expect(harness.bodies(agent.id)).toEqual([['Failed input'], ['Queued input']]);
-    expect(restarted.isles.store.publicAgent(agent.id)).toMatchObject({
+    expect(restarted.isles.store.agents.public(agent.id)).toMatchObject({
       threadId: agent.threadId,
       error: null,
       onlineStatus: 'busy',
     });
     expect(
-      restarted.isles.store.listMessages(agent.channelId).map((m) => m.deliveries[0]!.status),
+      restarted.isles.store.messages.list(agent.channelId).map((m) => m.deliveries[0]!.status),
     ).toEqual(['seen', 'seen']);
     harness.latest(agent.id).complete();
-    await expect.poll(() => restarted.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await expect
+      .poll(() => restarted.isles.store.agents.public(agent.id).onlineStatus)
+      .toBe('idle');
     expect(
       harness.clients.flatMap((c) => c.calls).filter((c) => c.method === 'thread/start'),
     ).toHaveLength(1);
@@ -785,21 +790,21 @@ describe('durable runtime with simulated Codex', () => {
     const missing = await create('Missing session');
     const healthy = await create('Healthy');
     const stopped = await create('Stopped');
-    await app.isles.runtime.stop(stopped.id);
+    await app.isles.runtime.scheduler.stop(stopped.id);
     await app.close();
     harness.persistedThreads.delete(missing.threadId!);
     const restarted = await open();
     cleanups.push(() => restarted.close());
-    await expect.poll(() => restarted.isles.store.publicAgent(missing.id).health).toBe('error');
+    await expect.poll(() => restarted.isles.store.agents.public(missing.id).health).toBe('error');
     await expect
-      .poll(() => restarted.isles.store.publicAgent(healthy.id).onlineStatus)
+      .poll(() => restarted.isles.store.agents.public(healthy.id).onlineStatus)
       .toBe('idle');
-    expect(restarted.isles.store.publicAgent(missing.id)).toMatchObject({
+    expect(restarted.isles.store.agents.public(missing.id)).toMatchObject({
       threadId: missing.threadId,
       control: 'running',
       error: 'no rollout found for thread id',
     });
-    expect(restarted.isles.store.publicAgent(stopped.id).control).toBe('stopped');
+    expect(restarted.isles.store.agents.public(stopped.id).control).toBe('stopped');
     expect(harness.clients.filter((c) => c.agent.id === stopped.id)).toHaveLength(1);
     expect(harness.latest(missing.id).closed).toBe(true);
     restarted.isles.runtime.start('http://127.0.0.1:1');
@@ -818,7 +823,9 @@ describe('durable runtime with simulated Codex', () => {
       harness.clients.flatMap((c) => c.calls).filter((c) => c.method === 'thread/start'),
     ).toHaveLength(3);
     harness.latest(missing.id).complete();
-    await expect.poll(() => retried.isles.store.publicAgent(missing.id).onlineStatus).toBe('idle');
+    await expect
+      .poll(() => retried.isles.store.agents.public(missing.id).onlineStatus)
+      .toBe('idle');
   });
 
   it('automatically recovers after an interrupted run while preserving accepted input', async () => {
@@ -833,13 +840,13 @@ describe('durable runtime with simulated Codex', () => {
     const restarted = await open();
     cleanups.push(() => restarted.close());
     const store = restarted.isles.store;
-    expect(store.listMessages(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen');
-    expect(store.agentDetail(agent.id).runs[0]!.status).toBe('unknown');
+    expect(store.messages.list(agent.channelId)[0]!.deliveries[0]!.status).toBe('seen');
+    expect(store.views.agentDetail(agent.id).runs[0]!.status).toBe('unknown');
     await expect.poll(() => harness.turns).toBe(2);
-    expect(store.publicAgent(agent.id)).toMatchObject({ threadId: agent.threadId, error: null });
+    expect(store.agents.public(agent.id)).toMatchObject({ threadId: agent.threadId, error: null });
     expect(harness.bodies(agent.id)[1]).toEqual(['后续排队']);
     expect(
-      store
+      store.views
         .agentDetail(agent.id)
         .runs.filter((r) => r.inputs.some((i) => i.messageSeqs.includes(accepted.seq))),
     ).toHaveLength(1);
@@ -849,35 +856,35 @@ describe('durable runtime with simulated Codex', () => {
   it('reports missing thread and native rejection, with no new-thread fallback', async () => {
     const { app, harness, create } = await fixture();
     const agent = await create();
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     harness.failResume = true;
-    await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).health).toBe('error');
-    expect(app.isles.store.publicAgent(agent.id).threadId).toBe(agent.threadId);
+    await app.isles.runtime.scheduler.resume(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).health).toBe('error');
+    expect(app.isles.store.agents.public(agent.id).threadId).toBe(agent.threadId);
     expect(
       harness.clients.flatMap((c) => c.calls).filter((c) => c.method === 'thread/start'),
     ).toHaveLength(1);
     harness.failResume = false;
-    await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await app.isles.runtime.scheduler.resume(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     harness.failTurn = 'reject';
     app.isles.runtime.send(agent.channelId, { body: '原生拒绝', clientId: 'reject' });
     await expect
-      .poll(() => app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status)
+      .poll(() => app.isles.store.messages.list(agent.channelId)[0]!.deliveries[0]!.status)
       .toBe('rejected');
   });
 
   it('refuses to resume a thread that lives in another Codex home instead of starting a new one', async () => {
     const { app, harness, create } = await fixture();
     const agent = await create();
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     app.isles.store.database.sqlite
       .prepare('update agents set native_home = ? where id = ?')
       .run('/old/private/codex', agent.id);
-    await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).health).toBe('error');
-    expect(app.isles.store.publicAgent(agent.id).error).toContain('/old/private/codex');
-    expect(app.isles.store.publicAgent(agent.id).threadId).toBe(agent.threadId);
+    await app.isles.runtime.scheduler.resume(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).health).toBe('error');
+    expect(app.isles.store.agents.public(agent.id).error).toContain('/old/private/codex');
+    expect(app.isles.store.agents.public(agent.id).threadId).toBe(agent.threadId);
     expect(harness.clients.filter((c) => c.agent.id === agent.id)).toHaveLength(1);
   });
 
@@ -887,13 +894,13 @@ describe('durable runtime with simulated Codex', () => {
     harness.failTurn = 'unknown';
     app.isles.runtime.send(agent.channelId, { body: '确认丢失', clientId: 'lost-ack' });
     await expect
-      .poll(() => app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status)
+      .poll(() => app.isles.store.messages.list(agent.channelId)[0]!.deliveries[0]!.status)
       .toBe('unknown');
-    expect(app.isles.store.publicAgent(agent.id).health).toBe('error');
+    expect(app.isles.store.agents.public(agent.id).health).toBe('error');
     harness.failTurn = undefined;
-    await app.isles.runtime.resume(agent.id);
+    await app.isles.runtime.scheduler.resume(agent.id);
     await expect
-      .poll(() => app.isles.store.publicAgent(agent.id))
+      .poll(() => app.isles.store.agents.public(agent.id))
       .toMatchObject({ health: 'ok', onlineStatus: 'needs_attention' });
     expect(
       harness.clients.flatMap((c) => c.calls).filter((c) => c.method === 'turn/start'),
@@ -914,19 +921,19 @@ describe('durable runtime with simulated Codex', () => {
     expect(await readFile(join(agent.workspace, 'AGENTS.md'), 'utf8')).toContain(
       'Stay silent when an external conversation needs no reply.',
     );
-    expect(app.isles.store.agentDetail(agent.id).runs).toEqual([]);
-    expect(app.isles.store.listMessages(agent.channelId)).toEqual([]);
+    expect(app.isles.store.views.agentDetail(agent.id).runs).toEqual([]);
+    expect(app.isles.store.messages.list(agent.channelId)).toEqual([]);
     app.isles.runtime.send(agent.channelId, { body: '仍在执行', clientId: 'live' });
     await expect
-      .poll(() => app.isles.store.listMessages(agent.channelId)[0]!.deliveries[0]!.status)
+      .poll(() => app.isles.store.messages.list(agent.channelId)[0]!.deliveries[0]!.status)
       .toBe('seen');
     const cursor = app.isles.store.cursor();
     await expect(open()).rejects.toThrow('另一个 Isles');
     expect(app.isles.store.cursor()).toBe(cursor);
-    expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('busy');
-    await app.isles.runtime.stop(agent.id);
-    await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    expect(app.isles.store.agents.public(agent.id).onlineStatus).toBe('busy');
+    await app.isles.runtime.scheduler.stop(agent.id);
+    await app.isles.runtime.scheduler.resume(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     expect(
       harness.clients.flatMap((c) => c.calls).filter((c) => c.method === 'thread/inject_items'),
     ).toHaveLength(1);
@@ -937,13 +944,15 @@ describe('durable runtime with simulated Codex', () => {
     const agent = await create();
     app.isles.runtime.send(agent.channelId, { body: '提问', clientId: 'question' });
     const client = harness.latest(agent.id);
-    await expect.poll(() => app.isles.store.agentDetail(agent.id).runs[0]!.phase).toBe('running');
+    await expect
+      .poll(() => app.isles.store.views.agentDetail(agent.id).runs[0]!.phase)
+      .toBe('running');
     client.question();
-    const question = app.isles.store.agentDetail(agent.id).questions[0]!;
-    expect(app.isles.store.agentDetail(agent.id).runs[0]!.phase).toBe('waiting');
-    expect(app.isles.store.channelDetail(agent.channelId).questions.map((q) => q.id)).toEqual([
-      question.id,
-    ]);
+    const question = app.isles.store.views.agentDetail(agent.id).questions[0]!;
+    expect(app.isles.store.views.agentDetail(agent.id).runs[0]!.phase).toBe('waiting');
+    expect(app.isles.store.views.channelDetail(agent.channelId).questions.map((q) => q.id)).toEqual(
+      [question.id],
+    );
     const answer = (id: string, value: string) =>
       app.inject({
         method: 'POST',
@@ -965,12 +974,12 @@ describe('durable runtime with simulated Codex', () => {
       { id: 700, result: { answers: { choice: { answers: ['继续'] } } } },
     ]);
     client.question(701);
-    const stale = app.isles.store.agentDetail(agent.id).questions[0]!;
-    await app.isles.runtime.stop(agent.id);
+    const stale = app.isles.store.views.agentDetail(agent.id).questions[0]!;
+    await app.isles.runtime.scheduler.stop(agent.id);
     expect((await answer(stale.id, '继续')).statusCode).toBe(409);
     expect(client.responses).toHaveLength(1);
-    await app.isles.runtime.resume(agent.id);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await app.isles.runtime.scheduler.resume(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     harness.latest(agent.id).handlers.request(702, 'unknown/request', {});
     expect(harness.latest(agent.id).rejections).toContain(702);
   });
@@ -983,8 +992,10 @@ describe('durable runtime with simulated Codex', () => {
     expect(rules).not.toMatch(/Do not spawn|multi_agent/);
     app.isles.runtime.send(agent.channelId, { body: '交给子代理', clientId: 'delegate' });
     const client = harness.latest(agent.id);
-    await expect.poll(() => app.isles.store.agentDetail(agent.id).runs[0]!.phase).toBe('running');
-    const mainRun = app.isles.store.agentDetail(agent.id).runs[0]!;
+    await expect
+      .poll(() => app.isles.store.views.agentDetail(agent.id).runs[0]!.phase)
+      .toBe('running');
+    const mainRun = app.isles.store.views.agentDetail(agent.id).runs[0]!;
     client.handlers.notification('thread/started', {
       thread: { id: 'child-thread', parentThreadId: agent.threadId },
     });
@@ -993,8 +1004,8 @@ describe('durable runtime with simulated Codex', () => {
       turn: { id: 'child-turn', status: 'inProgress', error: null },
     });
     client.question(800, { threadId: 'child-thread', turnId: 'child-turn' });
-    const question = app.isles.store.agentDetail(agent.id).questions[0]!;
-    const childRun = app.isles.store
+    const question = app.isles.store.views.agentDetail(agent.id).questions[0]!;
+    const childRun = app.isles.store.views
       .agentDetail(agent.id)
       .runs.find((r) => r.turnId === 'child-turn')!;
     expect(childRun).toMatchObject({
@@ -1018,12 +1029,15 @@ describe('durable runtime with simulated Codex', () => {
       threadId: 'child-thread',
       turn: { id: 'child-turn', status: 'completed', error: null },
     });
-    expect(app.isles.store.getRun(childRun.id)).toMatchObject({ status: 'completed', inputs: [] });
-    expect(app.isles.store.getRun(mainRun.id).phase).toBe('running');
+    expect(app.isles.store.runs.get(childRun.id)).toMatchObject({
+      status: 'completed',
+      inputs: [],
+    });
+    expect(app.isles.store.runs.get(mainRun.id).phase).toBe('running');
     client.complete();
-    await expect.poll(() => app.isles.store.getRun(mainRun.id).status).toBe('completed');
+    await expect.poll(() => app.isles.store.runs.get(mainRun.id).status).toBe('completed');
     expect(harness.bodies(agent.id)).toEqual([['交给子代理']]);
-    expect(app.isles.store.listMessages(agent.channelId)[0]!.deliveries).toMatchObject([
+    expect(app.isles.store.messages.list(agent.channelId)[0]!.deliveries).toMatchObject([
       { agentId: agent.id, status: 'seen', mode: 'accepted' },
     ]);
   });
@@ -1080,7 +1094,7 @@ describe('durable runtime with simulated Codex', () => {
     await expect.poll(() => harness.bodies(a.id).length).toBe(2);
     expect(harness.bodies(a.id)[1]).toEqual(['B 的进展', '补充要求', '刚结束时的新消息']);
     expect(harness.bodies(b.id)).toHaveLength(1);
-    expect(app.isles.store.publicAgent(b.id).onlineStatus).toBe('busy');
+    expect(app.isles.store.agents.public(b.id).onlineStatus).toBe('busy');
 
     harness.latest(a.id).complete();
     await ready(a.id);
@@ -1092,7 +1106,7 @@ describe('durable runtime with simulated Codex', () => {
   it('merges unread channels into one turn: recent ten per channel plus earlier mentions, never repeated', async () => {
     const { app, harness, create, say, group, deliveries, ready } = await fixture();
     const a = await create('A');
-    await app.isles.runtime.stop(a.id);
+    await app.isles.runtime.scheduler.stop(a.id);
     const peer = await create('B');
     const room = group('长群', [a.id, peer.id]);
     say(room.id, 'Earlier Admin input');
@@ -1101,7 +1115,7 @@ describe('durable runtime with simulated Codex', () => {
     publish('早先点名', [a.id]);
     for (let i = 1; i <= 12; i++) publish(`群消息 ${i}`);
     say(a.channelId, '私聊消息');
-    await app.isles.runtime.resume(a.id);
+    await app.isles.runtime.scheduler.resume(a.id);
     await expect.poll(() => harness.bodies(a.id).length).toBe(1);
     const channels = harness.inputs.find((input) => input.agentId === a.id)!.envelope.channels;
     expect(channels.map((c) => c.kind)).toEqual(['direct', 'group']);
@@ -1130,19 +1144,19 @@ describe('durable runtime with simulated Codex', () => {
     const room = group('可暂停', [a.id]);
     say(room.id, '第一条');
     await expect.poll(() => harness.turns).toBe(1);
-    expect(app.isles.runtime.updateChannel(room.id, { paused: true }).paused).toBe(true);
-    expect(app.isles.store.agentDetail(a.id).runs[0]!.phase).toBe('running');
+    expect(app.isles.runtime.messages.updateChannel(room.id, { paused: true }).paused).toBe(true);
+    expect(app.isles.store.views.agentDetail(a.id).runs[0]!.phase).toBe('running');
     const held = say(room.id, '暂停期间');
     harness.latest(a.id).complete();
     await sleep(300);
     expect(harness.turns).toBe(1);
     expect(deliveries(room.id, a.id).at(-1)).toBe('pending');
-    app.isles.runtime.updateChannel(room.id, { paused: false });
+    app.isles.runtime.messages.updateChannel(room.id, { paused: false });
     await expect.poll(() => harness.turns).toBe(2);
     expect(harness.bodies(a.id)[1]).toContain(held.body);
     expect(
-      app.isles.store
-        .listMessages(room.id)
+      app.isles.store.messages
+        .list(room.id)
         .filter((m) => m.senderKind === 'system')
         .map((m) => m.body)
         .join('\n'),
@@ -1152,7 +1166,7 @@ describe('durable runtime with simulated Codex', () => {
   it('deletes one group without interrupting a merged turn, its question or later private work, and keeps history after restart', async () => {
     const { app, harness, create, group, say, ready, open } = await fixture();
     const agent = await create('Shared Agent');
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     const removed = group('Delete this group', [agent.id]);
     const retained = group('Keep this group', [agent.id]);
     const groupInput = say(removed.id, 'Group input');
@@ -1166,12 +1180,12 @@ describe('durable runtime with simulated Codex', () => {
       (await app.inject({ method: 'PATCH', url: `/api/channels/${removed.id}`, payload: {} }))
         .statusCode,
     ).toBe(400);
-    await app.isles.runtime.resume(agent.id);
+    await app.isles.runtime.scheduler.resume(agent.id);
     await expect.poll(() => harness.turns).toBe(1);
     const client = harness.latest(agent.id);
     client.question();
-    const question = app.isles.store.agentDetail(agent.id).questions[0]!;
-    const active = app.isles.store.agentDetail(agent.id).runs[0]!;
+    const question = app.isles.store.views.agentDetail(agent.id).questions[0]!;
+    const active = app.isles.store.views.agentDetail(agent.id).runs[0]!;
     const response = await app.inject({ method: 'DELETE', url: `/api/channels/${removed.id}` });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({
@@ -1183,15 +1197,15 @@ describe('durable runtime with simulated Codex', () => {
     });
     expect(client.closed).toBe(false);
     expect(client.calls.some((call) => call.method === 'turn/interrupt')).toBe(false);
-    expect(app.isles.store.publicAgent(agent.id)).toMatchObject({
+    expect(app.isles.store.agents.public(agent.id)).toMatchObject({
       onlineStatus: 'waiting_for_user',
       control: 'running',
       threadId: agent.threadId,
       workspace: agent.workspace,
     });
-    expect(app.isles.store.agentDetail(agent.id).questions).toContainEqual(question);
-    expect(app.isles.store.channelDetail(agent.channelId).questions).toContainEqual(question);
-    expect(app.isles.store.channelDetail(removed.id).questions).toEqual([]);
+    expect(app.isles.store.views.agentDetail(agent.id).questions).toContainEqual(question);
+    expect(app.isles.store.views.channelDetail(agent.channelId).questions).toContainEqual(question);
+    expect(app.isles.store.views.channelDetail(removed.id).questions).toEqual([]);
     expect(
       (await app.inject('/api/channels'))
         .json()
@@ -1245,23 +1259,25 @@ describe('durable runtime with simulated Codex', () => {
       (await app.inject({ method: 'DELETE', url: `/api/channels/${removed.id}` })).json(),
     ).toEqual(response.json());
     expect(app.isles.store.cursor()).toBe(cursor);
-    app.isles.runtime.answer(agent.id, question.id, { answers: { choice: { answers: ['继续'] } } });
+    app.isles.runtime.scheduler.answer(agent.id, question.id, {
+      answers: { choice: { answers: ['继续'] } },
+    });
     expect(client.responses.at(-1)).toMatchObject({ id: 700 });
     say(agent.channelId, 'Next private input');
     client.complete();
     await expect.poll(() => harness.turns).toBe(2);
     expect(harness.bodies(agent.id)[1]).toEqual(['Next private input']);
-    expect(app.isles.store.getRun(active.id)).toMatchObject({
+    expect(app.isles.store.runs.get(active.id)).toMatchObject({
       status: 'completed',
       inputs: active.inputs,
     });
     expect(
-      app.isles.store.listMessages(removed.id).find((message) => message.seq === groupInput.seq)!
+      app.isles.store.messages.list(removed.id).find((message) => message.seq === groupInput.seq)!
         .deliveries,
     ).toMatchObject([{ agentId: agent.id, status: 'seen', mode: 'accepted' }]);
     for (const input of [privateInput, retainedInput])
       expect(
-        app.isles.store.listMessages(input.channelId).find((message) => message.seq === input.seq)!
+        app.isles.store.messages.list(input.channelId).find((message) => message.seq === input.seq)!
           .deliveries,
       ).toMatchObject([{ agentId: agent.id, status: 'seen', mode: 'accepted' }]);
     client.complete();
@@ -1273,13 +1289,13 @@ describe('durable runtime with simulated Codex', () => {
     await app.close();
     const restored = await open();
     cleanups.push(() => restored.close());
-    await expect.poll(() => restored.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
-    expect(restored.isles.store.publicAgent(agent.id).threadId).toBe(agent.threadId);
-    expect(restored.isles.store.publicChannel(removed.id).deletedAt).toBe(
+    await expect.poll(() => restored.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
+    expect(restored.isles.store.agents.public(agent.id).threadId).toBe(agent.threadId);
+    expect(restored.isles.store.channels.public(removed.id).deletedAt).toBe(
       response.json().deletedAt,
     );
-    expect(restored.isles.store.channelDetail(removed.id).messages).toEqual(history);
-    expect(restored.isles.store.channelsOf(agent.id).map((channel) => channel.id)).toEqual([
+    expect(restored.isles.store.views.channelDetail(removed.id).messages).toEqual(history);
+    expect(restored.isles.store.channels.forAgent(agent.id).map((channel) => channel.id)).toEqual([
       agent.channelId,
       retained.id,
     ]);
@@ -1305,7 +1321,7 @@ describe('durable runtime with simulated Codex', () => {
       ) as Transport,
     );
     cleanups.push(() => client.close());
-    app.isles.runtime.deleteGroup(removed.id);
+    app.isles.runtime.messages.deleteGroup(removed.id);
     for (const [name, args] of [
       ['send_message', { channelId: removed.id, body: 'Rejected', clientId: 'closed-group' }],
       ['read_messages', { channelId: removed.id }],
@@ -1334,21 +1350,21 @@ describe('durable runtime with simulated Codex', () => {
       (await client.callTool({ name: 'read_messages', arguments: { channelId: 'private' } }))
         .isError,
     ).not.toBe(true);
-    expect(app.isles.store.listMessages(agent.channelId).at(-1)).toMatchObject({
+    expect(app.isles.store.messages.list(agent.channelId).at(-1)).toMatchObject({
       senderId: agent.id,
       body: 'Private still works',
     });
     harness.latest(agent.id).complete();
     await ready(agent.id);
-    expect(app.isles.store.publicAgent(agent.id).threadId).toBe(agent.threadId);
+    expect(app.isles.store.agents.public(agent.id).threadId).toBe(agent.threadId);
   });
 
   it('manages groups over HTTP: new members read history, removal cancels unread, outsiders are refused', async () => {
     const { app, create, say, deliveries } = await fixture();
     const a = await create('A');
     const b = await create('B');
-    await app.isles.runtime.stop(a.id);
-    await app.isles.runtime.stop(b.id);
+    await app.isles.runtime.scheduler.stop(a.id);
+    await app.isles.runtime.scheduler.stop(b.id);
     const created = await app.inject({
       method: 'POST',
       url: '/api/channels',
@@ -1385,7 +1401,7 @@ describe('durable runtime with simulated Codex', () => {
         .sort(),
     ).toEqual(['admin', b.id].sort());
     expect(deliveries(room.id, a.id).at(-2)).toBe('dropped');
-    await app.isles.runtime.resume(a.id);
+    await app.isles.runtime.scheduler.resume(a.id);
     expect(() => app.isles.runtime.publish(a.id, room.id, { body: '越权', clientId: 'x' })).toThrow(
       '只能在自己所在的频道发言',
     );
@@ -1425,7 +1441,7 @@ describe('durable runtime with simulated Codex', () => {
     const shared = group('共享群', [agent.id, other.id]);
     const outside = group('无关群', [other.id]);
     const token = await app.isles.runtime.workspace.token(
-      agentRoot(app.isles.runtime.workspace.dataDir, app.isles.store.getAgent(agent.id)),
+      agentRoot(app.isles.runtime.workspace.dataDir, app.isles.store.agents.get(agent.id)),
     );
     const address = app.server.address();
     if (!address || typeof address === 'string') throw new Error('No listener');
@@ -1475,10 +1491,10 @@ describe('durable runtime with simulated Codex', () => {
     const input = { channelId: shared.id, body: '正式 MCP 回复', clientId: 'mcp-reply' };
     await call(client, 'send_message', { ...input, mentions: [other.id] });
     await call(client, 'send_message', { ...input, mentions: [other.id] });
-    const saved = app.isles.store.listMessages(shared.id).filter((m) => m.senderKind === 'agent');
+    const saved = app.isles.store.messages.list(shared.id).filter((m) => m.senderKind === 'agent');
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ senderId: agent.id, body: input.body, mentions: [other.id] });
-    expect(JSON.stringify(app.isles.store.agentDetail(agent.id))).not.toContain(token);
+    expect(JSON.stringify(app.isles.store.views.agentDetail(agent.id))).not.toContain(token);
     const history = parseMessageText(
       (await call(client, 'read_messages', { channelId: shared.id })).text,
       agent.channelId,
@@ -1513,7 +1529,7 @@ describe('durable runtime with simulated Codex', () => {
       method: 'thread/resume',
       params: { threadId: agent.threadId },
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     client = await connect();
     expect(await tools(client)).toContain('create_group');
     expect(await tools(client)).toContain('invite_to_group');
@@ -1530,7 +1546,7 @@ describe('durable runtime with simulated Codex', () => {
     expect(invited.members.map((m: { id: string }) => m.id).sort()).toEqual(
       ['admin', agent.id, other.id].sort(),
     );
-    expect(app.isles.store.getChannel(made.channel_id).createdBy).toBe(agent.id);
+    expect(app.isles.store.channels.get(made.channel_id).createdBy).toBe(agent.id);
 
     response = await app.inject({
       method: 'PATCH',
@@ -1547,9 +1563,9 @@ describe('durable runtime with simulated Codex', () => {
   it('paginates more than 500 durable events and resumes SSE from Last-Event-ID', async () => {
     const { app, create } = await fixture();
     const agent = await create();
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     for (let i = 0; i < 620; i++)
-      app.isles.store.saveMessage(
+      app.isles.store.messages.save(
         agent.channelId,
         { type: 'admin' },
         { body: `消息 ${i}`, clientId: randomUUID() },

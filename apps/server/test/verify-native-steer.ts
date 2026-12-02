@@ -58,7 +58,8 @@ const current = () => {
   return app;
 };
 const progress = (stage: string) => console.log(JSON.stringify({ stage, root }));
-const ready = (agent: Agent) => current().isles.store.publicAgent(agent.id).onlineStatus === 'idle';
+const ready = (agent: Agent) =>
+  current().isles.store.agents.public(agent.id).onlineStatus === 'idle';
 
 async function open() {
   const instance = await buildApp({
@@ -171,7 +172,7 @@ async function open() {
 async function until(predicate: () => boolean, label: string) {
   let nextProgress = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    for (const agent of current().isles.store.listAgents())
+    for (const agent of current().isles.store.agents.list())
       if (agent.health === 'error') throw new Error(agent.error ?? `Agent ${agent.id} failed`);
     if (predicate()) return;
     if (Date.now() >= nextProgress) {
@@ -213,7 +214,7 @@ async function peerMessage(peer: Agent, channelId: string, body: string) {
   assert.equal(Boolean(rpc.result.isError), false);
   const seq = (JSON.parse(rpc.result.content[0]!.text) as { seq: number }).seq;
   return current()
-    .isles.store.listMessages(channelId)
+    .isles.store.messages.list(channelId)
     .find((message) => message.seq === seq)!;
 }
 
@@ -243,7 +244,7 @@ try {
   assert.ok(model && model.supportedReasoningEfforts.includes('high'));
   report.model = model.model;
   const create = (name: string, steerEnabled: boolean) =>
-    current().isles.runtime.createAgent({
+    current().isles.runtime.agents.createAgent({
       harness: 'codex',
       name,
       model: model.model,
@@ -254,7 +255,7 @@ try {
   const peer = await create(`Steer peer ${nonce}`, false);
   await until(() => ready(reader) && ready(peer), 'two native sessions initialized');
   for (const agent of [reader, peer]) {
-    const stored = app.isles.store.publicAgent(agent.id);
+    const stored = app.isles.store.agents.public(agent.id);
     assert.ok(stored.threadId);
     assert.ok(
       report.sources.some(
@@ -289,10 +290,10 @@ try {
   });
   await until(
     () =>
-      app!.isles.store
-        .listMessages(reader.channelId)
+      app!.isles.store.messages
+        .list(reader.channelId)
         .some((message) => message.senderId === reader.id && message.body === readyMarker) &&
-      app!.isles.store
+      app!.isles.store.views
         .agentDetail(reader.id)
         .runs.some(
           (run) =>
@@ -306,7 +307,7 @@ try {
         ),
     'READY and running command with known turn ID',
   );
-  const active = app.isles.store.agentDetail(reader.id).runs[0]!;
+  const active = app.isles.store.views.agentDetail(reader.id).runs[0]!;
   assert.ok(active.turnId && !active.finishedAt);
   const originalTurnId = active.turnId;
   const markers = {
@@ -329,7 +330,7 @@ try {
   );
   // Publish as the idle peer before stopping it; subsequent user group input must not
   // wake an unnecessary peer model turn.
-  await app.isles.runtime.stop(peer.id);
+  await app.isles.runtime.scheduler.stop(peer.id);
   appended.push(sendSource(group.id, 'group_user', markers.group_user));
   appended.push(peerAppend);
   report.appended = appended.map((message, index) => ({
@@ -342,12 +343,12 @@ try {
   await until(
     () =>
       ready(reader) &&
-      app!.isles.store
-        .listMessages(reader.channelId)
+      app!.isles.store.messages
+        .list(reader.channelId)
         .some((message) => message.senderId === reader.id && message.body === expectedAck),
     'one-turn official acknowledgement',
   );
-  const detail = app.isles.store.agentDetail(reader.id);
+  const detail = app.isles.store.views.agentDetail(reader.id);
   assert.equal(detail.runs.length, 1);
   const completed = detail.runs[0]!;
   assert.equal(completed.id, active.id);
@@ -369,15 +370,15 @@ try {
     assert.equal(input.expectedTurnId, originalTurnId);
     assert.equal(input.acknowledgedTurnId, originalTurnId);
     assert.ok(input.batchId);
-    const batch = app.isles.store.getSteer(input.batchId);
+    const batch = app.isles.store.steers.get(input.batchId);
     assert.equal(batch.status, 'accepted');
     assert.equal(batch.runId, completed.id);
     assert.equal(batch.turnId, originalTurnId);
     report.batches.push(batch);
   }
   for (const message of appended) {
-    const stored: Message = app.isles.store
-      .listMessages(message.channelId)
+    const stored: Message = app.isles.store.messages
+      .list(message.channelId)
       .find((candidate) => candidate.seq === message.seq)!;
     assert.equal(
       stored.deliveries?.find((delivery) => delivery.agentId === reader.id)?.status,
@@ -442,23 +443,23 @@ try {
   progress('reopening isolated data and verifying saved switch and thread');
   app = await open();
   await until(() => ready(reader), 'reader resumes the same native thread');
-  assert.equal(app.isles.store.publicAgent(reader.id).threadId, threadId);
-  assert.equal(app.isles.store.publicAgent(reader.id).steerEnabled, true);
-  assert.equal(app.isles.store.publicAgent(peer.id).onlineStatus, 'stopped');
+  assert.equal(app.isles.store.agents.public(reader.id).threadId, threadId);
+  assert.equal(app.isles.store.agents.public(reader.id).steerEnabled, true);
+  assert.equal(app.isles.store.agents.public(peer.id).onlineStatus, 'stopped');
   const edited = await app.inject({
     method: 'PATCH',
     url: `/api/agents/${reader.id}`,
     payload: { steerEnabled: false },
   });
   assert.equal(edited.statusCode, 200);
-  assert.equal(app.isles.store.publicAgent(reader.id).steerEnabled, false);
-  assert.equal(app.isles.store.publicAgent(reader.id).threadId, threadId);
+  assert.equal(app.isles.store.agents.public(reader.id).steerEnabled, false);
+  assert.equal(app.isles.store.agents.public(reader.id).threadId, threadId);
   await app.close();
   app = undefined;
   app = await open();
   await until(() => ready(reader), 'disabled steer setting and same thread restored');
-  assert.equal(app.isles.store.publicAgent(reader.id).steerEnabled, false);
-  assert.equal(app.isles.store.publicAgent(reader.id).threadId, threadId);
+  assert.equal(app.isles.store.agents.public(reader.id).steerEnabled, false);
+  assert.equal(app.isles.store.agents.public(reader.id).threadId, threadId);
   assert.ok(
     report.sources.some(
       (source) =>

@@ -34,9 +34,9 @@ export function opencodeBrowserAdapter(
     const complete = async (text: string, answer?: string) => {
       const database = store();
       const agentID = new URL(mcp!.url).pathname.split('/').at(-1)!;
-      const envelope = parseMessageText(text, database.getAgent(agentID).channelId, agentID, {
-        agents: database.listAgents(true),
-        channels: database.listChannels(),
+      const envelope = parseMessageText(text, database.agents.get(agentID).channelId, agentID, {
+        agents: database.agents.list(true),
+        channels: database.channels.list(),
       });
       for (const channel of envelope.channels) {
         const message = channel.messages.filter((entry) => entry.sender.type === 'admin').at(-1);

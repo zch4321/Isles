@@ -110,7 +110,7 @@ async function open() {
 async function until(predicate: () => boolean, label: string) {
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
-    for (const agent of current().isles.store.listAgents())
+    for (const agent of current().isles.store.agents.list())
       if (agent.health === 'error') throw new Error(agent.error ?? 'Native Agent failed');
     if (predicate()) return;
     await sleep(150);
@@ -180,7 +180,7 @@ try {
   assert.ok(model && model.supportedReasoningEfforts.includes('high'));
   const name = '同名审查员, [Alpha] | "v1"';
   const create = () =>
-    app!.isles.runtime.createAgent({
+    app!.isles.runtime.agents.createAgent({
       harness: 'codex',
       name,
       model: model.model,
@@ -191,12 +191,15 @@ try {
   await until(
     () =>
       [reader, peer].every(
-        (agent) => app!.isles.store.publicAgent(agent.id).onlineStatus === 'idle',
+        (agent) => app!.isles.store.agents.public(agent.id).onlineStatus === 'idle',
       ),
     'native guidance loaded',
   );
   for (const agent of [reader, peer]) {
-    report.agents.push({ id: agent.id, threadId: app.isles.store.publicAgent(agent.id).threadId });
+    report.agents.push({
+      id: agent.id,
+      threadId: app.isles.store.agents.public(agent.id).threadId,
+    });
     const rules = await readFile(join(agent.workspace, 'AGENTS.md'), 'utf8');
     assert.ok(rules.includes('Private channel with Admin: private'));
     assert.ok(rules.includes('The human can delete a group.'));
@@ -216,12 +219,12 @@ try {
   });
   report.groups.push({ id: group.id, name: group.name }, { id: other.id, name: other.name });
   for (const channel of [group, other])
-    app.isles.runtime.updateChannel(channel.id, { paused: true });
+    app.isles.runtime.messages.updateChannel(channel.id, { paused: true });
   const seed = app.isles.runtime.publish(peer.id, group.id, {
     body: 'Peer evidence for name lookup.',
     clientId: randomUUID(),
   });
-  await app.isles.runtime.stop(peer.id);
+  await app.isles.runtime.scheduler.stop(peer.id);
   const marker = randomUUID().slice(0, 8);
   const reply = `NAME_REPLY_${marker}`;
   const ack = `NAME_ACK_${marker}`;
@@ -232,24 +235,24 @@ try {
     body: `Acceptance check: reread your workspace AGENTS.md. The two groups and two Agents have duplicate names. This group's short suffix is #${groupPrefix}; the peer author's short suffix is #${peerPrefix}. Use list_channels and list_agents to obtain full IDs; use read_messages on this group to locate the peer evidence message. Send an official reply to that peer message in this exact group with body exactly ${reply}, replyTo its sequence, and mentions containing the peer's full Agent ID. Then send_message to private with body exactly ${ack}. End your turn. Do not publish in the other group.`,
     clientId: randomUUID(),
   });
-  app.isles.runtime.updateChannel(group.id, { paused: false });
+  app.isles.runtime.messages.updateChannel(group.id, { paused: false });
   await until(
     () =>
-      app!.isles.store
-        .listMessages(reader.channelId)
+      app!.isles.store.messages
+        .list(reader.channelId)
         .some((message) => message.senderKind === 'agent' && message.body === ack) &&
-      app!.isles.store.publicAgent(reader.id).onlineStatus === 'idle',
+      app!.isles.store.agents.public(reader.id).onlineStatus === 'idle',
     'native name lookup and reply',
   );
-  const response = app.isles.store
-    .listMessages(group.id)
+  const response = app.isles.store.messages
+    .list(group.id)
     .find((message) => message.body === reply)!;
   assert.ok(response);
   assert.equal(response.senderId, reader.id);
   assert.equal(response.replyTo, seed.seq);
   assert.deepEqual(response.mentions, [peer.id]);
   assert.equal(
-    app.isles.store.listMessages(other.id).filter((message) => message.senderKind === 'agent')
+    app.isles.store.messages.list(other.id).filter((message) => message.senderKind === 'agent')
       .length,
     0,
   );
@@ -301,20 +304,20 @@ try {
   });
   await until(
     () =>
-      app!.isles.store
+      app!.isles.store.views
         .agentDetail(reader.id)
         .runs.some((run) => run.phase === 'running' && run.turnId !== null),
     'native turn accepted before deletion',
   );
-  const activeRunId = app.isles.store
+  const activeRunId = app.isles.store.views
     .agentDetail(reader.id)
     .runs.find((run) => run.phase === 'running')!.id;
   const deleted = await app.inject({ method: 'DELETE', url: `/api/channels/${group.id}` });
   assert.equal(deleted.statusCode, 200, deleted.body);
   report.deletedAt = deleted.json<{ deletedAt: string | null }>().deletedAt;
   assert.ok(report.deletedAt);
-  assert.deepEqual(app.isles.store.memberIds(group.id), []);
-  assert.equal(app.isles.store.publicAgent(reader.id).control, 'running');
+  assert.deepEqual(app.isles.store.channels.memberIds(group.id), []);
+  assert.equal(app.isles.store.agents.public(reader.id).control, 'running');
   assert.ok(
     (await tool(reader, 'read_messages', { channelId: group.id }, true)).includes('群聊已删除'),
   );
@@ -330,16 +333,16 @@ try {
   );
   await until(
     () =>
-      app!.isles.store
-        .listMessages(reader.channelId)
+      app!.isles.store.messages
+        .list(reader.channelId)
         .some((message) => message.senderKind === 'agent' && message.body === deletedAck) &&
-      app!.isles.store.publicAgent(reader.id).onlineStatus === 'idle',
+      app!.isles.store.agents.public(reader.id).onlineStatus === 'idle',
     'private reply after group deletion',
   );
-  assert.equal(app.isles.store.getRun(activeRunId).status, 'completed');
+  assert.equal(app.isles.store.runs.get(activeRunId).status, 'completed');
   assert.equal(
-    app.isles.store
-      .listMessages(group.id)
+    app.isles.store.messages
+      .list(group.id)
       .find((message) => message.seq === inFlight.seq)!
       .deliveries?.find((delivery) => delivery.agentId === reader.id)!.status,
     'dropped',
@@ -355,7 +358,7 @@ try {
     payload: { paused: false },
   });
   assert.equal(resumeDeleted.statusCode, 410);
-  report.deletedHistory = app.isles.store.channelDetail(group.id).messages;
+  report.deletedHistory = app.isles.store.views.channelDetail(group.id).messages;
   report.remainingHistory = await tool(reader, 'read_messages', {
     channelId: other.id,
     limit: 100,
@@ -363,19 +366,19 @@ try {
   report.checks.push(
     'deleting a group revokes MCP access and cancels its delivery while the same native turn completes a private reply',
   );
-  const threadId = app.isles.store.publicAgent(reader.id).threadId;
+  const threadId = app.isles.store.agents.public(reader.id).threadId;
   await app.close();
   app = undefined;
   progress('same native thread restores with the new guidance');
   app = await open();
   await until(
-    () => app!.isles.store.publicAgent(reader.id).onlineStatus === 'idle',
+    () => app!.isles.store.agents.public(reader.id).onlineStatus === 'idle',
     'reader restored',
   );
-  assert.equal(app.isles.store.publicAgent(reader.id).threadId, threadId);
-  assert.equal(app.isles.store.publicAgent(peer.id).onlineStatus, 'stopped');
-  assert.equal(app.isles.store.publicChannel(group.id).deletedAt, report.deletedAt);
-  assert.deepEqual(app.isles.store.channelDetail(group.id).messages, report.deletedHistory);
+  assert.equal(app.isles.store.agents.public(reader.id).threadId, threadId);
+  assert.equal(app.isles.store.agents.public(peer.id).onlineStatus, 'stopped');
+  assert.equal(app.isles.store.channels.public(group.id).deletedAt, report.deletedAt);
+  assert.deepEqual(app.isles.store.views.channelDetail(group.id).messages, report.deletedHistory);
   assert.equal(
     await tool(reader, 'read_messages', { channelId: other.id, limit: 100 }),
     report.remainingHistory,

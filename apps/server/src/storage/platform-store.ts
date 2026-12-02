@@ -1,8 +1,7 @@
-import type { AdminIdentity, IdentityScope, OutboundStatus } from '@isles/contracts';
+import type { AdminIdentity, ChannelKind, IdentityScope, OutboundStatus } from '@isles/contracts';
 import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, notExists, or } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { randomUUID } from 'node:crypto';
-import type { ExternalConversation, ExternalSender } from '../platforms/types.js';
 import {
   accounts,
   adminLinkCodes,
@@ -16,26 +15,37 @@ import {
   participants,
   SYSTEM_ID,
 } from './schema.js';
-import type { ChannelRecord, Store } from './store.js';
+import type { ChannelRecord } from './channels.js';
+import { Repository } from './repository.js';
 
 export type AccountRecord = typeof accounts.$inferSelect;
 export type OutboundRecord = typeof outboundMessages.$inferSelect;
 type IdentityRecord = typeof externalIdentities.$inferSelect;
 type ReferenceRecord = typeof messageRefs.$inferSelect;
 const now = () => new Date().toISOString();
+
+/** A conversation as its platform names it. */
+export interface ExternalConversation {
+  externalId: string;
+  kind: ChannelKind;
+  name?: string;
+}
+
+/** A message author or member as its platform names them. */
+export interface ExternalSender {
+  externalId: string;
+  displayName?: string;
+  username?: string;
+  isBot: boolean;
+  isSelf: boolean;
+}
 const activeOutbound = ['queued', 'retrying', 'sending'] satisfies OutboundStatus[];
 
 export function externalScope(accountId: string, identityScope: IdentityScope): string {
   return identityScope === 'account' ? accountId : '';
 }
 
-export class PlatformStore {
-  constructor(private readonly store: Store) {}
-
-  private get db() {
-    return this.store.db;
-  }
-
+export class PlatformStore extends Repository {
   account(id: string): AccountRecord | undefined {
     return this.db
       .select()
@@ -105,7 +115,7 @@ export class PlatformStore {
         .all();
       for (const { channelId } of memberships) {
         if (next.deletedAt) this.forgetChannelAccount(channelId, account, '发送账号已删除');
-        else this.rebind(this.store.getChannel(channelId), account.agentId);
+        else this.rebind(this.store.channels.get(channelId), account.agentId);
       }
     }
     return next;
@@ -422,7 +432,7 @@ export class PlatformStore {
         ),
       )
       .run();
-    if (removed.changes) this.rebind(this.store.getChannel(channelId), account.agentId, reason);
+    if (removed.changes) this.rebind(this.store.channels.get(channelId), account.agentId, reason);
   }
 
   channelAccounts(channelId: string, agentId?: string): AccountRecord[] {
@@ -452,7 +462,7 @@ export class PlatformStore {
     if (!known.length) {
       if (!member) return;
       this.db.delete(channelMembers).where(this.member(channel.id, agentId)).run();
-      this.store.dropChannelDeliveries(channel.id, agentId, reason);
+      this.store.deliveries.dropForMember(channel.id, agentId, reason);
       this.store.event('channel', { channelId: channel.id, agentId }, { joined: false });
       return;
     }
@@ -565,7 +575,7 @@ export class PlatformStore {
 
   mergeMentions(channelId: string, seq: number, participantIds: string[]): void {
     if (!participantIds.length) return;
-    const message = this.store.getMessage(channelId, seq);
+    const message = this.store.messages.get(channelId, seq);
     const mentions = [...new Set([...message.mentions, ...participantIds])];
     if (mentions.length === message.mentions.length) return;
     this.db
@@ -697,13 +707,15 @@ export class PlatformStore {
       },
     );
     if (status === 'failed' || status === 'unknown') {
-      const agent = this.store.getAgent(account.agentId);
+      const agent = this.store.agents.get(account.agentId);
       if (agent.lifecycle !== 'deleted') {
-        const channelId = this.store.isMember(row.channelId, agent.id)
+        const channelId = this.store.channels.isMember(row.channelId, agent.id)
           ? row.channelId
           : agent.channelId;
         const state = status === 'failed' ? '发送失败' : '发送结果待核对';
-        this.store.systemMessage(channelId, `消息 #${row.seq} ${state}：${next.error}`, [agent.id]);
+        this.store.messages.system(channelId, `消息 #${row.seq} ${state}：${next.error}`, [
+          agent.id,
+        ]);
       }
     }
     return next;

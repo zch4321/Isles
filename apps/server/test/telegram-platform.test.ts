@@ -134,7 +134,9 @@ async function fixture(
         201,
       ),
     );
-    await expect.poll(() => service.app.isles.store.publicAgent(agent.id).lifecycle).toBe('active');
+    await expect
+      .poll(() => service.app.isles.store.agents.public(agent.id).lifecycle)
+      .toBe('active');
     return agent;
   };
   const add = async (agent: Agent, botToken = tokenA) => {
@@ -161,7 +163,7 @@ async function fixture(
     await expect.poll(() => harness.bodies(agent.id)).toHaveLength(turns);
     harness.latest(agent.id).complete();
     await expect
-      .poll(() => service.app.isles.store.publicAgent(agent.id).onlineStatus)
+      .poll(() => service.app.isles.store.agents.public(agent.id).onlineStatus)
       .toBe('idle');
   };
   const mcp = async (agent: Agent) => {

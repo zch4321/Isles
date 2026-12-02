@@ -192,7 +192,7 @@ try {
   check(created.statusCode === 201, `Agent create failed: ${created.body}`);
   const id = (created.json() as { id: string }).id;
   const agent = await until('agent ready', () => {
-    const current = app.isles.store.publicAgent(id);
+    const current = app.isles.store.agents.public(id);
     check(current.health !== 'error', current.error ?? 'Agent failed');
     return current.onlineStatus === 'idle' ? current : undefined;
   });
@@ -361,7 +361,7 @@ try {
   );
   // A normal owner shutdown releases the lease. Reusing the refused prompt ID
   // then establishes that the failed POST did not reserve or consume that ID.
-  await app.isles.runtime.stop(id);
+  await app.isles.runtime.scheduler.stop(id);
   const retrySnapshot = kimiSnapshotSchema.parse(
     await competitor.request('GET', `${path}snapshot`),
   );
@@ -406,7 +406,7 @@ try {
   );
   const textOnlyId = (textOnlyCreated.json() as { id: string }).id;
   const textOnly = await until('text-only agent ready', () => {
-    const current = app.isles.store.publicAgent(textOnlyId);
+    const current = app.isles.store.agents.public(textOnlyId);
     check(current.health !== 'error', current.error ?? 'Text-only Agent failed');
     return current.onlineStatus === 'idle' ? current : undefined;
   });

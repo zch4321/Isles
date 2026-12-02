@@ -18,8 +18,8 @@ const quote = (name: string) =>
 export function messageLabelsFor(store: Store, agentId: string) {
   return new MessageLabels(
     agentId,
-    store.listLabelParticipants(),
-    store.listLabelChannels(agentId),
+    store.channels.labelParticipants(),
+    store.channels.labelChannels(agentId),
   );
 }
 

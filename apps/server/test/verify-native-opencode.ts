@@ -45,7 +45,7 @@ async function waitFor<T>(
 async function ready(agent: Agent) {
   return waitFor(
     () => {
-      const current = app.isles.store.publicAgent(agent.id);
+      const current = app.isles.store.agents.public(agent.id);
       if (current.health === 'error') throw new Error(current.error ?? 'OpenCode failed');
       return current;
     },
@@ -64,9 +64,9 @@ async function send(channelId: string, body: string) {
 async function reply(agent: Agent, channelId: string, marker: string) {
   await waitFor(
     () => {
-      const state = app.isles.store.publicAgent(agent.id);
+      const state = app.isles.store.agents.public(agent.id);
       if (state.health === 'error') throw new Error(state.error ?? 'OpenCode failed');
-      return app.isles.store.channelDetail(channelId).messages;
+      return app.isles.store.views.channelDetail(channelId).messages;
     },
     (messages) =>
       messages.some((message) => message.senderId === agent.id && message.body.includes(marker)),
@@ -109,7 +109,7 @@ try {
   const sessionId = agent.threadId;
   requireCheck(sessionId, 'Native session ID missing');
   requireCheck(
-    app.isles.store.agentDetail(agent.id).runs.length === 0,
+    app.isles.store.views.agentDetail(agent.id).runs.length === 0,
     'Creation ran a model turn',
   );
   checks.creation = { sessionId, formalMessages: 0, islesRuns: 0 };
@@ -152,13 +152,13 @@ try {
     '恢复后请通过 Isles send_message 向 private 发送 OPENCODE_RESUME_OK。',
   );
   requireCheck(
-    app.isles.store.publicAgent(agent.id).onlineStatus === 'stopped',
+    app.isles.store.agents.public(agent.id).onlineStatus === 'stopped',
     'Stopped Agent received input',
   );
   await request('POST', `/api/agents/${agent.id}/resume`, {});
   await reply(agent, agent.channelId, 'OPENCODE_RESUME_OK');
   requireCheck(
-    app.isles.store.publicAgent(agent.id).threadId === sessionId,
+    app.isles.store.agents.public(agent.id).threadId === sessionId,
     'Resume replaced session',
   );
   checks.stopResume = true;
@@ -170,9 +170,9 @@ try {
   );
   const question = (await waitFor(
     () => {
-      const state = app.isles.store.publicAgent(agent!.id);
+      const state = app.isles.store.agents.public(agent!.id);
       if (state.health === 'error') throw new Error(state.error ?? 'Question failed');
-      return app.isles.store
+      return app.isles.store.views
         .agentDetail(agent!.id)
         .questions.find((value) => value.status === 'pending');
     },
@@ -211,16 +211,16 @@ try {
   console.log('OpenCode native group MCP passed');
 
   await request('PATCH', `/api/agents/${agent.id}`, { steerEnabled: true });
-  const runCount = app.isles.store.agentDetail(agent.id).runs.length;
+  const runCount = app.isles.store.views.agentDetail(agent.id).runs.length;
   await send(
     agent.channelId,
     '有界 steer 验收：先用终端工具执行 sleep 12，完成后通过 Isles send_message 向 private 发送 OPENCODE_STEER_DONE。接收当前执行内追加的输入，不调用 receive_messages 或 read_history，不创建子代理。',
   );
   const running = await waitFor(
     () => {
-      const state = app.isles.store.publicAgent(agent!.id);
+      const state = app.isles.store.agents.public(agent!.id);
       if (state.health === 'error') throw new Error(state.error ?? 'Steer failed');
-      return app.isles.store.agentDetail(agent!.id).runs[0];
+      return app.isles.store.views.agentDetail(agent!.id).runs[0];
     },
     (run) => !!run?.items.some((item) => item.status === 'running' && item.text.includes('sleep')),
     'sleep boundary',
@@ -232,12 +232,12 @@ try {
   );
   await reply(agent, agent.channelId, 'OPENCODE_STEER_OK');
   requireCheck(
-    app.isles.store
+    app.isles.store.views
       .channelDetail(agent.channelId)
       .messages.some((message) => message.body === 'OPENCODE_STEER_DONE'),
     'Original task reply missing after steer',
   );
-  const detail = app.isles.store.agentDetail(agent.id);
+  const detail = app.isles.store.views.agentDetail(agent.id);
   requireCheck(
     detail.runs.length === runCount + 1 && detail.runs[0]?.id === running.id,
     'Steer started another execution',
@@ -248,13 +248,14 @@ try {
 
   if (local) {
     const previous = new Set(detail.runs.map((run) => run.id));
-    const messageCount = app.isles.store.channelDetail(agent.channelId).messages.length;
+    const messageCount = app.isles.store.views.channelDetail(agent.channelId).messages.length;
     await send(
       agent.channelId,
       'OPENCODE_BACKGROUND_START：使用原生 subagent 启动后台子代理，然后结束当前响应。',
     );
     const activities = await waitFor(
-      () => app.isles.store.agentDetail(agent!.id).runs.filter((run) => !previous.has(run.id)),
+      () =>
+        app.isles.store.views.agentDetail(agent!.id).runs.filter((run) => !previous.has(run.id)),
       (runs) =>
         runs.length === 3 &&
         runs.every((run) => run.status === 'completed') &&
@@ -275,7 +276,7 @@ try {
       child.items.some((item) => item.text === 'OPENCODE_CHILD_COMPLETE'),
       'Background child output missing',
     );
-    const messages = app.isles.store.channelDetail(agent.channelId).messages;
+    const messages = app.isles.store.views.channelDetail(agent.channelId).messages;
     requireCheck(messages.length === messageCount + 1, 'Native activity created a formal message');
     requireCheck(
       messages
@@ -305,7 +306,7 @@ try {
   await request('POST', `/api/agents/${agent.id}/resume`, {});
   await reply(agent, agent.channelId, 'OPENCODE_RESTART_OK');
   requireCheck(
-    app.isles.store.publicAgent(agent.id).threadId === sessionId,
+    app.isles.store.agents.public(agent.id).threadId === sessionId,
     'Restart replaced session',
   );
   requireCheck((await hash(nativeConfig)) === before, 'Native config file changed');
@@ -317,7 +318,7 @@ try {
   report.error = error instanceof Error ? error.message : String(error);
   process.exitCode = 1;
 } finally {
-  if (agent) report.lastState = app.isles.store.publicAgent(agent.id).onlineStatus;
+  if (agent) report.lastState = app.isles.store.agents.public(agent.id).onlineStatus;
   await app.close();
   if (local) {
     report.localProviderRequests = local.requests;

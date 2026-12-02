@@ -96,7 +96,7 @@ function check(value: unknown, message: string): asserts value {
 async function ready(id: string) {
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
-    const agent = app.isles.store.publicAgent(id);
+    const agent = app.isles.store.agents.public(id);
     if (agent.health === 'error') throw new Error(agent.error ?? 'Agent failed');
     if (agent.onlineStatus === 'idle') return agent;
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -125,10 +125,10 @@ try {
   check(response.statusCode === 201, `Create failed: ${response.body}`);
   const agent = await ready((response.json() as { id: string }).id);
   check(agent.threadId, 'Native session missing');
-  await app.isles.runtime.stop(agent.id);
-  await app.isles.runtime.resume(agent.id);
+  await app.isles.runtime.scheduler.stop(agent.id);
+  await app.isles.runtime.scheduler.resume(agent.id);
   check((await ready(agent.id)).threadId === agent.threadId, 'Resume changed native session');
-  check(app.isles.store.agentDetail(agent.id).runs.length === 0, 'Check created a run');
+  check(app.isles.store.views.agentDetail(agent.id).runs.length === 0, 'Check created a run');
   check(inferenceRequests === 0, 'Check invoked inference');
   check((await readFile(patch, 'utf8')) === before, 'Native configuration changed');
   const diagnostics = await readFile(join(root, 'server.log'), 'utf8');

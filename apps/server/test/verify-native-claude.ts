@@ -44,7 +44,7 @@ async function waitFor<T>(
 async function ready(id: string) {
   return waitFor(
     () => {
-      const agent = app.isles.store.publicAgent(id);
+      const agent = app.isles.store.agents.public(id);
       if (agent.health === 'error') throw new Error(agent.error ?? 'Native Agent failed');
       return agent;
     },
@@ -62,7 +62,7 @@ async function send(channelId: string, body: string) {
 }
 async function reply(agent: Agent, marker: string) {
   await waitFor(
-    () => app.isles.store.channelDetail(agent.channelId).messages,
+    () => app.isles.store.views.channelDetail(agent.channelId).messages,
     (messages) =>
       messages.some((message) => message.senderId === agent.id && message.body.includes(marker)),
     marker,
@@ -107,11 +107,11 @@ try {
   let claude = await create('claude', 'Claude 验证');
   const nativeId = claude.threadId;
   requireCheck(
-    app.isles.store.agentDetail(claude.id).runs.length === 0,
+    app.isles.store.views.agentDetail(claude.id).runs.length === 0,
     'Bootstrap produced an Isles run',
   );
   requireCheck(
-    app.isles.store.channelDetail(claude.channelId).messages.length === 0,
+    app.isles.store.views.channelDetail(claude.channelId).messages.length === 0,
     'Bootstrap published a formal message',
   );
   requireCheck(
@@ -135,13 +135,13 @@ try {
     '恢复后请通过 Isles send_message 向 private 发送 CLAUDE_RESUME_OK。',
   );
   requireCheck(
-    app.isles.store.publicAgent(claude.id).onlineStatus === 'stopped',
+    app.isles.store.agents.public(claude.id).onlineStatus === 'stopped',
     'Stopped Agent processed input',
   );
   await app.inject({ method: 'POST', url: `/api/agents/${claude.id}/resume`, payload: {} });
   await reply(claude, 'CLAUDE_RESUME_OK');
   requireCheck(
-    app.isles.store.publicAgent(claude.id).threadId === nativeId,
+    app.isles.store.agents.public(claude.id).threadId === nativeId,
     'Stop/resume replaced the native session',
   );
   checks.stopResume = true;
@@ -153,7 +153,7 @@ try {
   );
   const question = (await waitFor(
     () =>
-      app.isles.store
+      app.isles.store.views
         .agentDetail(claude.id)
         .questions.find((question) => question.status === 'pending'),
     Boolean,
@@ -209,7 +209,7 @@ try {
     );
     await waitFor(
       () => {
-        const messages = app.isles.store.channelDetail(group.id).messages;
+        const messages = app.isles.store.views.channelDetail(group.id).messages;
         requireCheck(messages.length < 12, 'Mixed group did not settle');
         return messages;
       },
@@ -228,7 +228,8 @@ try {
     console.log('Native Claude/Codex mixed group passed');
   }
 
-  for (const agent of app.isles.store.listAgents()) await app.isles.runtime.stop(agent.id);
+  for (const agent of app.isles.store.agents.list())
+    await app.isles.runtime.scheduler.stop(agent.id);
   await app.close();
   app = await buildApp({ config });
   await app.listen({ host: '127.0.0.1', port: 0 });
@@ -239,18 +240,18 @@ try {
   await app.inject({ method: 'POST', url: `/api/agents/${claude.id}/resume`, payload: {} });
   await reply(claude, 'CLAUDE_RESTART_OK');
   requireCheck(
-    app.isles.store.publicAgent(claude.id).threadId === nativeId,
+    app.isles.store.agents.public(claude.id).threadId === nativeId,
     'Service restart replaced the native session',
   );
   checks.serviceRestart = true;
   console.log('Native Claude same-session service restart passed');
   const deleted = await app.inject({ method: 'DELETE', url: `/api/agents/${claude.id}` });
   requireCheck(
-    deleted.statusCode === 200 && app.isles.store.publicAgent(claude.id).lifecycle === 'deleted',
+    deleted.statusCode === 200 && app.isles.store.agents.public(claude.id).lifecycle === 'deleted',
     'Claude deletion failed',
   );
   requireCheck(
-    app.isles.store
+    app.isles.store.views
       .channelDetail(claude.channelId)
       .messages.some((message) => message.body.includes('CLAUDE_RESTART_OK')),
     'Deletion lost history',

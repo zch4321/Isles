@@ -83,11 +83,11 @@ export function claudeBrowserAdapter(
       },
       sendUser: async (_sessionId, messageId, text) => {
         const database = store();
-        const agent = database.getAgent(agentId);
+        const agent = database.agents.get(agentId);
         const parse = () =>
           parseMessageText(text, agent.channelId, agentId, {
-            agents: database.listAgents(true),
-            channels: database.listChannels(),
+            agents: database.agents.list(true),
+            channels: database.channels.list(),
           });
         if (activeId) {
           queued.add(messageId);

@@ -127,7 +127,7 @@ async function until(predicate: () => boolean, label: string) {
   const deadline = Date.now() + 180_000;
   let progressAt = Date.now() + 15_000;
   while (Date.now() < deadline) {
-    for (const agent of current().isles.store.listAgents())
+    for (const agent of current().isles.store.agents.list())
       if (agent.health === 'error') throw new Error(agent.error ?? 'Native Agent failed');
     if (predicate()) return;
     if (Date.now() >= progressAt) {
@@ -138,16 +138,16 @@ async function until(predicate: () => boolean, label: string) {
   }
   throw new Error(`Timed out: ${label}`);
 }
-const ready = (id: string) => current().isles.store.publicAgent(id).onlineStatus === 'idle';
+const ready = (id: string) => current().isles.store.agents.public(id).onlineStatus === 'idle';
 const say = (channelId: string, body: string) =>
   current().isles.runtime.send(channelId, { body, clientId: randomUUID() });
 const official = (agent: Agent, body: string) =>
   current()
-    .isles.store.listMessages(agent.channelId)
+    .isles.store.messages.list(agent.channelId)
     .some((message) => message.senderId === agent.id && message.body === body);
 const delivery = (agent: Agent, message: Message) =>
   current()
-    .isles.store.listMessages(message.channelId)
+    .isles.store.messages.list(message.channelId)
     .find((candidate) => candidate.seq === message.seq)!
     .deliveries.find((d) => d.agentId === agent.id)!;
 async function peerMessage(peer: Agent, channelId: string, body: string) {
@@ -180,7 +180,7 @@ async function peerMessage(peer: Agent, channelId: string, body: string) {
   assert.equal(Boolean(rpc.result.isError), false);
   const seq = (JSON.parse(rpc.result.content[0]!.text) as { seq: number }).seq;
   return current()
-    .isles.store.listMessages(channelId)
+    .isles.store.messages.list(channelId)
     .find((message) => message.seq === seq)!;
 }
 try {
@@ -196,7 +196,7 @@ try {
   assert.ok(model);
   report.model = model.model;
   const create = (name: string, steerEnabled: boolean) =>
-    current().isles.runtime.createAgent({
+    current().isles.runtime.agents.createAgent({
       harness: 'claude',
       name,
       model: model.model,
@@ -209,10 +209,10 @@ try {
   const reader = await create(`Claude steer reader ${nonce}`, true);
   const peer = await create(`Claude steer peer ${nonce}`, false);
   await until(() => ready(reader.id) && ready(peer.id), 'native initialization');
-  const binding = current().isles.store.publicAgent(reader.id).threadId!;
+  const binding = current().isles.store.agents.public(reader.id).threadId!;
   report.sessionId = binding;
-  assert.equal(current().isles.store.agentDetail(reader.id).runs.length, 0);
-  assert.equal(current().isles.store.listMessages(reader.channelId).length, 0);
+  assert.equal(current().isles.store.views.agentDetail(reader.id).runs.length, 0);
+  assert.equal(current().isles.store.messages.list(reader.channelId).length, 0);
   const group = current().isles.runtime.createGroup('admin', {
     name: `Claude steer group ${nonce}`,
     memberIds: [reader.id, peer.id],
@@ -235,7 +235,7 @@ try {
     () =>
       official(reader, readyMarker) &&
       current()
-        .isles.store.agentDetail(reader.id)
+        .isles.store.views.agentDetail(reader.id)
         .runs[0]?.items.some(
           (item) =>
             item.type === 'toolCall' &&
@@ -244,7 +244,7 @@ try {
         ) === true,
     'READY and running Bash command',
   );
-  const original = current().isles.store.agentDetail(reader.id).runs[0]!;
+  const original = current().isles.store.views.agentDetail(reader.id).runs[0]!;
   const markers = {
     private_user: randomUUID(),
     group_user: randomUUID(),
@@ -252,14 +252,14 @@ try {
   };
   const appended = [say(reader.channelId, `source=private_user value=${markers.private_user}`)];
   appended.push(await peerMessage(peer, group.id, `source=group_peer value=${markers.group_peer}`));
-  await current().isles.runtime.stop(peer.id);
+  await current().isles.runtime.scheduler.stop(peer.id);
   appended.push(say(group.id, `source=group_user value=${markers.group_user}`));
   const expected = `${ackMarker}|private_user=${markers.private_user}|group_user=${markers.group_user}|group_peer=${markers.group_peer}`;
   await until(
     () => ready(reader.id) && official(reader, expected),
     'same-turn official acknowledgement',
   );
-  const runs = current().isles.store.agentDetail(reader.id).runs;
+  const runs = current().isles.store.views.agentDetail(reader.id).runs;
   assert.equal(runs.length, 1);
   assert.equal(runs[0]!.id, original.id);
   assert.equal(runs[0]!.turnId, original.turnId);
@@ -272,7 +272,7 @@ try {
   for (const input of steers) {
     assert.equal(input.sessionId, binding);
     assert.equal(input.acknowledged, true);
-    const batch = current().isles.store.getSteer(input.uuid);
+    const batch = current().isles.store.steers.get(input.uuid);
     assert.equal(batch.runId, original.id);
     assert.equal(batch.turnId, original.turnId);
     assert.equal(batch.status, 'accepted');
@@ -327,7 +327,7 @@ try {
     () =>
       official(reader, stopReady) &&
       current()
-        .isles.store.agentDetail(reader.id)
+        .isles.store.views.agentDetail(reader.id)
         .runs.some(
           (run) =>
             !run.finishedAt &&
@@ -358,12 +358,12 @@ try {
       ),
     'native queued steer input',
   );
-  await current().isles.runtime.stop(reader.id);
+  await current().isles.runtime.scheduler.stop(reader.id);
   assert.equal(delivery(reader, pending).status, 'unknown');
-  assert.equal(current().isles.store.publicAgent(reader.id).control, 'stopped');
-  await current().isles.runtime.resume(reader.id);
+  assert.equal(current().isles.store.agents.public(reader.id).control, 'stopped');
+  await current().isles.runtime.scheduler.resume(reader.id);
   await until(() => ready(reader.id), 'fixed-session resume');
-  assert.equal(current().isles.store.publicAgent(reader.id).threadId, binding);
+  assert.equal(current().isles.store.agents.public(reader.id).threadId, binding);
   const resumeMarker = `CLAUDE_STEER_RESUME_${nonce}`;
   say(reader.channelId, `Use Isles send_message to private with body exactly ${resumeMarker}.`);
   await until(
@@ -380,16 +380,16 @@ try {
   await app.close();
   app = await open();
   await until(() => ready(reader.id), 'restart with steer enabled');
-  assert.equal(current().isles.store.publicAgent(reader.id).threadId, binding);
-  assert.equal(current().isles.store.publicAgent(reader.id).steerEnabled, true);
+  assert.equal(current().isles.store.agents.public(reader.id).threadId, binding);
+  assert.equal(current().isles.store.agents.public(reader.id).steerEnabled, true);
   const launches = report.launches.length;
-  await current().isles.runtime.updateAgent(reader.id, { steerEnabled: false });
+  await current().isles.runtime.agents.updateAgent(reader.id, { steerEnabled: false });
   assert.equal(report.launches.length, launches);
   await app.close();
   app = await open();
   await until(() => ready(reader.id), 'restart with steer disabled');
-  assert.equal(current().isles.store.publicAgent(reader.id).threadId, binding);
-  assert.equal(current().isles.store.publicAgent(reader.id).steerEnabled, false);
+  assert.equal(current().isles.store.agents.public(reader.id).threadId, binding);
+  assert.equal(current().isles.store.agents.public(reader.id).steerEnabled, false);
   report.checks.push(
     'both preferences survive restart, preference-only edit preserves native process/session',
   );

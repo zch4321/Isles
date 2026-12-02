@@ -87,7 +87,12 @@ export async function buildApp(options: AppOptions) {
         defaultAdapters(options.config, workspace),
     );
     runtime = new Runtime(
-      new Store(database, workspaceDir),
+      new Store(database, workspaceDir, (error, event) =>
+        workspace.log.error(
+          { err: error, eventType: event.type, eventId: event.id },
+          'Event listener failed',
+        ),
+      ),
       harnesses,
       workspace,
       new PlatformRegistry(
@@ -174,11 +179,11 @@ export async function buildApp(options: AppOptions) {
 
   app.get('/api/harnesses', () => ({ harnesses: runtime.harnesses.list() }));
   app.get('/api/platforms', () => ({ platforms: platforms.list() }));
-  app.get<{ Reply: PendingResponse }>('/api/pending', () => ({ items: store.listPending() }));
-  app.get('/api/attention', () => ({ attention: store.listAttention() }));
+  app.get<{ Reply: PendingResponse }>('/api/pending', () => ({ items: store.views.listPending() }));
+  app.get('/api/attention', () => ({ attention: store.attention.list() }));
   app.get('/api/workspaces', () => workspace.workspaceSettings());
   app.put('/api/workspaces', (request) =>
-    runtime.configureSharedWorkspaces(
+    runtime.agents.configureSharedWorkspaces(
       workspaceSettingsUpdateSchema.parse(request.body).workspacePaths,
     ),
   );
@@ -214,24 +219,24 @@ export async function buildApp(options: AppOptions) {
       .object({ includeDeleted: z.enum(['true', 'false']).optional() })
       .strict()
       .parse(request.query);
-    return { agents: store.listAgents(includeDeleted === 'true'), cursor: store.cursor() };
+    return { agents: store.agents.list(includeDeleted === 'true'), cursor: store.cursor() };
   });
   app.post('/api/agents', async (request, reply) =>
-    reply.code(201).send(await runtime.createAgent(createAgentSchema.parse(request.body))),
+    reply.code(201).send(await runtime.agents.createAgent(createAgentSchema.parse(request.body))),
   );
   app.post('/api/agents/batch', async (request, reply) =>
     reply
       .code(201)
-      .send({ agents: await runtime.createAgents(createAgentsSchema.parse(request.body)) }),
+      .send({ agents: await runtime.agents.createAgents(createAgentsSchema.parse(request.body)) }),
   );
   app.get<{ Params: { id: string } }>('/api/agents/:id', (request) =>
-    store.agentDetail(request.params.id),
+    store.views.agentDetail(request.params.id),
   );
   app.patch<{ Params: { id: string } }>('/api/agents/:id', (request) =>
-    runtime.updateAgent(request.params.id, updateAgentSchema.parse(request.body)),
+    runtime.agents.updateAgent(request.params.id, updateAgentSchema.parse(request.body)),
   );
   app.delete<{ Params: { id: string } }>('/api/agents/:id', (request) =>
-    runtime.deleteAgent(request.params.id),
+    runtime.agents.deleteAgent(request.params.id),
   );
   app.post<{ Params: { id: string } }>('/api/agents/:id/stop', ({ params }) =>
     runtime.setAgentControl(params.id, 'stopped'),
@@ -240,7 +245,7 @@ export async function buildApp(options: AppOptions) {
     runtime.setAgentControl(params.id, 'running'),
   );
   app.post<{ Params: { id: string } }>('/api/agents/:id/new-session', (request) =>
-    runtime.newSession(request.params.id),
+    runtime.agents.newSession(request.params.id),
   );
   type AccountParams = { id: string; accountId: string };
   const agentAccount = ({ id, accountId }: AccountParams) => {
@@ -301,7 +306,7 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { id: string; questionId: string } }>(
     '/api/agents/:id/questions/:questionId/answer',
     (request) => {
-      runtime.answer(
+      runtime.scheduler.answer(
         request.params.id,
         request.params.questionId,
         answerQuestionSchema.parse(request.body),
@@ -317,8 +322,8 @@ export async function buildApp(options: AppOptions) {
         agentId: z.uuid().optional(),
       })
       .parse(request.query);
-    const channels = store
-      .listChannels(includeDeleted === 'true')
+    const channels = store.channels
+      .list(includeDeleted === 'true')
       .filter(
         (channel) =>
           (platform === undefined || channel.platform === platform) &&
@@ -333,7 +338,7 @@ export async function buildApp(options: AppOptions) {
       .send(runtime.createGroup(ADMIN_PARTICIPANT_ID, createGroupSchema.parse(request.body))),
   );
   app.get<{ Params: { id: string } }>('/api/channels/:id', (request) =>
-    store.channelDetail(request.params.id),
+    store.views.channelDetail(request.params.id),
   );
   await app.register(async (images) => {
     const parseImage = { parseAs: 'buffer' as const, bodyLimit: MAX_IMAGE_BYTES };
@@ -359,7 +364,7 @@ export async function buildApp(options: AppOptions) {
     images.get<{ Params: { id: string; imageId: string } }>(
       '/api/channels/:id/images/:imageId',
       async (request, reply) => {
-        const image = store.getImage(request.params.id, request.params.imageId);
+        const image = store.images.get(request.params.id, request.params.imageId);
         const stream = await runtime.images.stream(image);
         return reply
           .type(image.mimeType)
@@ -379,7 +384,7 @@ export async function buildApp(options: AppOptions) {
         ? `http://127.0.0.1:${address.port}`
         : (options.runtimeUrl ?? `http://127.0.0.1:${options.config.current.port}`);
     const format = chatExportFormatter(timeZone, imageOrigin);
-    const { filename, markdown } = format(store.chatExportSnapshot(request.params.id));
+    const { filename, markdown } = format(store.views.chatExportSnapshot(request.params.id));
     const encoded = encodeURIComponent(filename).replace(
       /[!'()*]/g,
       (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -393,10 +398,10 @@ export async function buildApp(options: AppOptions) {
       .send(markdown);
   });
   app.patch<{ Params: { id: string } }>('/api/channels/:id', (request) =>
-    runtime.updateChannel(request.params.id, updateChannelSchema.parse(request.body)),
+    runtime.messages.updateChannel(request.params.id, updateChannelSchema.parse(request.body)),
   );
   app.delete<{ Params: { id: string } }>('/api/channels/:id', (request) =>
-    runtime.deleteGroup(request.params.id),
+    runtime.messages.deleteGroup(request.params.id),
   );
   app.post<{ Params: { id: string } }>('/api/channels/:id/members', (request) =>
     runtime.addMembers(
@@ -407,11 +412,11 @@ export async function buildApp(options: AppOptions) {
   );
   app.delete<{ Params: { id: string; agentId: string } }>(
     '/api/channels/:id/members/:agentId',
-    (request) => runtime.removeMember(request.params.id, request.params.agentId),
+    (request) => runtime.messages.removeMember(request.params.id, request.params.agentId),
   );
   type AttentionParams = { id: string; agentId: string };
   app.get<{ Params: AttentionParams }>('/api/channels/:id/attention/:agentId', ({ params }) =>
-    runtime.getAttention(params.agentId, params.id),
+    runtime.messages.getAttention(params.agentId, params.id),
   );
   app.put<{ Params: AttentionParams }>('/api/channels/:id/attention/:agentId', (request) =>
     runtime.setAttention(
@@ -443,7 +448,7 @@ export async function buildApp(options: AppOptions) {
     );
   app.get<{ Params: { id: string } }>('/api/channels/:id/messages', (request) => {
     const query = pageSchema.parse(request.query);
-    const all = store.listMessages(request.params.id, {
+    const all = store.messages.list(request.params.id, {
       ...(query.after !== undefined ? { after: query.after } : {}),
       ...(query.before !== undefined ? { before: query.before } : {}),
       ...(query.seqs !== undefined ? { seqs: query.seqs } : {}),
@@ -469,14 +474,14 @@ export async function buildApp(options: AppOptions) {
     '/api/channels/:id/messages/:seq/deliveries/:agentId/resolve',
     ({ params, body }, reply) => {
       const { action } = resolveDeliverySchema.parse(body);
-      store.resolveDelivery(params.id, messageSeq.parse(params.seq), params.agentId, action);
+      store.deliveries.resolve(params.id, messageSeq.parse(params.seq), params.agentId, action);
       return reply.code(204).send();
     },
   );
   app.post<{ Params: { id: string; runId: string } }>(
     '/api/agents/:id/runs/:runId/resolve',
     ({ params }, reply) => {
-      store.resolveRun(params.id, params.runId);
+      store.runs.resolve(params.id, params.runId);
       return reply.code(204).send();
     },
   );

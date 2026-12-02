@@ -32,7 +32,7 @@ async function fixture() {
   const extra = join(directory, 'extra');
   await mkdir(extra);
   const create = (name: string, workspacePaths: string[] = []) =>
-    app.isles.store.createAgent({
+    app.isles.store.agents.create({
       name,
       harness: 'codex',
       model: 'test',
@@ -45,7 +45,7 @@ async function fixture() {
   const other = create('Other');
   await mkdir(agent.workspace, { recursive: true });
   await mkdir(other.workspace, { recursive: true });
-  const group = app.isles.store.createGroup('admin', '群聊', [agent.id]);
+  const group = app.isles.store.channels.createGroup('admin', '群聊', [agent.id]);
   return { app, directory, config, agent, other, group, extra };
 }
 
@@ -220,7 +220,7 @@ describe('message images', () => {
       expect(await readFile(copy)).toEqual(bytes);
     }
     await expect(images.materialize(other, imported)).rejects.toMatchObject({ statusCode: 403 });
-    app.isles.store.updateAgent(agent.id, { dangerFullAccess: true });
+    app.isles.store.agents.update(agent.id, { dangerFullAccess: true });
     expect((await images.importFiles(agent, group.id, [external]))[0]!.name).toBe('external.png');
   });
 
@@ -234,13 +234,13 @@ describe('message images', () => {
       images.upload(group.id, bytes, 'a.png'),
     ]);
     expect(duplicate.id).toBe(image.id);
-    const registration = vi.spyOn(app.isles.store, 'registerImage').mockImplementationOnce(() => {
+    const registration = vi.spyOn(app.isles.store.images, 'register').mockImplementationOnce(() => {
       throw new Error('registration failed');
     });
     await expect(images.upload(group.id, bytes, 'b.png')).rejects.toThrow('registration failed');
     registration.mockRestore();
     expect(await readdir(join(directory, 'images', group.id))).toHaveLength(1);
-    app.isles.store.deleteGroup(group.id);
+    app.isles.store.channels.deleteGroup(group.id);
     await expect(images.upload(group.id, bytes, 'b.png')).rejects.toMatchObject({
       statusCode: 409,
     });
@@ -251,7 +251,7 @@ describe('message images', () => {
     await writeFile(images.path(image), Buffer.alloc(bytes.length, 0xff));
     expect((await app.inject(`/api/channels/${group.id}/images/${image.id}`)).statusCode).toBe(400);
     await expect(images.load(image)).rejects.toMatchObject({ statusCode: 400 });
-    app.isles.store.deleteAgent(agent.id);
+    app.isles.store.agents.delete(agent.id);
     expect(
       (await app.inject(`/api/channels/${agent.channelId}/images/${privateImage.id}`)).statusCode,
     ).toBe(200);
@@ -277,7 +277,7 @@ describe('message images', () => {
     const restarted = new MessageImages(app.isles.store, app.isles.runtime.workspace);
     expect((await restarted.materialize(agent, [image])).get(image.id)).toBe(first);
 
-    app.isles.store.addMembers(group.id, 'admin', [other.id]);
+    app.isles.store.channels.addMembers(group.id, 'admin', [other.id]);
     const otherPath = (await images.materialize(other, [image])).get(image.id)!;
     expect(otherPath).not.toBe(first);
     expect(otherPath.startsWith(join(other.workspace, '.isles-images'))).toBe(true);

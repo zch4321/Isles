@@ -9,7 +9,7 @@ import type {
   SendResult,
 } from '../platforms/types.js';
 import type { MessageImages } from '../runtime/images.js';
-import { externalScope, PlatformStore, type OutboundRecord } from '../storage/platform-store.js';
+import { externalScope, type OutboundRecord } from '../storage/platform-store.js';
 import { ADMIN_ID } from '../storage/schema.js';
 import type { Store, StoredMessage } from '../storage/store.js';
 import type { AccountService } from './account-service.js';
@@ -42,7 +42,6 @@ function firstLine(value: string): string {
 }
 
 export class OutboundDispatcher {
-  private readonly platform: PlatformStore;
   private readonly log: Logger;
   private readonly lanes = new Set<string>();
   private readonly inFlight = new Set<Promise<void>>();
@@ -59,7 +58,6 @@ export class OutboundDispatcher {
     private readonly redactor: Redactor,
     log: Logger,
   ) {
-    this.platform = new PlatformStore(store);
     this.log = log.child({ module: 'outbound-dispatcher' });
   }
 
@@ -92,8 +90,8 @@ export class OutboundDispatcher {
 
   private recoverUnconfirmed(): void {
     this.store.change(() => {
-      for (const row of this.platform.listOutbound({ status: ['sending'] })) {
-        this.platform.transitionOutbound(row, 'unknown', {
+      for (const row of this.store.platform.listOutbound({ status: ['sending'] })) {
+        this.store.platform.transitionOutbound(row, 'unknown', {
           error: 'Isles 关闭时平台尚未确认发送结果，请在平台核对',
           nextAttemptAt: null,
         });
@@ -104,22 +102,22 @@ export class OutboundDispatcher {
   /** Admin confirmation that an unknown send reached the platform. */
   confirmSent(channelId: string, seq: number): OutboundMessage {
     return this.store.change(() => {
-      const row = this.platform.outbound(channelId, seq);
+      const row = this.store.platform.outbound(channelId, seq);
       if (!row) throw new HttpError(404, '消息发送记录不存在');
       if (row.status !== 'unknown') throw new HttpError(409, '请选择待核对的发送记录');
-      const sent = this.platform.transitionOutbound(row, 'sent', { error: null });
+      const sent = this.store.platform.transitionOutbound(row, 'sent', { error: null });
       return outboundMessageSchema.parse(sent);
     });
   }
 
   retry(channelId: string, seq: number): OutboundMessage {
     return this.store.change(() => {
-      const row = this.platform.outbound(channelId, seq);
+      const row = this.store.platform.outbound(channelId, seq);
       if (!row) throw new HttpError(404, '消息发送记录不存在');
       if (row.status !== 'failed' && row.status !== 'unknown')
         throw new HttpError(409, '请选择发送失败或待核对的记录');
-      if (!this.platform.account(row.accountId)) throw new HttpError(409, '发送账号已删除');
-      const queued = this.platform.transitionOutbound(row, 'queued', {
+      if (!this.store.platform.account(row.accountId)) throw new HttpError(409, '发送账号已删除');
+      const queued = this.store.platform.transitionOutbound(row, 'queued', {
         error: null,
         nextAttemptAt: null,
       });
@@ -145,7 +143,7 @@ export class OutboundDispatcher {
     this.clearTimer();
     let next = Infinity;
     const now = Date.now();
-    for (const row of this.platform.outboundHeads()) {
+    for (const row of this.store.platform.outboundHeads()) {
       const lane = `${row.channelId}:${row.accountId}`;
       const endpoint = this.accounts.connection(row.accountId);
       if (this.lanes.has(lane) || !endpoint) continue;
@@ -181,7 +179,7 @@ export class OutboundDispatcher {
     adapter: PlatformAdapter,
     accountId: string,
   ): OutboundMention[] {
-    const identities = this.platform.identities(
+    const identities = this.store.platform.identities(
       adapter.id,
       externalScope(accountId, adapter.identityScope),
     );
@@ -189,8 +187,8 @@ export class OutboundDispatcher {
       const member = channel.members.find(({ participant }) => participant.id === participantId);
       if (!member) return [];
       const account = member.accountId
-        ? this.platform.account(member.accountId)
-        : this.platform.channelAccounts(channel.id, participantId)[0];
+        ? this.store.platform.account(member.accountId)
+        : this.store.platform.channelAccounts(channel.id, participantId)[0];
       const matches = identities.filter((identity) =>
         participantId === ADMIN_ID
           ? Boolean(identity.adminLinkedAt)
@@ -209,9 +207,9 @@ export class OutboundDispatcher {
   }
 
   private async prepare(row: OutboundRecord, adapter: PlatformAdapter): Promise<OutboundJob> {
-    const channel = this.store.publicChannel(row.channelId);
+    const channel = this.store.channels.public(row.channelId);
     if (!channel.externalId) throw new Error('平台频道缺少会话标识');
-    const message = this.store.getMessage(row.channelId, row.seq);
+    const message = this.store.messages.get(row.channelId, row.seq);
     if (message.images.length && !adapter.capabilities.images)
       throw new HttpError(409, '该平台暂不支持发送图片');
     const images = await Promise.all(
@@ -228,11 +226,11 @@ export class OutboundDispatcher {
     const reply =
       message.replyTo === null
         ? undefined
-        : this.platform.referenceForMessage(row.channelId, message.replyTo);
+        : this.store.platform.referenceForMessage(row.channelId, message.replyTo);
     const nativeReply = adapter.capabilities.reply ? reply?.externalMessageId : undefined;
     const prefix: string[] = [];
     if (message.replyTo !== null && !nativeReply) {
-      const parent = this.store.getMessage(row.channelId, message.replyTo);
+      const parent = this.store.messages.get(row.channelId, message.replyTo);
       prefix.push(
         `回复 ${firstLine(parent.senderName)}：${firstLine(plainText(parent.body)) || '[图片]'}`,
       );
@@ -269,7 +267,7 @@ export class OutboundDispatcher {
     } catch (error) {
       if (this.closing) return;
       this.store.change(() =>
-        this.platform.transitionOutbound(row, 'failed', {
+        this.store.platform.transitionOutbound(row, 'failed', {
           error: this.redactor.text(error),
           nextAttemptAt: null,
         }),
@@ -279,11 +277,11 @@ export class OutboundDispatcher {
     if (
       this.closing ||
       this.accounts.connection(row.accountId)?.connection !== endpoint.connection ||
-      this.platform.account(row.accountId)?.status !== 'connected'
+      this.store.platform.account(row.accountId)?.status !== 'connected'
     )
       return;
     const sending = this.store.change(() =>
-      this.platform.transitionOutbound(row, 'sending', {
+      this.store.platform.transitionOutbound(row, 'sending', {
         attempts: row.attempts + 1,
         error: null,
         nextAttemptAt: null,
@@ -331,12 +329,12 @@ export class OutboundDispatcher {
       if (ids.length) {
         try {
           this.store.change(() => {
-            const updated = this.platform.transitionOutbound(row, 'sent', {
+            const updated = this.store.platform.transitionOutbound(row, 'sent', {
               externalMessageIds: ids,
             });
             if (!updated) return;
             for (const externalMessageId of ids)
-              this.platform.insertReference({
+              this.store.platform.insertReference({
                 channelId: row.channelId,
                 seq: row.seq,
                 externalMessageId,
@@ -361,7 +359,7 @@ export class OutboundDispatcher {
           ? Math.min(maxTimerDelay, Math.max(0, result.retryAfterMs))
           : 1000 * 2 ** (row.attempts - 1);
       this.store.change(() =>
-        this.platform.transitionOutbound(row, 'retrying', {
+        this.store.platform.transitionOutbound(row, 'retrying', {
           error,
           nextAttemptAt: new Date(Date.now() + delay).toISOString(),
         }),
@@ -369,7 +367,7 @@ export class OutboundDispatcher {
       return;
     }
     this.store.change(() =>
-      this.platform.transitionOutbound(row, result.status, { error, nextAttemptAt: null }),
+      this.store.platform.transitionOutbound(row, result.status, { error, nextAttemptAt: null }),
     );
   }
 }

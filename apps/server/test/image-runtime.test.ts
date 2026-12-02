@@ -54,22 +54,22 @@ async function fixture(catalog = testCatalog) {
   };
   const { app, close } = await open();
   const create = async (name: string, steerEnabled = false) => {
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name,
       model: 'test-model',
       reasoningEffort: 'high',
       steerEnabled,
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
-    return app.isles.store.publicAgent(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
+    return app.isles.store.agents.public(agent.id);
   };
   return { app, close, open, create, harness, root };
 }
 
 async function connect(app: App, agent: Agent) {
   const token = await app.isles.runtime.workspace.token(
-    agentRoot(app.isles.runtime.workspace.dataDir, app.isles.store.getAgent(agent.id)),
+    agentRoot(app.isles.runtime.workspace.dataDir, app.isles.store.agents.get(agent.id)),
   );
   const address = app.server.address();
   if (!address || typeof address === 'string') throw new Error('No listener');
@@ -122,8 +122,8 @@ async function send(app: App, channelId: string, input: { body?: string; imageId
 }
 
 function status(app: App, agent: Agent, message: Message) {
-  return app.isles.store
-    .listMessages(message.channelId, { after: message.seq - 1, limit: 1 })[0]!
+  return app.isles.store.messages
+    .list(message.channelId, { after: message.seq - 1, limit: 1 })[0]!
     .deliveries?.find((delivery) => delivery.agentId === agent.id)?.status;
 }
 
@@ -191,9 +191,9 @@ describe('image messaging runtime', () => {
     const bytes = await sample();
     const image = await upload(app, agent.channelId, bytes, 'model.png');
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).health).toBe('error');
+    await expect.poll(() => app.isles.store.agents.public(agent.id).health).toBe('error');
     expect(status(app, agent, message)).toBe('rejected');
-    const firstRun = app.isles.store.agentDetail(agent.id).runs[0]!;
+    const firstRun = app.isles.store.views.agentDetail(agent.id).runs[0]!;
     expect(firstRun.inputs).toContainEqual({
       channelId: agent.channelId,
       messageSeqs: [message.seq],
@@ -201,8 +201,8 @@ describe('image messaging runtime', () => {
     expect(
       harness.latest(agent.id).calls.filter((call) => call.method === 'turn/start'),
     ).toHaveLength(0);
-    await app.isles.runtime.updateAgent(agent.id, { model: 'image-model' });
-    await app.isles.runtime.resume(agent.id);
+    await app.isles.runtime.agents.updateAgent(agent.id, { model: 'image-model' });
+    await app.isles.runtime.scheduler.resume(agent.id);
     await expect.poll(() => status(app, agent, message)).toBe('seen');
     const turn = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
     expect(turn.params.model).toBe('image-model');
@@ -210,7 +210,7 @@ describe('image messaging runtime', () => {
       (item) => item.type === 'localImage',
     );
     expect(await readFile(nativeImage!.path!)).toEqual(bytes);
-    expect(app.isles.store.getRun(firstRun.id).inputs).toEqual(firstRun.inputs);
+    expect(app.isles.store.runs.get(firstRun.id).inputs).toEqual(firstRun.inputs);
   });
 
   it('keeps a normal-turn image queued when the Agent stops before native submission', async () => {
@@ -229,11 +229,11 @@ describe('image messaging runtime', () => {
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     await entered.promise;
     expect(status(app, agent, message)).toBe('in_flight');
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     gate.resolve();
     await expect.poll(() => status(app, agent, message)).toBe('pending');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(0);
-    await app.isles.runtime.resume(agent.id);
+    await app.isles.runtime.scheduler.resume(agent.id);
     await expect.poll(() => status(app, agent, message)).toBe('seen');
     const submitted = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
     expect(
@@ -272,11 +272,11 @@ describe('image messaging runtime', () => {
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     await entered.promise;
     expect(status(app, agent, message)).toBe('in_flight');
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     expect(status(app, agent, message)).toBe('pending');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(0);
     gate.resolve();
-    await app.isles.runtime.resume(agent.id);
+    await app.isles.runtime.scheduler.resume(agent.id);
     await expect.poll(() => status(app, agent, message)).toBe('seen');
     const turn = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
     const nativeImage = (turn.params.input as { type: string; path?: string }[]).find(
@@ -312,11 +312,11 @@ describe('image messaging runtime', () => {
     const message = await send(app, room.id, { imageIds: [image.id] });
     await entered.promise;
     expect(status(app, agent, message)).toBe('in_flight');
-    app.isles.runtime.removeMember(room.id, agent.id);
+    app.isles.runtime.messages.removeMember(room.id, agent.id);
     app.isles.runtime.addMembers(room.id, 'admin', [agent.id]);
     expect(status(app, agent, message)).toBe('dropped');
     gate.resolve();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     expect(status(app, agent, message)).toBe('dropped');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(0);
   });
@@ -338,13 +338,13 @@ describe('image messaging runtime', () => {
     const message = await send(app, room.id, { imageIds: [image.id] });
     await entered.promise;
     expect(status(app, agent, message)).toBe('in_flight');
-    app.isles.runtime.removeMember(room.id, agent.id);
+    app.isles.runtime.messages.removeMember(room.id, agent.id);
     expect(status(app, agent, message)).toBe('dropped');
     app.isles.runtime.addMembers(room.id, 'admin', [agent.id]);
     gate.resolve();
     await expect.poll(() => status(app, agent, message)).toBe('dropped');
     expect(native.calls.filter((call) => call.method === 'turn/start')).toHaveLength(0);
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
   });
 
   it('steers a busy turn with a local image path and never an image block', async () => {
@@ -415,11 +415,11 @@ describe('image messaging runtime', () => {
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     await entered.promise;
     expect(status(app, agent, message)).toBe('in_flight');
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     gate.resolve();
     await expect.poll(() => status(app, agent, message)).toBe('pending');
     expect(native.calls.filter((item) => item.method === 'turn/steer')).toHaveLength(0);
-    expect(app.isles.store.publicAgent(agent.id).control).toBe('stopped');
+    expect(app.isles.store.agents.public(agent.id).control).toBe('stopped');
   });
 
   it('returns paired image labels and content, paginates, and confirms only returned messages', async () => {
@@ -537,7 +537,7 @@ describe('image messaging runtime', () => {
       arguments: { channelId: 'private', after: message.seq - 1 },
     });
     await entered.promise;
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     gate.resolve();
     const response = await pending;
     expect(response.isError).toBe(true);
@@ -691,13 +691,13 @@ describe('image messaging runtime', () => {
       name: 'receive_messages',
       arguments: { channelId: 'private', limit: 1 },
     });
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     gate.resolve();
     const responses = await Promise.all([first, second]);
     expect(responses.every((result) => result.isError)).toBe(true);
     expect(status(app, agent, firstMessage)).toBe('pending');
     expect(status(app, agent, secondMessage)).toBe('pending');
-    await app.isles.runtime.resume(agent.id);
+    await app.isles.runtime.scheduler.resume(agent.id);
     await expect.poll(() => status(app, agent, firstMessage)).toBe('seen');
     await expect.poll(() => status(app, agent, secondMessage)).toBe('seen');
     const turn = harness.latest(agent.id).calls.find((call) => call.method === 'turn/start')!;
@@ -735,8 +735,8 @@ describe('image messaging runtime', () => {
       arguments: { channelId: 'private', limit: 1 },
     });
     await expect.poll(() => receive.mock.calls.length).toBe(2);
-    await app.isles.runtime.stop(agent.id);
-    await app.isles.runtime.resume(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
+    await app.isles.runtime.scheduler.resume(agent.id);
     expect(status(app, agent, message)).toBe('pending');
     expect(status(app, agent, secondMessage)).toBe('pending');
     gate.resolve();
@@ -795,7 +795,7 @@ describe('image messaging runtime', () => {
   it('does not claim inbox input after a reconnect finishes during image loading', async () => {
     const { app, create, harness } = await fixture();
     const agent = await create('Reader');
-    await app.isles.runtime.stop(agent.id);
+    await app.isles.runtime.scheduler.stop(agent.id);
     const image = await upload(app, agent.channelId, await sample(), 'reconnect-read.png');
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     const { client } = await connect(app, agent);
@@ -817,7 +817,7 @@ describe('image messaging runtime', () => {
       }
       return (await request.call(this, method, params)) as T;
     });
-    await app.isles.runtime.resume(agent.id);
+    await app.isles.runtime.scheduler.resume(agent.id);
     await reconnectEntered.promise;
     const loadEntered = deferred();
     const loadGate = deferred();
@@ -868,9 +868,11 @@ describe('image messaging runtime', () => {
     });
     await entered.promise;
     native.complete();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
-    expect(app.isles.store.hasActiveRun(agent.id)).toBe(false);
-    await expect(app.isles.runtime.newSession(agent.id)).rejects.toMatchObject({ statusCode: 409 });
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
+    expect(app.isles.store.runs.hasActive(agent.id)).toBe(false);
+    await expect(app.isles.runtime.agents.newSession(agent.id)).rejects.toMatchObject({
+      statusCode: 409,
+    });
     expect(status(app, agent, message)).toBe('pending');
     gate.resolve();
     expect((await pending).isError).not.toBe(true);
@@ -882,7 +884,7 @@ describe('image messaging runtime', () => {
     const agent = await create('Reader', true);
     const native = await begin(app, harness, agent);
     const room = app.isles.runtime.createGroup('admin', { name: 'Paused', memberIds: [agent.id] });
-    app.isles.runtime.updateChannel(room.id, { paused: true });
+    app.isles.runtime.messages.updateChannel(room.id, { paused: true });
     const image = await upload(app, room.id, await sample(), 'held.png');
     const queued = await send(app, room.id, { imageIds: [image.id] });
     const { client } = await connect(app, agent);
@@ -916,7 +918,7 @@ describe('image messaging runtime', () => {
     const agent = await create('Reader', true);
     const native = await begin(app, harness, agent);
     const room = app.isles.runtime.createGroup('admin', { name: 'Paused', memberIds: [agent.id] });
-    app.isles.runtime.updateChannel(room.id, { paused: true });
+    app.isles.runtime.messages.updateChannel(room.id, { paused: true });
     const inboxImage = await upload(app, room.id, await sample('#123456'), 'inbox.png');
     await send(app, room.id, { imageIds: [inboxImage.id] });
     const steerImage = await upload(app, agent.channelId, await sample('#654321'), 'steer.png');
@@ -975,7 +977,7 @@ describe('image messaging runtime', () => {
       arguments: { channelId: room.id },
     });
     await entered.promise;
-    app.isles.runtime.removeMember(room.id, agent.id);
+    app.isles.runtime.messages.removeMember(room.id, agent.id);
     gate.resolve();
     expect((await pending).isError).toBe(true);
     expect(status(app, agent, message)).toBe('dropped');
@@ -997,7 +999,7 @@ describe('image messaging runtime', () => {
     const sent = await client.callTool({ name: 'send_message', arguments: args });
     expect(sent.isError).not.toBe(true);
     const seq = (JSON.parse(blocks(sent)[0]!.text!) as { seq: number }).seq;
-    const message = app.isles.store.listMessages(room.id).find((entry) => entry.seq === seq)!;
+    const message = app.isles.store.messages.list(room.id).find((entry) => entry.seq === seq)!;
     expect(message).toMatchObject({
       senderKind: 'agent',
       senderId: author.id,
@@ -1043,7 +1045,7 @@ describe('image messaging runtime', () => {
       ).isError,
     ).toBe(true);
     expect(
-      app.isles.store.listMessages(room.id).filter((entry) => entry.senderKind === 'agent'),
+      app.isles.store.messages.list(room.id).filter((entry) => entry.senderKind === 'agent'),
     ).toHaveLength(1);
   });
 
@@ -1072,11 +1074,11 @@ describe('image messaging runtime', () => {
       arguments: { channelId: room.id, imagePaths: [file] },
     });
     await entered.promise;
-    app.isles.runtime.removeMember(room.id, author.id);
+    app.isles.runtime.messages.removeMember(room.id, author.id);
     gate.resolve();
     expect((await pending).isError).toBe(true);
     expect(
-      app.isles.store.listMessages(room.id).filter((entry) => entry.senderKind === 'agent'),
+      app.isles.store.messages.list(room.id).filter((entry) => entry.senderKind === 'agent'),
     ).toEqual([]);
   });
 
@@ -1088,14 +1090,14 @@ describe('image messaging runtime', () => {
     const message = await send(app, agent.channelId, { imageIds: [image.id] });
     await expect.poll(() => status(app, agent, message)).toBe('seen');
     harness.latest(agent.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     await close();
     const reopened = await open();
     await expect
-      .poll(() => reopened.app.isles.store.publicAgent(agent.id).onlineStatus)
+      .poll(() => reopened.app.isles.store.agents.public(agent.id).onlineStatus)
       .toBe('idle');
-    const saved = reopened.app.isles.store
-      .listMessages(agent.channelId)
+    const saved = reopened.app.isles.store.messages
+      .list(agent.channelId)
       .find((entry) => entry.seq === message.seq)!;
     expect(saved.images).toEqual(message.images);
     const imageResponse = await reopened.app.inject(

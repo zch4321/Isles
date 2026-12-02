@@ -28,7 +28,7 @@ async function fixture() {
   cleanups.push(() => app.close());
   const waitForOnline = (agent: Agent, status: AgentOnlineStatus = 'idle') =>
     expect
-      .poll(() => app.isles.store.publicAgent(agent.id).onlineStatus, { timeout: 4_000 })
+      .poll(() => app.isles.store.agents.public(agent.id).onlineStatus, { timeout: 4_000 })
       .toBe(status);
   return { root, cli, config, app, waitForOnline };
 }
@@ -105,14 +105,14 @@ describe('Claude application integration', () => {
     expect(result.statusCode).toBe(201);
     const agent = result.json() as Agent;
     await waitForOnline(agent);
-    const binding = app.isles.store.publicAgent(agent.id).threadId;
+    const binding = app.isles.store.agents.public(agent.id).threadId;
     expect(binding).toBeTruthy();
-    expect(app.isles.store.agentDetail(agent.id).runs).toEqual([]);
-    expect(app.isles.store.channelDetail(agent.channelId).messages).toEqual([]);
+    expect(app.isles.store.views.agentDetail(agent.id).runs).toEqual([]);
+    expect(app.isles.store.views.channelDetail(agent.channelId).messages).toEqual([]);
     await app.inject({ method: 'POST', url: `/api/agents/${agent.id}/stop`, payload: {} });
     await app.inject({ method: 'POST', url: `/api/agents/${agent.id}/resume`, payload: {} });
     await waitForOnline(agent);
-    expect(app.isles.store.publicAgent(agent.id).threadId).toBe(binding);
+    expect(app.isles.store.agents.public(agent.id).threadId).toBe(binding);
   });
   it('records native consumption of busy input and preserves the native session', async () => {
     const { app, cli, waitForOnline } = await fixture();
@@ -130,7 +130,7 @@ describe('Claude application integration', () => {
     expect(result.statusCode).toBe(201);
     const agent = result.json() as Agent;
     await waitForOnline(agent);
-    const binding = app.isles.store.publicAgent(agent.id).threadId;
+    const binding = app.isles.store.agents.public(agent.id).threadId;
     await cli.set({ holdTurn: true });
     await app.inject({
       method: 'POST',
@@ -138,14 +138,14 @@ describe('Claude application integration', () => {
       payload: { body: 'initial', clientId: randomUUID() },
     });
     await waitForOnline(agent, 'busy');
-    const runId = app.isles.store.agentDetail(agent.id).runs[0]!.id;
+    const runId = app.isles.store.views.agentDetail(agent.id).runs[0]!.id;
     await app.inject({
       method: 'POST',
       url: `/api/channels/${agent.channelId}/messages`,
       payload: { body: 'appended', clientId: randomUUID() },
     });
     await waitForOnline(agent);
-    expect(app.isles.store.agentDetail(agent.id).runs).toMatchObject([
+    expect(app.isles.store.views.agentDetail(agent.id).runs).toMatchObject([
       {
         id: runId,
         threadId: binding,
@@ -154,13 +154,15 @@ describe('Claude application integration', () => {
         inputs: [{ messageSeqs: [1, 2] }],
       },
     ]);
-    expect(app.isles.store.agentDetail(agent.id).runs).toHaveLength(1);
+    expect(app.isles.store.views.agentDetail(agent.id).runs).toHaveLength(1);
     expect(
-      app.isles.store.listMessages(agent.channelId).map((message) => message.deliveries[0]!.status),
+      app.isles.store.messages
+        .list(agent.channelId)
+        .map((message) => message.deliveries[0]!.status),
     ).toEqual(['seen', 'seen']);
     const frames = await cli.records();
     const batchId = frames.filter((frame) => frame.type === 'user').at(-1)!.uuid as string;
-    expect(app.isles.store.getSteer(batchId)).toMatchObject({
+    expect(app.isles.store.steers.get(batchId)).toMatchObject({
       runId,
       turnId: runId,
       status: 'accepted',
@@ -197,7 +199,7 @@ describe('Claude application integration', () => {
       payload: { body: 'initial', clientId: randomUUID() },
     });
     await waitForOnline(agent, 'busy');
-    const first = app.isles.store.agentDetail(agent.id).runs[0]!;
+    const first = app.isles.store.views.agentDetail(agent.id).runs[0]!;
     await cli.set({ finishBeforeSteer: true });
     await app.inject({
       method: 'POST',
@@ -206,12 +208,14 @@ describe('Claude application integration', () => {
     });
     await vi.waitFor(() =>
       expect(
-        app.isles.store.agentDetail(agent.id).runs.filter((run) => run.status === 'completed'),
+        app.isles.store.views
+          .agentDetail(agent.id)
+          .runs.filter((run) => run.status === 'completed'),
       ).toHaveLength(2),
     );
     const frames = await cli.records();
     const batchId = frames.filter((frame) => frame.type === 'user').at(-1)!.uuid as string;
-    const runs = app.isles.store.agentDetail(agent.id).runs;
+    const runs = app.isles.store.views.agentDetail(agent.id).runs;
     expect(runs).toHaveLength(2);
     expect(runs.find((run) => run.id === first.id)).toMatchObject({
       inputs: [{ messageSeqs: [1] }],
@@ -220,9 +224,9 @@ describe('Claude application integration', () => {
       inputs: [{ messageSeqs: [2] }],
       threadId: first.threadId,
     });
-    const messages = app.isles.store.listMessages(agent.channelId);
+    const messages = app.isles.store.messages.list(agent.channelId);
     expect(messages.map((message) => message.deliveries[0]!.status)).toEqual(['seen', 'seen']);
-    expect(app.isles.store.getSteer(batchId)).toMatchObject({
+    expect(app.isles.store.steers.get(batchId)).toMatchObject({
       status: 'accepted',
     });
   });
@@ -249,18 +253,20 @@ describe('Claude application integration', () => {
       url: `/api/channels/${agent.channelId}/messages`,
       payload: { body: 'pending', clientId: randomUUID() },
     });
-    expect(app.isles.store.listMessages(agent.channelId).at(-1)!.deliveries[0]!.status).toBe(
+    expect(app.isles.store.messages.list(agent.channelId).at(-1)!.deliveries[0]!.status).toBe(
       'pending',
     );
     expect((await cli.records()).filter((frame) => frame.type === 'user')).toHaveLength(2);
     await cli.set({ releaseHeld: true });
     await vi.waitFor(() =>
       expect(
-        app.isles.store.agentDetail(agent.id).runs.filter((run) => run.status === 'completed'),
+        app.isles.store.views
+          .agentDetail(agent.id)
+          .runs.filter((run) => run.status === 'completed'),
       ).toHaveLength(2),
     );
     expect(
-      new Set(app.isles.store.agentDetail(agent.id).runs.map((run) => run.threadId)).size,
+      new Set(app.isles.store.views.agentDetail(agent.id).runs.map((run) => run.threadId)).size,
     ).toBe(1);
   });
 });

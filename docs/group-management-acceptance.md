@@ -15,7 +15,7 @@
 
 ## 2. 数据与接口
 
-频道 DTO 增加 `deletedAt: string | null`。删除状态由 SQLite `events` 表中的永久 `group_deleted` 标记及其创建时间派生，不新增 SQL 列，不改变当前 schema 基线，不转换任何旧数据。此事件承担持久业务状态，后续普通事件回放历史清理必须保留删除标记。
+频道 DTO 增加 `deletedAt: string | null`，取自 `channels.deleted_at` 列。删除时同时发出 `group_deleted` SSE 通知。
 
 删除事务保存最后一条系统通知、暂停状态、成员退出、取消投递和删除标记，事务提交后才向订阅者通知；标记保存失败则全部回滚。频道、消息、序号、原作者、run 输入与原生详情保留，文件和 session 不清理。
 

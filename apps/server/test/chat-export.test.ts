@@ -22,7 +22,7 @@ async function fixture() {
   cleanups.push(() => app.close());
   const store = app.isles.store;
   const create = (name = 'Kimi') =>
-    store.createAgent({
+    store.agents.create({
       name,
       harness: 'codex',
       model: 'test-model',
@@ -31,7 +31,7 @@ async function fixture() {
       canCreateGroups: false,
     });
   const say = (channelId: string, body: string, replyTo?: number) =>
-    store.saveMessage(
+    store.messages.save(
       channelId,
       { type: 'admin' },
       { body, clientId: randomUUID(), ...(replyTo && { replyTo }) },
@@ -207,7 +207,7 @@ describe('Markdown chat export', () => {
     const agent = create();
     for (let seq = 1; seq <= 151; seq++)
       say(agent.channelId, `消息 ${seq}`, seq === 151 ? 1 : undefined);
-    expect(store.channelDetail(agent.channelId).messages).toHaveLength(100);
+    expect(store.views.channelDetail(agent.channelId).messages).toHaveLength(100);
     const state = store.database.db.select().from(deliveries).all();
     const cursor = store.cursor();
     const response = await app.inject(
@@ -227,15 +227,15 @@ describe('Markdown chat export', () => {
     expect(response.body).toContain('> 消息 151\n');
     expect(store.database.db.select().from(deliveries).all()).toEqual(state);
     expect(store.cursor()).toBe(cursor);
-    expect(store.agentDetail(agent.id).runs).toEqual([]);
+    expect(store.views.agentDetail(agent.id).runs).toEqual([]);
   });
 
   it('retains the captured history and author names when messages and names change afterwards', async () => {
     const { store, create, say } = await fixture();
     const agent = create('原名称');
     say(agent.channelId, '原消息');
-    const captured = store.chatExportSnapshot(agent.channelId);
-    store.updateAgent(agent.id, { name: '新名称' });
+    const captured = store.views.chatExportSnapshot(agent.channelId);
+    store.agents.update(agent.id, { name: '新名称' });
     say(agent.channelId, '后续消息');
     const result = chatExportFormatter('UTC')(captured);
     expect(result.markdown).toContain('# 与 原名称 的聊天记录');
@@ -248,9 +248,9 @@ describe('Markdown chat export', () => {
     const { app, store, create, say } = await fixture();
     const alice = create('Alice');
     const bob = create('Bob');
-    const group = store.createGroup('admin', '历史群聊', [alice.id, bob.id]);
+    const group = store.channels.createGroup('admin', '历史群聊', [alice.id, bob.id]);
     const first = say(group.id, '群消息');
-    store.saveMessage(
+    store.messages.save(
       group.id,
       { type: 'agent', id: alice.id },
       {
@@ -261,8 +261,8 @@ describe('Markdown chat export', () => {
       },
     );
     say(alice.channelId, '私聊内容');
-    store.deleteAgent(alice.id);
-    store.deleteGroup(group.id);
+    store.agents.delete(alice.id);
+    store.channels.deleteGroup(group.id);
     const response = await app.inject(`/api/channels/${group.id}/export`);
     expect(response.statusCode).toBe(200);
     expect(response.body).toContain('# 历史群聊');

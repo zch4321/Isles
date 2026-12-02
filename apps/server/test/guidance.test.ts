@@ -30,6 +30,7 @@ const channel: ChannelRecord = {
   workspacePaths: [],
   createdAt: '2026-10-28T00:00:00.000Z',
   updatedAt: '2026-10-28T00:00:00.000Z',
+  deletedAt: null,
   paused: false,
   nextMessageSeq: 13,
   createdBy: 'admin',

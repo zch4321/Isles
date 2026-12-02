@@ -70,7 +70,7 @@ function check(condition: unknown, message: string): asserts condition {
 async function ready(id: string) {
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
-    const agent = app.isles.store.publicAgent(id);
+    const agent = app.isles.store.agents.public(id);
     if (agent.health === 'error') throw new Error(agent.error ?? 'Agent failed');
     if (agent.onlineStatus === 'idle') return agent;
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -137,17 +137,17 @@ try {
   // Cover more than two native heartbeat intervals without submitting a prompt.
   await new Promise((resolve) => setTimeout(resolve, 23_000));
   check(
-    app.isles.store.publicAgent(agent.id).onlineStatus === 'idle',
+    app.isles.store.agents.public(agent.id).onlineStatus === 'idle',
     'Native heartbeat broke connection',
   );
-  await app.isles.runtime.stop(agent.id);
-  await app.isles.runtime.resume(agent.id);
+  await app.isles.runtime.scheduler.stop(agent.id);
+  await app.isles.runtime.scheduler.resume(agent.id);
   const resumed = await ready(agent.id);
   check(resumed.threadId === agent.threadId, 'Resume replaced the native session');
   // An ACP-created native session must also be usable by the new web adapter.
-  await app.isles.runtime.stop(agent.id);
+  await app.isles.runtime.scheduler.stop(agent.id);
   const acp = await new AcpAdapter(new KimiAcpHarness(config, environment!.workspace)).connect(
-    app.isles.store.getAgent(agent.id),
+    app.isles.store.agents.get(agent.id),
     `http://127.0.0.1:${(app.server.address() as { port: number }).port}`,
     { connected: () => {}, event: () => {}, question: () => {}, exit: () => {} },
   );
@@ -160,10 +160,13 @@ try {
     await acp.close();
   }
   check(acpSessionId, 'ACP session did not persist an ID');
-  app.isles.store.updateAgent(agent.id, { threadId: acpSessionId });
-  await app.isles.runtime.resume(agent.id);
+  app.isles.store.agents.update(agent.id, { threadId: acpSessionId });
+  await app.isles.runtime.scheduler.resume(agent.id);
   check((await ready(agent.id)).threadId === acpSessionId, 'Web did not resume the ACP session');
-  check(app.isles.store.agentDetail(agent.id).runs.length === 0, 'Protocol check created a run');
+  check(
+    app.isles.store.views.agentDetail(agent.id).runs.length === 0,
+    'Protocol check created a run',
+  );
   check(inferenceRequests === 0, 'Protocol check called inference');
   check(
     (await readFile(join(nativeHome, 'config.toml'), 'utf8')) === beforeConfig,

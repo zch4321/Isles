@@ -13,7 +13,7 @@ import type { Logger } from '../logging.js';
 import type { ConversationUpdate, ExternalSender, InboundMessage } from '../platforms/types.js';
 import type { MessageImages } from '../runtime/images.js';
 import { normalizeWorkspacePaths } from '../runtime/workspace-paths.js';
-import { externalScope, PlatformStore, type AccountRecord } from '../storage/platform-store.js';
+import { externalScope, type AccountRecord } from '../storage/platform-store.js';
 import { ADMIN_ID } from '../storage/schema.js';
 import type { Actor, MessageInput, Store, StoredMessage } from '../storage/store.js';
 
@@ -49,19 +49,15 @@ function requireExternalId(id: string): void {
 }
 
 export class MessageService {
-  private readonly platform: PlatformStore;
-
   constructor(
     private readonly store: Store,
     private readonly images: MessageImages,
     private readonly redactor: Redactor,
     private readonly log: Logger,
-  ) {
-    this.platform = new PlatformStore(store);
-  }
+  ) {}
 
   send(channelId: string, input: SendMessage) {
-    return this.store.saveMessage(
+    return this.store.messages.save(
       channelId,
       { type: 'admin' },
       { ...input, body: input.body ?? '' },
@@ -69,31 +65,32 @@ export class MessageService {
   }
 
   upload(channelId: string, bytes: Buffer, name: string) {
-    this.store.requireIslesChannel(channelId);
+    this.store.channels.requireIsles(channelId);
     return this.images.upload(channelId, bytes, name);
   }
 
   publish(agentId: string, channelId: string, input: MessageInput): StoredMessage {
     return this.store.change(() => {
-      const channel = this.store.getChannel(channelId);
+      const channel = this.store.channels.get(channelId);
       const draft = { ...input, body: this.redactor.text(input.body) };
       if (channel.platform === 'isles')
-        return this.store.saveMessage(channelId, { type: 'agent', id: agentId }, draft);
+        return this.store.messages.save(channelId, { type: 'agent', id: agentId }, draft);
       this.requireMember(agentId, channelId);
-      const binding = this.platform.memberBinding(channelId, agentId);
-      const account = binding && this.platform.account(binding);
+      const binding = this.store.platform.memberBinding(channelId, agentId);
+      const account = binding && this.store.platform.account(binding);
       if (!account || account.agentId !== agentId || account.platform !== channel.platform)
         throw new HttpError(409, '请为该频道恢复可用的发信账号');
-      const message = this.store.saveMessage(channelId, { type: 'agent', id: agentId }, draft);
+      const message = this.store.messages.save(channelId, { type: 'agent', id: agentId }, draft);
       if (message.outbound) return message;
-      this.platform.enqueueOutbound(channelId, message.seq, account);
-      return this.store.getMessage(channelId, message.seq);
+      this.store.platform.enqueueOutbound(channelId, message.seq, account);
+      return this.store.messages.get(channelId, message.seq);
     });
   }
 
   private requireMember(agentId: string, channelId: string): void {
-    this.store.getChannel(channelId);
-    if (!this.store.isMember(channelId, agentId)) throw new HttpError(403, '请选择已加入的频道');
+    this.store.channels.get(channelId);
+    if (!this.store.channels.isMember(channelId, agentId))
+      throw new HttpError(403, '请选择已加入的频道');
   }
 
   private removeOtherOutbound(agentId: string, message: StoredMessage): StoredMessage {
@@ -104,30 +101,30 @@ export class MessageService {
   listAgentMessages(
     agentId: string,
     channelId: string,
-    query: Parameters<Store['listMessages']>[1] = {},
+    query: Parameters<Store['messages']['list']>[1] = {},
   ) {
     this.requireMember(agentId, channelId);
-    return this.store
-      .listMessages(channelId, query)
+    return this.store.messages
+      .list(channelId, query)
       .map((message) => this.removeOtherOutbound(agentId, message));
   }
 
   receiveMessages(
     agentId: string,
-    query: Parameters<Store['receiveMessages']>[1],
+    query: Parameters<Store['deliveries']['receive']>[1],
     acknowledge = true,
   ) {
     if (query.channelId !== undefined) this.requireMember(agentId, query.channelId);
-    const page = this.store.receiveMessages(agentId, query, acknowledge);
+    const page = this.store.deliveries.receive(agentId, query, acknowledge);
     for (const entry of page.input)
       for (const message of entry.messages) this.removeOtherOutbound(agentId, message);
     return page;
   }
 
   getAttention(agentId: string, channelId: string) {
-    this.store.getAgent(agentId);
+    this.store.agents.get(agentId);
     this.requireMember(agentId, channelId);
-    return this.store.getAttention(agentId, channelId);
+    return this.store.attention.get(agentId, channelId);
   }
 
   setAttention(
@@ -136,12 +133,12 @@ export class MessageService {
     input: AttentionInput,
     updatedBy: 'agent' | 'admin' = 'agent',
   ) {
-    this.store.getAgent(agentId);
-    return this.store.setAttention(agentId, channelId, input.level, input.until, updatedBy);
+    this.store.agents.get(agentId);
+    return this.store.attention.set(agentId, channelId, input.level, input.until, updatedBy);
   }
 
   private mayOrganize(actor: Actor): void {
-    if (actor !== ADMIN_ID && !this.store.getAgent(actor).canCreateGroups)
+    if (actor !== ADMIN_ID && !this.store.agents.get(actor).canCreateGroups)
       throw new HttpError(403, '该 Agent 没有拉群权限');
   }
 
@@ -149,7 +146,7 @@ export class MessageService {
     this.mayOrganize(actor);
     if (actor !== ADMIN_ID && input.workspacePaths?.length)
       throw new HttpError(403, '共享工作区由 Admin 在群设置中配置');
-    return this.store.createGroup(
+    return this.store.channels.createGroup(
       actor,
       input.name,
       input.memberIds,
@@ -159,28 +156,28 @@ export class MessageService {
 
   addMembers(channelId: string, actor: Actor, agentIds: string[]) {
     this.mayOrganize(actor);
-    normalizeWorkspacePaths(this.store.getChannel(channelId).workspacePaths);
-    this.store.addMembers(channelId, actor, agentIds);
-    return this.store.publicChannel(channelId);
+    normalizeWorkspacePaths(this.store.channels.get(channelId).workspacePaths);
+    this.store.channels.addMembers(channelId, actor, agentIds);
+    return this.store.channels.public(channelId);
   }
 
   deleteGroup(channelId: string) {
-    return this.store.deleteGroup(channelId);
+    return this.store.channels.deleteGroup(channelId);
   }
 
   removeMember(channelId: string, agentId: string) {
-    this.store.removeMember(channelId, agentId);
-    return this.store.publicChannel(channelId);
+    this.store.channels.removeMember(channelId, agentId);
+    return this.store.channels.public(channelId);
   }
 
   updateChannel(channelId: string, input: UpdateChannel) {
     if (input.workspacePaths !== undefined)
       input = { ...input, workspacePaths: normalizeWorkspacePaths(input.workspacePaths) };
-    return this.store.updateChannel(channelId, input);
+    return this.store.channels.update(channelId, input);
   }
 
   private currentAccount(context: InboundContext): AccountRecord {
-    const account = context.current() && this.platform.account(context.accountId);
+    const account = context.current() && this.store.platform.account(context.accountId);
     if (!account || account.status === 'disabled') throw new HttpError(409, '平台账号连接已更新');
     return account;
   }
@@ -188,7 +185,7 @@ export class MessageService {
   private registeredSender(account: AccountRecord, scope: IdentityScope, sender: ExternalSender) {
     if (sender.isSelf || (sender.isBot && account.externalId === sender.externalId)) return account;
     if (sender.isBot && scope === 'platform')
-      return this.platform.accountByExternalId(account.platform, sender.externalId);
+      return this.store.platform.accountByExternalId(account.platform, sender.externalId);
     return undefined;
   }
 
@@ -204,7 +201,7 @@ export class MessageService {
     }
     const displayName = label(sender.displayName);
     const username = label(sender.username);
-    const identity = this.platform.upsertIdentity(
+    const identity = this.store.platform.upsertIdentity(
       account.platform,
       externalScope(account.id, scope),
       {
@@ -230,10 +227,14 @@ export class MessageService {
   ): string[] {
     if (!event.mentions.length) return [];
     const memberIds = new Set(
-      this.store.publicChannel(channelId).members.map(({ participant }) => participant.id),
+      this.store.channels.public(channelId).members.map(({ participant }) => participant.id),
     );
-    const accounts = scope === 'platform' ? this.platform.channelAccounts(channelId) : [account];
-    const identities = this.platform.identities(account.platform, externalScope(account.id, scope));
+    const accounts =
+      scope === 'platform' ? this.store.platform.channelAccounts(channelId) : [account];
+    const identities = this.store.platform.identities(
+      account.platform,
+      externalScope(account.id, scope),
+    );
     const candidates = [
       ...accounts.map((candidate) => ({
         id: candidate.agentId,
@@ -291,12 +292,16 @@ export class MessageService {
       if (this.registeredSender(account, scope, event.sender)?.id === account.id) {
         // An immediate echo may arrive before send() has returned platform IDs.
         // The authoritative send result will record the reference independently.
-        const existing = this.platform.findChannel(account, event.conversation, scope);
+        const existing = this.store.platform.findChannel(account, event.conversation, scope);
         const known =
           existing &&
-          this.platform.referenceForEvent(existing.id, event.dedupeKey, event.externalMessageId);
+          this.store.platform.referenceForEvent(
+            existing.id,
+            event.dedupeKey,
+            event.externalMessageId,
+          );
         if (known)
-          this.platform.insertReference({
+          this.store.platform.insertReference({
             ...known,
             dedupeKey: event.dedupeKey,
             platformRef: this.platformReference(event),
@@ -306,7 +311,7 @@ export class MessageService {
       const sender = this.senderIdentity(account, scope, event.sender);
       const name =
         event.conversation.kind === 'direct' ? sender.displayName : label(event.conversation.name);
-      const channel = this.platform.ensureChannel(
+      const channel = this.store.platform.ensureChannel(
         account,
         {
           externalId: event.conversation.externalId,
@@ -315,10 +320,10 @@ export class MessageService {
         },
         scope,
       );
-      this.platform.observeChannelAccount(channel, account);
-      if (sender.account) this.platform.observeChannelAccount(channel, sender.account);
-      else this.platform.addParticipant(channel.id, sender.id);
-      const known = this.platform.referenceForEvent(
+      this.store.platform.observeChannelAccount(channel, account);
+      if (sender.account) this.store.platform.observeChannelAccount(channel, sender.account);
+      else this.store.platform.addParticipant(channel.id, sender.id);
+      const known = this.store.platform.referenceForEvent(
         channel.id,
         event.dedupeKey,
         event.externalMessageId,
@@ -330,23 +335,23 @@ export class MessageService {
         platformRef: this.platformReference(event),
       };
       if (known) {
-        this.platform.insertReference({ ...reference, seq: known.seq });
+        this.store.platform.insertReference({ ...reference, seq: known.seq });
         // This account's Agent saw the message through its own platform account.
         // Deliver it unless the Agent already holds a delivery or sent it.
-        if (channel.kind === 'group' && !this.platform.outbound(channel.id, known.seq)) {
+        if (channel.kind === 'group' && !this.store.platform.outbound(channel.id, known.seq)) {
           const mentions = this.mentions(account, scope, channel.id, event, sender.id);
           if (mentions.includes(account.agentId))
-            this.platform.mergeMentions(channel.id, known.seq, [account.agentId]);
-          this.store.addMessageDelivery(channel.id, known.seq, account.agentId);
+            this.store.platform.mergeMentions(channel.id, known.seq, [account.agentId]);
+          this.store.deliveries.add(channel.id, known.seq, account.agentId);
         }
         return undefined;
       }
       if (imageCount && imageIds === undefined) return channel.id;
       const replyTo =
         event.replyToExternalId &&
-        this.platform.referenceByExternalId(channel.id, event.replyToExternalId)?.seq;
+        this.store.platform.referenceByExternalId(channel.id, event.replyToExternalId)?.seq;
       if (body || imageIds?.length || imageCount) {
-        const message = this.store.insertMessage(
+        const message = this.store.messages.insert(
           channel.id,
           sender.id,
           {
@@ -356,9 +361,9 @@ export class MessageService {
             ...(replyTo ? { replyTo } : {}),
             ...(imageIds && { imageIds }),
           },
-          this.store.memberIds(channel.id),
+          this.store.channels.memberIds(channel.id),
         );
-        this.platform.insertReference({ ...reference, seq: message.seq });
+        this.store.platform.insertReference({ ...reference, seq: message.seq });
       }
       return undefined;
     });
@@ -400,7 +405,7 @@ export class MessageService {
       const scope = context.identityScope;
       if (event.migratedTo !== undefined) {
         requireExternalId(event.migratedTo);
-        const outcome = this.platform.migrateChannel(
+        const outcome = this.store.platform.migrateChannel(
           account,
           event.conversation,
           scope,
@@ -414,12 +419,13 @@ export class MessageService {
         return;
       }
       if (event.membership === 'left') {
-        const existing = this.platform.findChannel(account, event.conversation, scope);
-        if (existing) this.platform.forgetChannelAccount(existing.id, account, '已退出平台频道');
+        const existing = this.store.platform.findChannel(account, event.conversation, scope);
+        if (existing)
+          this.store.platform.forgetChannelAccount(existing.id, account, '已退出平台频道');
         return;
       }
       const name = label(event.conversation.name);
-      const channel = this.platform.ensureChannel(
+      const channel = this.store.platform.ensureChannel(
         account,
         {
           externalId: event.conversation.externalId,
@@ -428,11 +434,11 @@ export class MessageService {
         },
         scope,
       );
-      this.platform.observeChannelAccount(channel, account);
+      this.store.platform.observeChannelAccount(channel, account);
       for (const member of event.members ?? []) {
         const identity = this.senderIdentity(account, scope, member);
-        if (identity.account) this.platform.observeChannelAccount(channel, identity.account);
-        else this.platform.addParticipant(channel.id, identity.id);
+        if (identity.account) this.store.platform.observeChannelAccount(channel, identity.account);
+        else this.store.platform.addParticipant(channel.id, identity.id);
       }
     });
   }

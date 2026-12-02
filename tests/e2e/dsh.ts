@@ -38,9 +38,9 @@ export function dshBrowserAdapter(
         .find((entry) => entry.id === 'isles-mcp')!.config;
       const database = store();
       const agentId = new URL(mcp.url).pathname.split('/').at(-1)!;
-      const envelope = parseMessageText(text, database.getAgent(agentId).channelId, agentId, {
-        agents: database.listAgents(true),
-        channels: database.listChannels(),
+      const envelope = parseMessageText(text, database.agents.get(agentId).channelId, agentId, {
+        agents: database.agents.list(true),
+        channels: database.channels.list(),
       });
       for (const channel of envelope.channels) {
         const message = channel.messages.filter((entry) => entry.sender.type === 'admin').at(-1);

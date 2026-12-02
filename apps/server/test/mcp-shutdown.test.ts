@@ -15,13 +15,15 @@ it('closes active MCP SSE streams before waiting for the HTTP server to shut dow
   let timer: NodeJS.Timeout | undefined;
   try {
     await app.listen({ host: '127.0.0.1', port: 0 });
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name: 'MCP shutdown',
       model: 'test-model',
       reasoningEffort: 'high',
     });
-    await vi.waitFor(() => expect(app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle'));
+    await vi.waitFor(() =>
+      expect(app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle'),
+    );
     const token = (
       await readFile(join(agentRoot(config.current.dataDir, agent), 'isles-mcp-token'), 'utf8')
     ).trim();

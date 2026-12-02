@@ -21,7 +21,7 @@ import type {
 } from '../platforms/types.js';
 import type { AgentWorkspace } from '../runtime/workspace.js';
 import { workspacePathKey } from '../runtime/workspace-paths.js';
-import { externalScope, PlatformStore, type AccountRecord } from '../storage/platform-store.js';
+import { externalScope, type AccountRecord } from '../storage/platform-store.js';
 import type { Store } from '../storage/store.js';
 import { inboundText, type MessageService } from './message-service.js';
 
@@ -68,7 +68,6 @@ export class AccountConflictError extends HttpError {
 }
 
 export class AccountService {
-  private readonly platform: PlatformStore;
   private readonly log: Logger;
   private readonly connections = new Map<string, ActiveConnection>();
   private readonly operations = new Map<string, Promise<void>>();
@@ -82,7 +81,6 @@ export class AccountService {
     private readonly platforms: PlatformRegistry,
     private readonly workspace: AgentWorkspace,
   ) {
-    this.platform = new PlatformStore(store);
     this.log = workspace.log.child({ module: 'account-service' });
   }
 
@@ -92,13 +90,13 @@ export class AccountService {
 
   private assertAgentAvailable(agentId: string): void {
     this.assertOpen();
-    if (this.store.getAgent(agentId).lifecycle === 'deleted')
+    if (this.store.agents.get(agentId).lifecycle === 'deleted')
       throw new HttpError(410, 'Agent 已删除');
     if (this.blockedAgents.has(agentId)) throw new HttpError(409, 'Agent 正在删除，请等待操作完成');
   }
 
   private record(id: string): AccountRecord {
-    const account = this.platform.account(id);
+    const account = this.store.platform.account(id);
     if (!account) throw new HttpError(404, '平台账号不存在');
     return account;
   }
@@ -110,8 +108,8 @@ export class AccountService {
   }
 
   list(agentId?: string): Account[] {
-    if (agentId !== undefined) this.store.getAgent(agentId);
-    return this.platform.listAccounts(agentId).map(publicAccount);
+    if (agentId !== undefined) this.store.agents.get(agentId);
+    return this.store.platform.listAccounts(agentId).map(publicAccount);
   }
 
   get(id: string): Account {
@@ -268,7 +266,7 @@ export class AccountService {
     const adapter = this.platforms.get(input.platform);
     const { credentials, profile } = await this.verify(adapter, input.credentials);
     this.assertAgentAvailable(agentId);
-    const duplicate = this.platform.accountByExternalId(adapter.id, profile.externalId);
+    const duplicate = this.store.platform.accountByExternalId(adapter.id, profile.externalId);
     if (duplicate) throw new AccountConflictError(duplicate.id, duplicate.agentId);
     const id = randomUUID();
     await this.writeAccountFile(id, 'credentials.json', credentials);
@@ -287,9 +285,9 @@ export class AccountService {
     try {
       this.store.change(() => {
         this.assertAgentAvailable(agentId);
-        const conflict = this.platform.accountByExternalId(adapter.id, profile.externalId);
+        const conflict = this.store.platform.accountByExternalId(adapter.id, profile.externalId);
         if (conflict) throw new AccountConflictError(conflict.id, conflict.agentId);
-        this.platform.insertAccount(record);
+        this.store.platform.insertAccount(record);
       });
     } catch (error) {
       await this.removeAccountFiles(id);
@@ -311,7 +309,7 @@ export class AccountService {
       this.assertOpen();
       const closed = this.disconnect(id);
       const next = this.store.change(() =>
-        this.platform.updateAccount(this.record(id), {
+        this.store.platform.updateAccount(this.record(id), {
           ...profile,
           status: account.status === 'disabled' ? 'disabled' : 'connecting',
           error: null,
@@ -329,7 +327,7 @@ export class AccountService {
       this.assertAgentAvailable(account.agentId);
       if (account.status === 'connected' && this.connection(id)) return publicAccount(account);
       const next = this.store.change(() =>
-        this.platform.updateAccount(account, { status: 'connecting', error: null }),
+        this.store.platform.updateAccount(account, { status: 'connecting', error: null }),
       );
       await this.disconnect(id);
       this.assertOpen();
@@ -345,7 +343,7 @@ export class AccountService {
       this.assertOpen();
       const account = this.externalAccount(id);
       const next = this.store.change(() =>
-        this.platform.updateAccount(account, { status: 'disabled', error: null }),
+        this.store.platform.updateAccount(account, { status: 'disabled', error: null }),
       );
       await Promise.all([closing, this.disconnect(id)]);
       return publicAccount(next);
@@ -360,22 +358,22 @@ export class AccountService {
       this.assertOpen();
       const account = this.externalAccount(id);
       this.store.change(() =>
-        this.platform.updateAccount(account, { status: 'disabled', error: null }),
+        this.store.platform.updateAccount(account, { status: 'disabled', error: null }),
       );
       await Promise.all([closing, this.disconnect(id)]);
       await this.removeAccountFiles(id);
       this.assertOpen();
       return this.store.change(() => {
-        const next = this.platform.updateAccount(this.record(id), {
+        const next = this.store.platform.updateAccount(this.record(id), {
           deletedAt: new Date().toISOString(),
         });
-        this.platform.unlinkAdminIdentitiesForAccount(account);
-        for (const outbound of this.platform.listOutbound({
+        this.store.platform.unlinkAdminIdentitiesForAccount(account);
+        for (const outbound of this.store.platform.listOutbound({
           accountId: id,
           status: ['queued', 'retrying', 'sending'],
         })) {
           const attempted = outbound.status === 'sending';
-          this.platform.transitionOutbound(outbound, attempted ? 'unknown' : 'failed', {
+          this.store.platform.transitionOutbound(outbound, attempted ? 'unknown' : 'failed', {
             error: attempted ? '发送中账号被删除，请在平台核对结果' : '发送账号已删除',
             nextAttemptAt: null,
           });
@@ -394,7 +392,9 @@ export class AccountService {
   }
 
   async deleteForAgent(id: string): Promise<void> {
-    const active = this.platform.listAccounts(id).filter((account) => account.platform !== 'isles');
+    const active = this.store.platform
+      .listAccounts(id)
+      .filter((account) => account.platform !== 'isles');
     await Promise.all(active.map((account) => this.delete(account.id)));
   }
 
@@ -404,18 +404,18 @@ export class AccountService {
     const code = `isles-${randomBytes(9).toString('base64url')}`;
     const expiresAt = new Date(Date.now() + linkCodeLifetimeMs).toISOString();
     this.store.change(() =>
-      this.platform.insertLinkCode(hashCode(code), platform ?? null, expiresAt),
+      this.store.platform.insertLinkCode(hashCode(code), platform ?? null, expiresAt),
     );
     return { code, expiresAt };
   }
 
   listAdminIdentities() {
-    return this.platform.adminIdentities();
+    return this.store.platform.adminIdentities();
   }
 
   unlinkAdminIdentity(id: string): void {
     this.assertOpen();
-    if (!this.store.change(() => this.platform.unlinkAdminIdentity(id)))
+    if (!this.store.change(() => this.store.platform.unlinkAdminIdentity(id)))
       throw new HttpError(404, 'Admin 关联身份不存在');
   }
 
@@ -468,7 +468,7 @@ export class AccountService {
       const code = inboundText(event);
       if (/^isles-[\w-]{12}$/.test(code) && event.dedupeKey && event.sender.externalId) {
         const handled = this.store.change(() =>
-          this.platform.consumeLinkCode(
+          this.store.platform.consumeLinkCode(
             hashCode(code),
             account,
             externalScope(account.id, entry.adapter.identityScope),
@@ -490,7 +490,7 @@ export class AccountService {
   }
 
   private status(id: string, status: Pick<AccountRecord, 'status' | 'error'>): AccountRecord {
-    return this.store.change(() => this.platform.updateAccount(this.record(id), status));
+    return this.store.change(() => this.store.platform.updateAccount(this.record(id), status));
   }
 
   private async connect(account: AccountRecord, supplied?: Credentials): Promise<Account> {
@@ -608,14 +608,14 @@ export class AccountService {
   async start(): Promise<void> {
     if (this.started || this.closing) return;
     this.started = true;
-    const active = this.platform
+    const active = this.store.platform
       .listAccounts()
       .filter((account) => account.platform !== 'isles' && account.status !== 'disabled');
     await Promise.all(
       active.map(({ id }) =>
         this.serialize(id, async () => {
           if (this.closing) return;
-          const account = this.platform.account(id);
+          const account = this.store.platform.account(id);
           if (!account || account.status === 'disabled' || this.connection(id)) return;
           const next = this.status(id, { status: 'connecting', error: null });
           await this.connect(next);

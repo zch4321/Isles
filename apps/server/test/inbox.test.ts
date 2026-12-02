@@ -35,7 +35,7 @@ type History = Envelope['channels'][number] & {
 
 async function connect(app: App, agentId: string) {
   const token = await app.isles.runtime.workspace.token(
-    agentRoot(app.isles.runtime.workspace.dataDir, app.isles.store.getAgent(agentId)),
+    agentRoot(app.isles.runtime.workspace.dataDir, app.isles.store.agents.get(agentId)),
   );
   const address = app.server.address();
   if (!address || typeof address === 'string') throw new Error('No listener');
@@ -47,7 +47,7 @@ async function connect(app: App, agentId: string) {
   );
   cleanups.push(() => client.close());
   identities.set(client, {
-    privateChannelId: app.isles.store.getAgent(agentId).channelId,
+    privateChannelId: app.isles.store.agents.get(agentId).channelId,
     agentId,
     app,
   });
@@ -63,8 +63,8 @@ async function call<T>(client: Client, name: string, args: Record<string, unknow
     identity.privateChannelId,
     identity.agentId,
     {
-      agents: identity.app.isles.store.listAgents(true),
-      channels: identity.app.isles.store.listChannels(),
+      agents: identity.app.isles.store.agents.list(true),
+      channels: identity.app.isles.store.channels.list(),
     },
   );
   return (
@@ -101,22 +101,22 @@ async function fixture() {
   };
   const app = await open();
   const create = async (name: string) => {
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name,
       model: 'test-model',
       reasoningEffort: 'max',
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
-    return app.isles.store.publicAgent(agent.id);
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
+    return app.isles.store.agents.public(agent.id);
   };
   const say = (channelId: string, body: string) =>
     app.isles.runtime.send(channelId, { body, clientId: randomUUID() });
   const group = (name: string, memberIds: string[]) =>
     app.isles.runtime.createGroup('admin', { name, memberIds });
   const status = (channelId: string, seq: number, agentId: string) =>
-    app.isles.store
-      .listMessages(channelId)
+    app.isles.store.messages
+      .list(channelId)
       .find((message) => message.seq === seq)!
       .deliveries?.find((delivery) => delivery.agentId === agentId)?.status;
   return { app, harness, open, create, say, group, status };
@@ -180,7 +180,7 @@ describe('MCP inbox delivery', () => {
       sender: { id: alice.id, name: 'Alice' },
       mentions_you: true,
     });
-    await app.isles.runtime.deleteAgent(formerAlice.id);
+    await app.isles.runtime.agents.deleteAgent(formerAlice.id);
     const sibling = group('评审群', [reader.id, alice.id]);
     const history = await raw('read_messages', { channelId: room.id, limit: 2 });
     expect(history).toContain(`channel: "评审群"#${suffix(room.id)}`);
@@ -211,15 +211,15 @@ describe('MCP inbox delivery', () => {
           })
         ).isError,
       ).toBe(true);
-    await app.isles.runtime.updateAgent(alice.id, { name: 'Renamed' });
-    app.isles.runtime.updateChannel(room.id, { name: 'Renamed group' });
+    await app.isles.runtime.agents.updateAgent(alice.id, { name: 'Renamed' });
+    app.isles.runtime.messages.updateChannel(room.id, { name: 'Renamed group' });
     const renamed = await raw('read_messages', { channelId: room.id });
     expect(renamed).toContain('[channel: "Renamed group", seq:');
     expect(renamed).toContain('from: agent:"Renamed", mentions: "Reader"]');
     expect(renamed).toContain('from: agent:"Alice"]');
     expect(renamed).not.toContain('#');
     harness.latest(reader.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(reader.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(reader.id).onlineStatus).toBe('idle');
     await raw(
       'send_message',
       {
@@ -253,20 +253,20 @@ describe('MCP inbox delivery', () => {
       seq: 2,
     });
     expect((await send(room.id, 'Group reply', 1, 'reply')).isError).not.toBe(true);
-    expect(app.isles.store.listMessages(a.channelId)[1]).toMatchObject({
+    expect(app.isles.store.messages.list(a.channelId)[1]).toMatchObject({
       channelId: a.channelId,
       seq: 2,
       replyTo: 1,
       body: 'Private reply',
     });
-    expect(app.isles.store.listMessages(room.id)[1]).toMatchObject({
+    expect(app.isles.store.messages.list(room.id)[1]).toMatchObject({
       channelId: room.id,
       seq: 2,
       replyTo: 1,
       body: 'Group reply',
     });
     await send('private', 'Private reply', first.seq, 'reply');
-    expect(app.isles.store.listMessages(a.channelId)).toHaveLength(2);
+    expect(app.isles.store.messages.list(a.channelId)).toHaveLength(2);
     expect((await send('private', 'Bad reply', randomUUID(), 'bad')).isError).toBe(true);
     expect((await send('private', 'Missing sequence', 999, 'missing')).isError).toBe(true);
     const history = await call<History>(client, 'read_messages', { channelId: 'private' });
@@ -324,7 +324,7 @@ describe('MCP inbox delivery', () => {
     expect(harness.bodies(a.id)[1]).toEqual([three.body]);
     expect(harness.bodies(b.id)).toHaveLength(1);
     harness.latest(a.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(a.id).onlineStatus).toBe('idle');
     expect(harness.bodies(a.id)).toHaveLength(2);
     harness.latest(b.id).complete();
     await expect.poll(() => harness.bodies(b.id).length).toBe(2);
@@ -337,13 +337,13 @@ describe('MCP inbox delivery', () => {
     say(a.channelId, '长任务');
     const first = group('第一群', [a.id]);
     const second = group('暂停群', [a.id]);
-    app.isles.runtime.updateChannel(second.id, { paused: true });
+    app.isles.runtime.messages.updateChannel(second.id, { paused: true });
     say(first.id, '群内更新');
     say(second.id, '暂停期间的更新');
     say(a.channelId, '私聊更新');
     const expected = [a.channelId, first.id, second.id].flatMap((channelId) =>
-      app.isles.store
-        .listMessages(channelId)
+      app.isles.store.messages
+        .list(channelId)
         .filter((message) =>
           message.deliveries.some(
             (delivery) => delivery.agentId === a.id && delivery.status === 'pending',
@@ -368,12 +368,12 @@ describe('MCP inbox delivery', () => {
     });
 
     harness.latest(a.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(a.id).onlineStatus).toBe('idle');
     expect(harness.turns).toBe(1);
-    app.isles.runtime.updateChannel(second.id, { paused: false });
+    app.isles.runtime.messages.updateChannel(second.id, { paused: false });
     // The resume notice alone is not a reason to create a new native turn.
     expect(harness.turns).toBe(1);
-    expect(app.isles.store.agentDetail(a.id).runs).toHaveLength(1);
+    expect(app.isles.store.views.agentDetail(a.id).runs).toHaveLength(1);
   });
 
   it('persists partial history receipts across restart and resumes only unread messages of a paused group on the same thread', async () => {
@@ -381,7 +381,7 @@ describe('MCP inbox delivery', () => {
     const a = await create('A');
     say(a.channelId, '处理长任务');
     const room = group('暂停讨论', [a.id]);
-    app.isles.runtime.updateChannel(room.id, { paused: true });
+    app.isles.runtime.messages.updateChannel(room.id, { paused: true });
     const unread = say(room.id, '尚未读到');
     const read = say(room.id, '主动读到');
     const client = await connect(app, a.id);
@@ -391,20 +391,20 @@ describe('MCP inbox delivery', () => {
     expect(status(room.id, unread.seq, a.id)).toBe('pending');
     expect(status(room.id, read.seq, a.id)).toBe('seen');
     harness.latest(a.id).complete();
-    await expect.poll(() => app.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(a.id).onlineStatus).toBe('idle');
     expect(harness.turns).toBe(1);
     await client.close();
     await app.close();
 
     const reopened = await open();
-    await expect.poll(() => reopened.isles.store.publicAgent(a.id).onlineStatus).toBe('idle');
-    expect(reopened.isles.store.publicAgent(a.id).threadId).toBe(a.threadId);
+    await expect.poll(() => reopened.isles.store.agents.public(a.id).onlineStatus).toBe('idle');
+    expect(reopened.isles.store.agents.public(a.id).threadId).toBe(a.threadId);
     expect(
-      reopened.isles.store.listMessages(room.id).find((message) => message.seq === read.seq)!
+      reopened.isles.store.messages.list(room.id).find((message) => message.seq === read.seq)!
         .deliveries,
     ).toMatchObject([{ agentId: a.id, status: 'seen', mode: 'mcp' }]);
     expect(harness.turns).toBe(1);
-    reopened.isles.runtime.updateChannel(room.id, { paused: false });
+    reopened.isles.runtime.messages.updateChannel(room.id, { paused: false });
     await expect.poll(() => harness.turns).toBe(2);
     expect(harness.bodies(a.id)[1]).toContain(unread.body);
     expect(harness.bodies(a.id)[1]).not.toContain(read.body);
@@ -419,7 +419,7 @@ describe('MCP inbox delivery', () => {
     const shared = group('曾经加入', [a.id, b.id]);
     const outside = group('其他群', [b.id]);
     const removed = say(shared.id, '移出前未读');
-    app.isles.runtime.removeMember(shared.id, a.id);
+    app.isles.runtime.messages.removeMember(shared.id, a.id);
     const client = await connect(app, a.id);
     for (const channelId of [b.channelId, outside.id, shared.id]) {
       for (const name of ['read_messages', 'receive_messages'])
@@ -438,9 +438,9 @@ describe('MCP inbox delivery', () => {
     ).toBe(true);
     expect(status(a.channelId, pending.seq, a.id)).toBe('pending');
     expect(status(shared.id, removed.seq, a.id)).toBe('dropped');
-    await app.isles.runtime.stop(a.id);
+    await app.isles.runtime.scheduler.stop(a.id);
     expect((await client.callTool({ name: 'receive_messages', arguments: {} })).isError).toBe(true);
     expect(status(a.channelId, pending.seq, a.id)).toBe('pending');
-    expect(app.isles.store.publicAgent(a.id).control).toBe('stopped');
+    expect(app.isles.store.agents.public(a.id).control).toBe('stopped');
   });
 });

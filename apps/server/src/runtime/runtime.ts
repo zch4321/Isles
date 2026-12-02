@@ -1,14 +1,4 @@
-import type {
-  AgentControl,
-  AttentionInput,
-  CreateAgent,
-  CreateAgents,
-  CreateGroup,
-  QuestionAnswer,
-  SendMessage,
-  UpdateAgent,
-  UpdateChannel,
-} from '@isles/contracts';
+import type { AgentControl, AttentionInput, CreateGroup, SendMessage } from '@isles/contracts';
 import { AccountService } from '../core/account-service.js';
 import { AgentScheduler } from '../core/agent-scheduler.js';
 import { AgentService } from '../core/agent-service.js';
@@ -18,7 +8,6 @@ import { HttpError } from '../errors.js';
 import type { HarnessRegistry } from '../harness/registry.js';
 import { PlatformRegistry } from '../platforms/registry.js';
 import type { Actor, ClaimedChannel, MessageInput, Store } from '../storage/store.js';
-import { messageLabelsFor } from './envelope.js';
 import { MessageImages } from './images.js';
 import type { AgentWorkspace } from './workspace.js';
 
@@ -35,7 +24,7 @@ export class Runtime {
   readonly accounts: AccountService;
   readonly outbound: OutboundDispatcher;
   readonly agents: AgentService;
-  private readonly scheduler: AgentScheduler;
+  readonly scheduler: AgentScheduler;
 
   constructor(
     readonly store: Store,
@@ -43,7 +32,7 @@ export class Runtime {
     readonly workspace: AgentWorkspace,
     readonly platforms = new PlatformRegistry(),
   ) {
-    store.recoverOnBoot();
+    store.runs.recoverOnBoot();
     this.images = new MessageImages(store, workspace);
     this.messages = new MessageService(store, this.images, workspace.redactor, workspace.log);
     this.accounts = new AccountService(store, this.messages, platforms, workspace);
@@ -66,41 +55,14 @@ export class Runtime {
     });
   }
 
-  createAgent(input: CreateAgent) {
-    return this.agents.createAgent(input);
-  }
-  createAgents(input: CreateAgents) {
-    return this.agents.createAgents(input);
-  }
-  updateAgent(id: string, input: UpdateAgent) {
-    return this.agents.updateAgent(id, input);
-  }
-  configureSharedWorkspaces(paths: string[]) {
-    return this.agents.configureSharedWorkspaces(paths);
-  }
-  stop(id: string) {
-    return this.scheduler.stop(id);
-  }
-  resume(id: string) {
-    return this.scheduler.resume(id);
-  }
   async setAgentControl(id: string, control: AgentControl) {
-    if (control === 'running') await this.resume(id);
-    else await this.stop(id);
-    return this.store.publicAgent(id);
-  }
-  newSession(id: string) {
-    return this.agents.newSession(id);
-  }
-  deleteAgent(id: string) {
-    return this.agents.deleteAgent(id);
-  }
-  answer(id: string, questionId: string, value: QuestionAnswer) {
-    return this.scheduler.answer(id, questionId, value);
+    if (control === 'running') await this.scheduler.resume(id);
+    else await this.scheduler.stop(id);
+    return this.store.agents.public(id);
   }
 
   send(channelId: string, input: SendMessage) {
-    const channel = this.store.getChannel(channelId);
+    const channel = this.store.channels.get(channelId);
     if (channel.agentId && this.scheduler.isDeleting(channel.agentId))
       throw new HttpError(409, 'Agent 正在删除，私聊即将转为只读');
     return this.messages.send(channelId, input);
@@ -123,7 +85,7 @@ export class Runtime {
       'Agent 的运行状态已更新，请重新发送图片',
     );
     const images = await this.images.importFiles(
-      this.store.getAgent(agentId),
+      this.store.agents.get(agentId),
       channelId,
       imagePaths,
     );
@@ -134,12 +96,6 @@ export class Runtime {
     });
   }
 
-  messageLabels(agentId: string) {
-    return messageLabelsFor(this.store, agentId);
-  }
-  getAttention(agentId: string, channelId: string) {
-    return this.messages.getAttention(agentId, channelId);
-  }
   setAttention(
     agentId: string,
     channelId: string,
@@ -185,11 +141,11 @@ export class Runtime {
       checkCurrent();
       for (const entry of page.input)
         if (
-          !this.store.isMember(entry.channel.id, agentId) ||
-          this.store.groupDeletedAt(entry.channel.id)
+          !this.store.channels.isMember(entry.channel.id, agentId) ||
+          this.store.channels.deletedAt(entry.channel.id)
         )
           throw new HttpError(403, '频道成员关系已更新，请重新查询频道');
-      this.store.markMessagesReceived(
+      this.store.deliveries.markReceived(
         agentId,
         page.input.flatMap((entry) => entry.messages),
       );
@@ -204,15 +160,6 @@ export class Runtime {
   addMembers(channelId: string, actor: Actor, agentIds: string[]) {
     if (actor !== 'admin') this.scheduler.running(actor);
     return this.messages.addMembers(channelId, actor, agentIds);
-  }
-  removeMember(channelId: string, agentId: string) {
-    return this.messages.removeMember(channelId, agentId);
-  }
-  deleteGroup(channelId: string) {
-    return this.messages.deleteGroup(channelId);
-  }
-  updateChannel(channelId: string, input: UpdateChannel) {
-    return this.messages.updateChannel(channelId, input);
   }
 
   private async closePlatforms() {

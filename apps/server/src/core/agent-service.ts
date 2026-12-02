@@ -30,16 +30,16 @@ export class AgentService {
 
   async createAgent(input: CreateAgent) {
     const prepared = await this.prepareAgent(input);
-    const agent = this.store.createAgent(this.withSharedWorkspaces(prepared));
+    const agent = this.store.agents.create(this.withSharedWorkspaces(prepared));
     this.startCreatedAgent(agent);
-    return this.store.publicAgent(agent.id);
+    return this.store.agents.public(agent.id);
   }
   async createAgents(input: CreateAgents) {
     const { count = 1, ...configuration } = input;
     const prepared = await this.prepareAgent(configuration);
-    const agents = this.store.createAgents(this.withSharedWorkspaces(prepared), count);
+    const agents = this.store.agents.createMany(this.withSharedWorkspaces(prepared), count);
     for (const agent of agents) this.startCreatedAgent(agent);
-    return agents.map((agent) => this.store.publicAgent(agent.id));
+    return agents.map((agent) => this.store.agents.public(agent.id));
   }
   private startCreatedAgent(agent: AgentRecord) {
     this.log.info({ agentId: agent.id, harness: agent.harness }, 'Agent created');
@@ -61,8 +61,8 @@ export class AgentService {
       const previous = new Set(this.workspace.sharedWorkspacePaths.map(workspacePathIdentity));
       const additions = selected.filter((path) => !previous.has(workspacePathKey(path)));
       await this.workspace.configureSharedWorkspaces(selected);
-      this.store.appendWorkspacePaths(
-        this.store.listAgents().map((agent) => agent.id),
+      this.store.agents.appendWorkspacePaths(
+        this.store.agents.list().map((agent) => agent.id),
         additions,
       );
       return this.workspace.workspaceSettings();
@@ -146,8 +146,8 @@ export class AgentService {
         | 'workspacePaths'
       >
     >;
-    if (Object.keys(changed).length) this.store.updateAgent(id, changed);
-    return this.store.publicAgent(id);
+    if (Object.keys(changed).length) this.store.agents.update(id, changed);
+    return this.store.agents.public(id);
   }
 
   private validateSteer(supported: boolean, enabled: boolean | undefined) {
@@ -156,11 +156,11 @@ export class AgentService {
 
   async newSession(id: string) {
     await this.scheduler.replaceSession(id);
-    return this.store.publicAgent(id);
+    return this.store.agents.public(id);
   }
 
   async deleteAgent(id: string) {
-    if (this.store.getAgent(id).lifecycle === 'deleted') return this.store.publicAgent(id);
+    if (this.store.agents.get(id).lifecycle === 'deleted') return this.store.agents.public(id);
     let blocked = false;
     try {
       return await this.scheduler.remove(
@@ -171,7 +171,7 @@ export class AgentService {
         },
         async () => {
           await this.accounts.deleteForAgent(id);
-          const deleted = this.store.deleteAgent(id);
+          const deleted = this.store.agents.delete(id);
           this.log.info({ agentId: id }, 'Agent deleted');
           return deleted;
         },

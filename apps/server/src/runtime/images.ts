@@ -226,18 +226,18 @@ export class MessageImages {
   ) {}
 
   private writableChannel(channelId: string): void {
-    const channel = this.store.getChannel(channelId);
-    if (channel.kind === 'group' && this.store.groupDeletedAt(channelId))
+    const channel = this.store.channels.get(channelId);
+    if (channel.kind === 'group' && this.store.channels.deletedAt(channelId))
       throw new HttpError(409, '群聊已删除，历史只读');
-    if (channel.agentId && this.store.getAgent(channel.agentId).lifecycle === 'deleted')
+    if (channel.agentId && this.store.agents.get(channel.agentId).lifecycle === 'deleted')
       throw new HttpError(409, '该 Agent 已删除，私聊历史只读');
   }
 
   private member(agentId: string, channelId: string): AgentRecord {
     this.writableChannel(channelId);
-    const agent = this.store.getAgent(agentId);
+    const agent = this.store.agents.get(agentId);
     if (agent.lifecycle === 'deleted') throw new HttpError(410, '该 Agent 已删除');
-    if (!this.store.isMember(channelId, agentId))
+    if (!this.store.channels.isMember(channelId, agentId))
       throw new HttpError(403, '请先将该 Agent 添加到频道');
     return agent;
   }
@@ -361,7 +361,7 @@ export class MessageImages {
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     // Check the channel after async decode and again in registerImage's transaction.
     this.writableChannel(channelId);
-    const existing = this.store.findImage(channelId, sha256, name);
+    const existing = this.store.images.find(channelId, sha256, name);
     if (existing) return publicImage(existing);
     const file = this.path(image.data);
     await this.prepareDirectory(channelId);
@@ -374,7 +374,7 @@ export class MessageImages {
       } finally {
         await handle.close();
       }
-      const saved = this.store.registerImage({
+      const saved = this.store.images.register({
         id,
         channelId,
         name,
@@ -477,7 +477,7 @@ export class MessageImages {
     agent: AgentRecord,
     images: readonly MessageImage[],
   ): Promise<Map<string, string>> {
-    const current = this.store.getAgent(agent.id);
+    const current = this.store.agents.get(agent.id);
     for (const image of images) this.member(current.id, image.channelId);
     if (!images.length) return new Map();
     const directory = join(current.workspace, '.isles-images');
@@ -487,7 +487,7 @@ export class MessageImages {
     for (const image of images) {
       this.member(current.id, image.channelId);
       if (result.has(image.id)) continue;
-      const saved = this.store.getImage(image.channelId, image.id);
+      const saved = this.store.images.get(image.channelId, image.id);
       result.set(saved.id, await this.materializeCopy(current, saved, directory));
     }
     return result;
@@ -636,12 +636,12 @@ export class MessageImages {
   }
 
   bytes(image: MessageImage): Promise<Buffer> {
-    const saved = this.store.getImage(image.channelId, image.id);
+    const saved = this.store.images.get(image.channelId, image.id);
     return this.readBytes(saved);
   }
 
   async load(image: MessageImage): Promise<{ data: string; mimeType: ImageMimeType }> {
-    const saved = this.store.getImage(image.channelId, image.id);
+    const saved = this.store.images.get(image.channelId, image.id);
     return { data: (await this.readBytes(saved)).toString('base64'), mimeType: saved.mimeType };
   }
 }

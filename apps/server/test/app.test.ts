@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { testConfig } from './helpers.js';
 import { parse } from 'smol-toml';
-import { Store } from '../src/storage/store.js';
+import { RunRepository } from '../src/storage/runs.js';
 
 const cleanups: (() => Promise<unknown>)[] = [];
 
@@ -36,9 +36,11 @@ describe('application bootstrap', () => {
     const directory = await mkdtemp(join(tmpdir(), 'isles-failed-bootstrap-'));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const config = testConfig(directory);
-    const recovery = vi.spyOn(Store.prototype, 'recoverOnBoot').mockImplementationOnce(() => {
-      throw new Error('Recovery write failed');
-    });
+    const recovery = vi
+      .spyOn(RunRepository.prototype, 'recoverOnBoot')
+      .mockImplementationOnce(() => {
+        throw new Error('Recovery write failed');
+      });
     try {
       await expect(buildApp({ config })).rejects.toThrow('Recovery write failed');
       const app = await buildApp({ config });

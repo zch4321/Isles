@@ -117,9 +117,9 @@ export class AgentScheduler {
     this.assertOpen();
     this.baseUrl = baseUrl;
     this.unsubscribe ??= this.store.subscribe((event) => this.committed(event));
-    this.store.restoreExpiredAttention();
+    this.store.attention.restoreExpired();
     this.scheduleAttentionExpiry();
-    for (const agent of this.store.listAgents()) this.kick(agent.id);
+    for (const agent of this.store.agents.list()) this.kick(agent.id);
   }
 
   private committed(event: IslesEvent) {
@@ -139,22 +139,22 @@ export class AgentScheduler {
       event.channelId &&
       (event.type === 'message' || (event.type === 'channel' && event.data.paused === false))
     ) {
-      for (const id of this.store.memberIds(event.channelId)) this.kickPending(id);
+      for (const id of this.store.channels.memberIds(event.channelId)) this.kickPending(id);
     }
   }
 
   private kickPending(id: string) {
-    if (this.runnable(id) && this.store.hasPendingMessages(id)) this.kick(id);
+    if (this.runnable(id) && this.store.inputs.hasPendingMessages(id)) this.kick(id);
   }
 
   private scheduleAttentionExpiry() {
     clearTimeout(this.attentionTimer);
     if (this.closing) return;
-    const next = this.store.nextAttentionExpiry();
+    const next = this.store.attention.nextExpiry();
     if (next === null) return;
     this.attentionTimer = setTimeout(
       () => {
-        this.store.restoreExpiredAttention();
+        this.store.attention.restoreExpired();
         this.scheduleAttentionExpiry();
       },
       Math.max(0, Date.parse(next) - Date.now()),
@@ -203,7 +203,7 @@ export class AgentScheduler {
   }
   managed(id: string) {
     this.assertOpen();
-    const agent = this.store.getAgent(id);
+    const agent = this.store.agents.get(id);
     if (agent.lifecycle === 'deleted') throw new HttpError(410, 'Agent 已删除，历史仅供查看');
     if (this.deleting.has(id)) throw new HttpError(409, 'Agent 正在删除，请等待操作完成');
     if (this.resetting.has(id)) throw new HttpError(409, 'Agent 正在新建会话，请等待操作完成');
@@ -249,7 +249,7 @@ export class AgentScheduler {
     return operation;
   }
   private runnable(id: string) {
-    const agent = this.store.getAgent(id);
+    const agent = this.store.agents.get(id);
     return (
       agent.lifecycle !== 'deleted' &&
       agent.control === 'running' &&
@@ -281,13 +281,13 @@ export class AgentScheduler {
         !this.runnable(id)
       )
         return;
-      if ((!handle.activities.size && handle.refresh) || this.store.hasPendingMessages(id))
+      if ((!handle.activities.size && handle.refresh) || this.store.inputs.hasPendingMessages(id))
         this.kick(id);
     });
     delete handle.startingTask;
   }
   private canSteer(id: string, handle: Handle, active: Active) {
-    const agent = this.store.getAgent(id);
+    const agent = this.store.agents.get(id);
     return (
       !this.closing &&
       !this.deleting.has(id) &&
@@ -300,7 +300,7 @@ export class AgentScheduler {
       agent.steerEnabled &&
       this.runnable(id) &&
       this.harnesses.get(agent.harness).descriptor.capabilities.steer &&
-      !this.store.getRun(active.run.id).finishedAt
+      !this.store.runs.get(active.run.id).finishedAt
     );
   }
   private kickSteer(id: string, handle: Handle, active: Active) {
@@ -311,7 +311,7 @@ export class AgentScheduler {
         if (!this.canSteer(id, handle, active)) return;
         const client = handle.session!;
         const turnId = active.turnId!;
-        const batch = this.store.claimSteer(id, active.run.id, turnId);
+        const batch = this.store.steers.claim(id, active.run.id, turnId);
         if (!batch) return;
         const refs = batch.input.flatMap((entry) => entry.messages);
         active.steerBatchId = batch.id;
@@ -322,20 +322,20 @@ export class AgentScheduler {
             paths = batch.input.some((entry) =>
               entry.messages.some((message) => message.images.length),
             )
-              ? await this.inputImagePaths(this.store.getAgent(id), batch.input)
+              ? await this.inputImagePaths(this.store.agents.get(id), batch.input)
               : new Map();
           } catch (error) {
-            if (!this.store.isRunInputPending(active.run.id, refs, batch.id))
+            if (!this.store.inputs.isRunInputPending(active.run.id, refs, batch.id))
               throw new InputPreparationChanged();
             throw new HarnessSubmissionRejected(this.workspace.redactor.text(error));
           }
           if (
             !this.canSteer(id, handle, active) ||
             handle.session !== client ||
-            !this.store.isRunInputPending(active.run.id, refs, batch.id)
+            !this.store.inputs.isRunInputPending(active.run.id, refs, batch.id)
           )
             throw new InputPreparationChanged();
-          const attention = this.store.attentionNotices(id);
+          const attention = this.store.attention.notices(id);
           const text = formatMessages(messageLabelsFor(this.store, id), batch.input, {
             imagePaths: paths,
             attention,
@@ -348,18 +348,18 @@ export class AgentScheduler {
             text,
           });
           const actual =
-            this.store.findNativeRun(id, active.run.threadId, response.turnId) ??
-            this.store.observeRun(id, active.run.threadId, response.turnId);
+            this.store.runs.findNative(id, active.run.threadId, response.turnId) ??
+            this.store.runs.observe(id, active.run.threadId, response.turnId);
           if (!actual.finishedAt) {
             if (
               handle.session === client &&
               !this.closing &&
-              this.store.getAgent(id).control === 'running'
+              this.store.agents.get(id).control === 'running'
             )
               this.observe(id, handle, actual.threadId, response.turnId);
             else {
-              const stopped = this.store.getAgent(id).control === 'stopped';
-              this.store.finishRun(
+              const stopped = this.store.agents.get(id).control === 'stopped';
+              this.store.runs.finish(
                 actual.id,
                 stopped ? 'interrupted' : 'unknown',
                 'unknown',
@@ -367,8 +367,8 @@ export class AgentScheduler {
               );
             }
           }
-          this.store.acceptSteer(batch.id, response.turnId, actual.id);
-          this.store.acknowledgeAttention(id, attention);
+          this.store.steers.accept(batch.id, response.turnId, actual.id);
+          this.store.attention.acknowledge(id, attention);
           this.log.debug(
             { agentId: id, runId: active.run.id, batchId: batch.id },
             'Steer accepted',
@@ -376,27 +376,27 @@ export class AgentScheduler {
         } catch (error) {
           const reason = this.workspace.redactor.text(error);
           if (error instanceof InputPreparationChanged) {
-            this.store.rejectSteer(batch.id, reason);
+            this.store.steers.reject(batch.id, reason);
             return;
           }
           const context = { err: error, agentId: id, runId: active.run.id, batchId: batch.id };
           if (error instanceof HarnessSubmissionRejected) {
             this.log.warn(context, 'Steer rejected; messages return to the queue');
-            this.store.rejectSteer(batch.id, reason);
+            this.store.steers.reject(batch.id, reason);
             // A turn may have ended before its completion notification arrived. Retry only
             // through the next normal turn, not repeatedly against this native turn.
             active.steerRejected = true;
           } else {
             this.log.error(context, 'Steer result is uncertain');
-            this.store.uncertainSteer(batch.id, reason);
+            this.store.steers.uncertain(batch.id, reason);
             if (
               !this.closing &&
               !this.deleting.has(id) &&
               handle.active === active &&
               handle.session === client &&
-              this.store.getAgent(id).control === 'running'
+              this.store.agents.get(id).control === 'running'
             )
-              this.store.updateAgent(id, {
+              this.store.agents.update(id, {
                 health: 'error',
                 error: `Steer 投递结果待核对：${reason}`,
               });
@@ -409,14 +409,14 @@ export class AgentScheduler {
         delete active.steerTask;
         delete handle.steerTask;
         delete handle.steering;
-        if (this.store.hasPendingMessages(id) || (!handle.activities.size && handle.refresh))
+        if (this.store.inputs.hasPendingMessages(id) || (!handle.activities.size && handle.refresh))
           this.kick(id);
       });
     handle.steerTask = active.steerTask;
     handle.steering = active;
   }
   private async connect(id: string, handle: Handle, previousSessionId?: string | null) {
-    const agent = this.store.getAgent(id);
+    const agent = this.store.agents.get(id);
     if ((agent.control !== 'running' && !this.resetting.has(id)) || this.closing) return;
     if (agent.threadCreationAttempted && !agent.threadId)
       throw new Error('原生 thread 创建结果不明，不能创建替代 thread；请核对原生记录。');
@@ -425,7 +425,7 @@ export class AgentScheduler {
       throw new Error(
         `该 Agent 的原生会话位于 ${agent.nativeHome}，当前 ${adapter.descriptor.displayName} 目录是 ${adapter.nativeHome}，无法恢复原会话，也不会创建替代会话。`,
       );
-    this.store.updateAgent(id, {
+    this.store.agents.update(id, {
       health: 'recovering',
       error: null,
     });
@@ -439,7 +439,7 @@ export class AgentScheduler {
         handle.session = value;
         if (
           this.closing ||
-          (this.store.getAgent(id).control !== 'running' && !this.resetting.has(id))
+          (this.store.agents.get(id).control !== 'running' && !this.resetting.has(id))
         )
           void value
             .close()
@@ -467,7 +467,7 @@ export class AgentScheduler {
     if (adapter.descriptor.capabilities.steer && !session.steer)
       throw new Error('Harness 声明支持 steer，但未提供投递方法');
     if (
-      (this.store.getAgent(id).control !== 'running' && !this.resetting.has(id)) ||
+      (this.store.agents.get(id).control !== 'running' && !this.resetting.has(id)) ||
       this.closing
     ) {
       await session.close();
@@ -481,22 +481,22 @@ export class AgentScheduler {
       sessionId = await session.resumeSession(agent.threadId);
       if (sessionId !== agent.threadId) throw new Error('恢复返回了不同 thread，已拒绝继续执行。');
     } else {
-      this.store.updateAgent(id, { threadCreationAttempted: true });
+      this.store.agents.update(id, { threadCreationAttempted: true });
       sessionId = await session.createSession((createdId) => {
         if (!createdId) throw new Error('Harness 返回了空的原生 session ID');
         if (createdId === previousSessionId)
           throw new Error('Harness 返回了原会话 ID，请检查原生会话创建接口。');
-        const saved = this.store.getAgent(id).threadId;
+        const saved = this.store.agents.get(id).threadId;
         if (saved && saved !== createdId)
           throw new Error('Harness 试图替换已保存的原生 session 绑定');
-        this.store.updateAgent(id, { threadId: createdId });
+        this.store.agents.update(id, { threadId: createdId });
       });
-      if (sessionId !== this.store.getAgent(id).threadId)
+      if (sessionId !== this.store.agents.get(id).threadId)
         throw new Error('Harness 新建的 session 与已保存绑定不一致');
     }
     if (handle.session !== session)
       throw new Error('原生连接已在会话初始化期间退出，请恢复 Agent 后重试。');
-    this.store.updateAgent(id, {
+    this.store.agents.update(id, {
       threadId: sessionId,
       lifecycle: 'active',
       health: 'ok',
@@ -530,23 +530,23 @@ export class AgentScheduler {
         // An edit during workspace preparation or initialization must reload guidance
         // before any queued input starts its first turn.
         if (handle.refresh && !handle.activities.size) continue;
-        const agent = this.store.getAgent(id);
+        const agent = this.store.agents.get(id);
         if (
           handle.receiving ||
           !handle.session ||
           !agent.threadId ||
           !this.runnable(id) ||
-          !this.store.hasPendingMessages(id)
+          !this.store.inputs.hasPendingMessages(id)
         )
           break;
-        const claimed = this.store.startRun(id, agent.threadId);
+        const claimed = this.store.runs.start(id, agent.threadId);
         if (!claimed) break;
         await this.turn(id, handle, handle.session, agent, claimed.run, claimed.input);
       }
     } catch (error) {
-      if (!this.closing && this.store.getAgent(id).control === 'running') {
+      if (!this.closing && this.store.agents.get(id).control === 'running') {
         this.log.error({ err: error, agentId: id }, 'Agent stopped with an error');
-        this.store.updateAgent(id, {
+        this.store.agents.update(id, {
           lifecycle: 'active',
           health: 'error',
           error: this.workspace.redactor.text(error),
@@ -569,7 +569,7 @@ export class AgentScheduler {
         ...handle.activities.values(),
         ...(handle.submitting ? [handle.submitting.active] : []),
         ...(handle.steering?.steerBatchId &&
-        this.store.getSteer(handle.steering.steerBatchId).status === 'pending'
+        this.store.steers.get(handle.steering.steerBatchId).status === 'pending'
           ? [handle.steering]
           : []),
       ]),
@@ -580,12 +580,12 @@ export class AgentScheduler {
     const existing = handle.activities.get(key);
     if (existing) return existing;
     const run =
-      this.store.findNativeRun(id, sessionId, turnId) ??
-      this.store.observeRun(id, sessionId, turnId);
+      this.store.runs.findNative(id, sessionId, turnId) ??
+      this.store.runs.observe(id, sessionId, turnId);
     if (run.finishedAt) return undefined;
     const active = this.activity(run, turnId);
     handle.activities.set(key, active);
-    if (sessionId === this.store.getAgent(id).threadId) handle.active = active;
+    if (sessionId === this.store.agents.get(id).threadId) handle.active = active;
     return active;
   }
   private finishActivity(
@@ -596,16 +596,16 @@ export class AgentScheduler {
     rejectedImageModel?: string,
   ) {
     if (active.submitStarted === false && rejectedImageModel === undefined)
-      this.store.requeueRunInput(active.run.id);
+      this.store.deliveries.requeueRunInput(active.run.id);
     if (active.steerBatchId && active.steerSubmitted === false)
-      this.store.rejectSteer(active.steerBatchId, '当前执行已结束，追加消息保留在队列');
+      this.store.steers.reject(active.steerBatchId, '当前执行已结束，追加消息保留在队列');
     if (active.finished) {
       if (status === 'interrupted' || status === 'unknown')
-        this.store.finishRun(active.run.id, status, 'unknown', error);
+        this.store.runs.finish(active.run.id, status, 'unknown', error);
       return;
     }
     this.flushOutput(active, status === 'unknown' ? 'failed' : status);
-    this.store.finishRun(
+    this.store.runs.finish(
       active.run.id,
       status,
       status === 'failed' ? 'rejected' : 'unknown',
@@ -619,7 +619,7 @@ export class AgentScheduler {
     if (handle.active === active) delete handle.active;
   }
   private replay(id: string, handle: Handle, pending: NonNullable<Handle['submitting']>) {
-    if (!handle.session || this.closing || this.store.getAgent(id).control !== 'running') return;
+    if (!handle.session || this.closing || this.store.agents.get(id).control !== 'running') return;
     for (const entry of pending.buffered)
       if ('event' in entry) this.event(id, handle, entry.event);
       else this.question(id, handle, entry.question);
@@ -661,13 +661,13 @@ export class AgentScheduler {
         if (input.some((entry) => entry.messages.some((message) => message.images.length)))
           preparedImages = await this.nativeImages(agent, input);
       } catch (error) {
-        if (!this.store.isRunInputPending(run.id, refs)) throw new InputPreparationChanged();
+        if (!this.store.inputs.isRunInputPending(run.id, refs)) throw new InputPreparationChanged();
         throw new HarnessSubmissionRejected(this.workspace.redactor.text(error));
       }
       if (active.finished || handle.session !== client || this.closing || !this.runnable(id))
         throw new HarnessSubmissionRejected('Agent 已停止，消息保留当前投递状态');
-      if (!this.store.isRunInputPending(run.id, refs)) throw new InputPreparationChanged();
-      let attention = this.store.attentionNotices(id);
+      if (!this.store.inputs.isRunInputPending(run.id, refs)) throw new InputPreparationChanged();
+      let attention = this.store.attention.notices(id);
       const submission: HarnessTurnInput = {
         ...this.formatTurnInput(id, input, preparedImages, attention),
         sessionId: run.threadId,
@@ -685,11 +685,11 @@ export class AgentScheduler {
             handle.session !== client ||
             this.closing ||
             !this.runnable(id) ||
-            !this.store.isRunInputPending(run.id, refs)
+            !this.store.inputs.isRunInputPending(run.id, refs)
           )
             throw new InputPreparationChanged();
           // Native adapters consume the envelope after this handoff notification.
-          const currentAttention = this.store.attentionNotices(id);
+          const currentAttention = this.store.attention.notices(id);
           if (JSON.stringify(currentAttention) !== JSON.stringify(attention)) {
             attention = currentAttention;
             Object.assign(submission, this.formatTurnInput(id, input, preparedImages, attention));
@@ -699,18 +699,18 @@ export class AgentScheduler {
       };
       active.submitStarted = true;
       const response = await client.submit(submission);
-      const existing = this.store.findNativeRun(id, run.threadId, response.turnId);
+      const existing = this.store.runs.findNative(id, run.threadId, response.turnId);
       if (existing && existing.id !== run.id)
         throw new Error('原生提交返回已记录的活动，请核对投递结果');
-      this.store.acceptRun(run.id, response.turnId);
-      this.store.acknowledgeAttention(id, attention);
+      this.store.runs.accept(run.id, response.turnId);
+      this.store.attention.acknowledge(id, attention);
       active.turnId = response.turnId;
-      active.run = this.store.getRun(run.id);
+      active.run = this.store.runs.get(run.id);
       delete handle.submitting;
       if (
         !active.finished &&
         handle.session === client &&
-        this.store.getAgent(id).control === 'running'
+        this.store.agents.get(id).control === 'running'
       ) {
         handle.activities.set(this.activityKey(run.threadId, response.turnId), active);
         handle.active = active;
@@ -722,7 +722,7 @@ export class AgentScheduler {
       delete handle.submitting;
       if (
         error instanceof InputPreparationChanged ||
-        (active.submitStarted === false && !this.store.isRunInputPending(run.id, refs))
+        (active.submitStarted === false && !this.store.inputs.isRunInputPending(run.id, refs))
       ) {
         this.finishActivity(handle, active, 'interrupted', new InputPreparationChanged().message);
         return;
@@ -740,8 +740,11 @@ export class AgentScheduler {
         error instanceof HarnessImageInputUnsupported ? agent.model : undefined,
       );
       this.replay(id, handle, pending);
-      if (this.store.getAgent(id).control === 'running')
-        this.store.updateAgent(id, { health: 'error', error: this.workspace.redactor.text(error) });
+      if (this.store.agents.get(id).control === 'running')
+        this.store.agents.update(id, {
+          health: 'error',
+          error: this.workspace.redactor.text(error),
+        });
     } finally {
       if (handle.submitting === pending) delete handle.submitting;
     }
@@ -763,12 +766,12 @@ export class AgentScheduler {
     }
     for (const active of this.allActivities(handle))
       this.finishActivity(handle, active, 'unknown', this.workspace.redactor.text(error));
-    if (!this.closing && this.store.getAgent(id).control === 'running')
-      this.store.updateAgent(id, { health: 'error', error: this.workspace.redactor.text(error) });
+    if (!this.closing && this.store.agents.get(id).control === 'running')
+      this.store.agents.update(id, { health: 'error', error: this.workspace.redactor.text(error) });
   }
   private flushOutput(active: Active, status: 'completed' | 'interrupted' | 'failed') {
     if (active.finished) return;
-    this.store.updateItems(
+    this.store.runs.updateItems(
       active.run.id,
       active.output.flush(status).map((item) => ({
         ...item,
@@ -779,8 +782,8 @@ export class AgentScheduler {
   private event(id: string, handle: Handle, event: HarnessEvent) {
     if (!handle.session || this.closing) return;
     if (event.type === 'context_usage') {
-      if (event.sessionId === this.store.getAgent(id).threadId)
-        this.store.recordContextUsage(id, event.sessionId, event.usage);
+      if (event.sessionId === this.store.agents.get(id).threadId)
+        this.store.agents.recordContextUsage(id, event.sessionId, event.usage);
       return;
     }
     const main = event.sessionId === handle.rootSessionId;
@@ -808,28 +811,28 @@ export class AgentScheduler {
       const error = event.error ? this.workspace.redactor.text(event.error) : null;
       this.finishActivity(handle, active, event.status, error);
       if (main && event.status === 'failed')
-        this.store.updateAgent(id, { health: 'error', error: error ?? '原生活动失败' });
+        this.store.agents.update(id, { health: 'error', error: error ?? '原生活动失败' });
       this.kick(id);
       return;
     }
     if (event.type === 'question_expired') {
       for (const [questionId, requestId] of active.requests)
         if (requestId === event.requestId) {
-          this.store.expireQuestion(questionId);
+          this.store.questions.expire(questionId);
           active.requests.delete(questionId);
         }
       return;
     }
     const item = active.output.update(event.item, event.append, event.type === 'item_delta');
     if (event.type === 'item_delta') return;
-    this.store.updateItems(active.run.id, [
+    this.store.runs.updateItems(active.run.id, [
       { ...item, text: this.workspace.redactor.output(item.text) },
     ]);
   }
   private question(id: string, handle: Handle, request: HarnessQuestion) {
     const session = handle.session;
     if (!session) return;
-    const agent = this.store.getAgent(id);
+    const agent = this.store.agents.get(id);
     const main = request.sessionId === agent.threadId;
     const capabilities = this.harnesses.get(agent.harness).descriptor.capabilities;
     if (main && handle.submitting && !this.closing && agent.control === 'running') {
@@ -860,7 +863,7 @@ export class AgentScheduler {
           })) ?? null,
       };
     });
-    const questionId = this.store.createQuestion(
+    const questionId = this.store.questions.create(
       id,
       active.run.id,
       request.turnId,
@@ -871,7 +874,7 @@ export class AgentScheduler {
   }
   answer(id: string, questionId: string, value: QuestionAnswer) {
     const answers = answerQuestionSchema.parse(value);
-    const question = this.store.getQuestion(questionId);
+    const question = this.store.questions.get(questionId);
     const handle = this.handles.get(id);
     const active =
       handle &&
@@ -883,8 +886,8 @@ export class AgentScheduler {
       requestId === undefined ||
       !handle?.session ||
       !active ||
-      this.store.getAgent(id).control !== 'running' ||
-      this.store.getRun(question.runId).finishedAt
+      this.store.agents.get(id).control !== 'running' ||
+      this.store.runs.get(question.runId).finishedAt
     )
       throw new HttpError(409, '原生问题已失效，不能提交答案');
     if (
@@ -909,7 +912,7 @@ export class AgentScheduler {
     // closes afterwards, crash recovery marks any still pending question expired.
     handle.session.answer(requestId, answers);
     active.requests.delete(questionId);
-    this.store.answerQuestion(questionId, answers);
+    this.store.questions.answer(questionId, answers);
   }
   async stop(id: string) {
     this.managed(id);
@@ -920,8 +923,8 @@ export class AgentScheduler {
   }
   /** Deletion uses the same interruption path while it blocks other management actions. */
   private async halt(id: string) {
-    const agent = this.store.getAgent(id);
-    this.store.updateAgent(id, {
+    const agent = this.store.agents.get(id);
+    this.store.agents.update(id, {
       lifecycle: 'active',
       control: 'stopped',
       ...(agent.health === 'recovering' ? { health: 'ok', error: null } : {}),
@@ -937,7 +940,7 @@ export class AgentScheduler {
       this.finishActivity(handle, active, 'interrupted', '用户停止了 Agent');
     if (
       client &&
-      this.harnesses.get(this.store.getAgent(id).harness).descriptor.capabilities.interrupt
+      this.harnesses.get(this.store.agents.get(id).harness).descriptor.capabilities.interrupt
     )
       await Promise.all(
         interruptions.map((active) =>
@@ -984,8 +987,8 @@ export class AgentScheduler {
     current();
     if (handle.session === client) delete handle.session;
     this.store.change(() => {
-      this.store.requeueUnsupportedImageDeliveries(id);
-      this.store.updateAgent(id, { control: 'running', health: 'recovering', error: null });
+      this.store.deliveries.requeueUnsupportedImageDeliveries(id);
+      this.store.agents.update(id, { control: 'running', health: 'recovering', error: null });
     });
     this.log.info({ agentId: id }, 'Agent resumed');
     this.kick(id);
@@ -1004,7 +1007,7 @@ export class AgentScheduler {
       handle.submitting ||
       handle.receiving ||
       handle.activities.size ||
-      this.store.hasActiveRun(id)
+      this.store.runs.hasActive(id)
     )
       throw new HttpError(409, 'Agent 正在执行或初始化，请等待空闲后新建会话。');
     this.resetting.add(id);
@@ -1012,7 +1015,7 @@ export class AgentScheduler {
     let task: Promise<void> | undefined;
     try {
       // Establish the boundary synchronously. Incoming messages now wait for the new session.
-      this.store.beginNewSession(id);
+      this.store.agents.beginNewSession(id);
       task = this.connectReplacement(id, handle, agent.threadId);
       handle.task = task;
       await task;
@@ -1022,7 +1025,7 @@ export class AgentScheduler {
       if (
         !this.closing &&
         this.runnable(id) &&
-        (handle.refresh || this.store.hasPendingMessages(id))
+        (handle.refresh || this.store.inputs.hasPendingMessages(id))
       )
         this.kick(id);
     }
@@ -1037,16 +1040,16 @@ export class AgentScheduler {
       delete handle.refresh;
       if (this.closing) throw new Error('服务正在关闭，请启动后继续新建会话。');
       await this.connect(id, handle, previousSessionId);
-      if (this.closing || !this.store.getAgent(id).threadId)
+      if (this.closing || !this.store.agents.get(id).threadId)
         throw new Error('新会话初始化尚未完成，请查看 Agent 状态。');
-      this.store.completeNewSession(id, previousSessionId);
+      this.store.agents.completeNewSession(id, previousSessionId);
       this.log.info(
-        { agentId: id, previousSessionId, sessionId: this.store.getAgent(id).threadId },
+        { agentId: id, previousSessionId, sessionId: this.store.agents.get(id).threadId },
         'Agent started a new native session',
       );
     } catch (error) {
       const reason = this.workspace.redactor.text(error);
-      this.store.updateAgent(id, {
+      this.store.agents.update(id, {
         lifecycle: 'active',
         control: 'stopped',
         health: 'error',
@@ -1092,8 +1095,11 @@ export class AgentScheduler {
           'unknown',
           '服务关闭时原生活动仍在执行，请恢复后查看原生状态',
         );
-      if (activities.length && this.store.getAgent(id).control === 'running')
-        this.store.updateAgent(id, { health: 'error', error: '原生活动状态待核对，请恢复 Agent' });
+      if (activities.length && this.store.agents.get(id).control === 'running')
+        this.store.agents.update(id, {
+          health: 'error',
+          error: '原生活动状态待核对，请恢复 Agent',
+        });
     }
     await Promise.all(
       [...this.handles.values()].map(async (handle) => {

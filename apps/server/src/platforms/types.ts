@@ -1,5 +1,8 @@
-import type { Account, ChannelKind, ImageMimeType, PlatformSummary } from '@isles/contracts';
+import type { Account, ImageMimeType, PlatformSummary } from '@isles/contracts';
 import type { z } from 'zod';
+import type { ExternalConversation, ExternalSender } from '../storage/platform-store.js';
+
+export type { ExternalConversation, ExternalSender };
 
 export interface AccountProfile {
   externalId: string;
@@ -34,20 +37,6 @@ export interface InboundSink {
   message(event: InboundMessage): Promise<void>;
   conversation?(event: ConversationUpdate): Promise<void>;
   status(state: 'connected' | 'disconnected', reason?: string): void;
-}
-
-export interface ExternalConversation {
-  externalId: string;
-  kind: ChannelKind;
-  name?: string;
-}
-
-export interface ExternalSender {
-  externalId: string;
-  displayName?: string;
-  username?: string;
-  isBot: boolean;
-  isSelf: boolean;
 }
 
 export interface ConversationUpdate {

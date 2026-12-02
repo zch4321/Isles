@@ -12,7 +12,7 @@
     "dev": "pnpm --filter @isles/config --filter @isles/contracts build && pnpm -r --parallel --stream dev",
     "build": "pnpm -r build",
     "start": "pnpm --filter @isles/server start",
-    "typecheck": "pnpm --filter @isles/config --filter @isles/contracts build && pnpm -r typecheck",
+    "typecheck": "pnpm --filter @isles/config --filter @isles/contracts build && pnpm -r typecheck && tsc -p tests/tsconfig.json",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -24,6 +24,7 @@
   },
   "devDependencies": {
     "@isles/config": "workspace:*",
+    "@isles/contracts": "workspace:*",
     "@eslint/js": "10.0.1",
     "@playwright/test": "1.63.0",
     "@types/node": "24.19.0",

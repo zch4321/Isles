@@ -113,7 +113,7 @@ const progress = (stage: string) => console.log(JSON.stringify({ stage, root }))
 async function until(predicate: () => boolean, label: string) {
   const deadline = Date.now() + 240_000;
   while (Date.now() < deadline) {
-    for (const agent of current().isles.store.listAgents()) {
+    for (const agent of current().isles.store.agents.list()) {
       if (agent.health === 'error') throw new Error(agent.error ?? `Agent ${agent.id} failed`);
     }
     if (predicate()) return;
@@ -121,13 +121,14 @@ async function until(predicate: () => boolean, label: string) {
   }
   throw new Error(`Timed out: ${label}`);
 }
-const ready = (agent: Agent) => current().isles.store.publicAgent(agent.id).onlineStatus === 'idle';
+const ready = (agent: Agent) =>
+  current().isles.store.agents.public(agent.id).onlineStatus === 'idle';
 async function ask(agent: Agent, body: string, expected: string) {
   current().isles.runtime.send(agent.channelId, { body, clientId: randomUUID() });
   await until(
     () =>
       current()
-        .isles.store.listMessages(agent.channelId)
+        .isles.store.messages.list(agent.channelId)
         .some((message) => message.senderKind === 'agent' && message.body === expected) &&
       ready(agent),
     expected,
@@ -161,13 +162,13 @@ try {
   report.version = status.version;
   report.model = model.model;
   progress('native catalog ready');
-  const writer = await app.isles.runtime.createAgent({
+  const writer = await app.isles.runtime.agents.createAgent({
     harness: 'codex',
     name: 'Workspace acceptance writer',
     model: model.model,
     reasoningEffort: 'high',
   });
-  const reader = await app.isles.runtime.createAgent({
+  const reader = await app.isles.runtime.agents.createAgent({
     harness: 'codex',
     name: 'Workspace acceptance reader',
     model: model.model,
@@ -175,7 +176,7 @@ try {
   });
   await until(() => ready(writer) && ready(reader), 'both Agent workspaces initialized');
   for (const agent of [writer, reader]) {
-    const stored = app.isles.store.publicAgent(agent.id);
+    const stored = app.isles.store.agents.public(agent.id);
     assert.equal(stored.workspace, join(root, 'work', 'agents', agent.id, 'workspace'));
     assert.match(
       await readFile(join(agentRoot(join(root, 'data'), agent), 'isles-mcp-token'), 'utf8'),
@@ -227,7 +228,7 @@ try {
   app = await open();
   await until(() => ready(writer) && ready(reader), 'both Agents restored');
   for (const agent of report.agents) {
-    assert.equal(app.isles.store.publicAgent(agent.id).threadId, agent.threadId);
+    assert.equal(app.isles.store.agents.public(agent.id).threadId, agent.threadId);
   }
   const resumed = `RESUMED_${nonce}`;
   await ask(
@@ -248,7 +249,7 @@ try {
   assert.ok(alternate, 'Need a second available model to verify model editing');
   const editedEffort = alternate.supportedReasoningEfforts.includes('xhigh') ? 'xhigh' : 'high';
   const editedName = `Edited reader ${nonce}`;
-  const beforeEdit = app.isles.store.publicAgent(reader.id);
+  const beforeEdit = app.isles.store.agents.public(reader.id);
   const resumesBeforeEdit = report.instructionSources.filter(
     (source) => source.agentId === reader.id && source.method === 'thread/resume',
   ).length;
@@ -274,7 +275,7 @@ try {
         resumesBeforeEdit + 1,
     'edited Agent reconnected',
   );
-  const edited = app.isles.store.publicAgent(reader.id);
+  const edited = app.isles.store.agents.public(reader.id);
   assert.equal(edited.threadId, beforeEdit.threadId);
   assert.equal(edited.workspace, beforeEdit.workspace);
   assert.equal(edited.canCreateGroups, true);
@@ -306,7 +307,7 @@ try {
   await writeFile(personalFile, nonce);
   const readerRoot = agentRoot(app.isles.runtime.workspace.dataDir, reader);
   const readerToken = (await readFile(join(readerRoot, 'isles-mcp-token'), 'utf8')).trim();
-  const historyBeforeDelete = app.isles.store.listMessages(reader.channelId);
+  const historyBeforeDelete = app.isles.store.messages.list(reader.channelId);
   progress('deleting an active real Agent');
   app.isles.runtime.send(reader.channelId, {
     body: 'Acceptance interruption check: reread AGENTS.md, then wait 10 seconds before publishing anything. Your turn will be interrupted by the test.',
@@ -314,7 +315,7 @@ try {
   });
   await until(
     () =>
-      app!.isles.store
+      app!.isles.store.views
         .agentDetail(reader.id)
         .runs.some((run) => run.phase === 'running' && run.turnId !== null),
     'native turn accepted before deletion',
@@ -322,11 +323,11 @@ try {
   const deletedResponse = await app.inject({ method: 'DELETE', url: `/api/agents/${reader.id}` });
   assert.equal(deletedResponse.statusCode, 200);
   assert.equal(deletedResponse.json().lifecycle, 'deleted');
-  assert.equal(app.isles.store.publicAgent(reader.id).threadId, beforeEdit.threadId);
-  assert.deepEqual(app.isles.store.memberIds(group.id), [writer.id]);
-  assert.equal(app.isles.store.agentDetail(reader.id).runs[0]!.status, 'interrupted');
+  assert.equal(app.isles.store.agents.public(reader.id).threadId, beforeEdit.threadId);
+  assert.deepEqual(app.isles.store.channels.memberIds(group.id), [writer.id]);
+  assert.equal(app.isles.store.views.agentDetail(reader.id).runs[0]!.status, 'interrupted');
   assert.deepEqual(
-    app.isles.store.listMessages(reader.channelId).slice(0, historyBeforeDelete.length),
+    app.isles.store.messages.list(reader.channelId).slice(0, historyBeforeDelete.length),
     historyBeforeDelete,
   );
   assert.equal(await readFile(personalFile, 'utf8'), nonce);
@@ -372,14 +373,14 @@ try {
   progress('restarting after deletion');
   app = await open();
   await until(() => ready(writer), 'surviving Agent restored');
-  assert.equal(app.isles.store.publicAgent(writer.id).threadId, report.agents[0]!.threadId);
-  const afterRestart = app.isles.store.publicAgent(reader.id);
+  assert.equal(app.isles.store.agents.public(writer.id).threadId, report.agents[0]!.threadId);
+  const afterRestart = app.isles.store.agents.public(reader.id);
   assert.equal(afterRestart.lifecycle, 'deleted');
   assert.equal(afterRestart.name, editedName);
   assert.equal(afterRestart.model, alternate.model);
   assert.equal(afterRestart.reasoningEffort, editedEffort);
-  assert.equal(app.isles.store.listAgents().length, 1);
-  assert.equal(app.isles.store.listAgents(true).length, 2);
+  assert.equal(app.isles.store.agents.list().length, 1);
+  assert.equal(app.isles.store.agents.list(true).length, 2);
   assert.equal((await app.inject(`/api/agents/${reader.id}`)).statusCode, 200);
   assert.equal(await readFile(personalFile, 'utf8'), nonce);
   report.checks.push(

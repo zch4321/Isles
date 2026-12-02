@@ -207,7 +207,7 @@ export class MockHarness {
   }
   directory(): MessageDirectory {
     if (!this.store) throw new Error('Bind the fixture Store before delivering native input');
-    return { agents: this.store.listAgents(true), channels: this.store.listChannels() };
+    return { agents: this.store.agents.list(true), channels: this.store.channels.list() };
   }
   clients: MockClient[] = [];
   persistedThreads = new Set<string>();

@@ -178,21 +178,21 @@ async function fixture() {
   });
   cleanups.push(() => app.close());
   const create = async (harness = 'first', steerEnabled = false) => {
-    const agent = await app.isles.runtime.createAgent({
+    const agent = await app.isles.runtime.agents.createAgent({
       harness,
       name: harness,
       model: 'model',
       reasoningEffort: 'high',
       steerEnabled,
     });
-    await expect.poll(() => app.isles.store.publicAgent(agent.id).onlineStatus).toBe('idle');
+    await expect.poll(() => app.isles.store.agents.public(agent.id).onlineStatus).toBe('idle');
     return agent;
   };
   const send = (agent: Agent, body = 'Message') =>
     app.isles.runtime.send(agent.channelId, { body, clientId: randomUUID() });
   const deliveries = (agent: Agent) =>
-    app.isles.store.listMessages(agent.channelId).map((message) => message.deliveries[0]!.status);
-  const detail = (agent: Agent) => app.isles.store.agentDetail(agent.id);
+    app.isles.store.messages.list(agent.channelId).map((message) => message.deliveries[0]!.status);
+  const detail = (agent: Agent) => app.isles.store.views.agentDetail(agent.id);
   const session = (agent: Agent) => sessions.get(agent.id)!;
   return { app, create, send, deliveries, detail, session };
 }
@@ -253,7 +253,7 @@ describe('continuous native activity observation', () => {
     });
     native.complete('input-1');
     expect(f.detail(agent).questions).toHaveLength(1);
-    f.app.isles.runtime.answer(agent.id, question.id, {
+    f.app.isles.runtime.scheduler.answer(agent.id, question.id, {
       answers: { choice: { answers: ['Continue'] } },
     });
     expect(native.answers).toHaveLength(1);
@@ -265,7 +265,7 @@ describe('continuous native activity observation', () => {
       requestId: 'opaque-request',
     });
     expect(f.detail(agent).questions).toEqual([]);
-    expect(f.app.isles.store.getQuestion(question.id).status).toBe('answered');
+    expect(f.app.isles.store.questions.get(question.id).status).toBe('answered');
   });
 
   it.each(['stop', 'exit', 'shutdown'] as const)(
@@ -279,7 +279,7 @@ describe('continuous native activity observation', () => {
       native.start('child-turn', 'child-session');
       native.item('child-turn', 'Partial background', 'child-session', true);
       native.question('child-turn', 'child-session');
-      if (ending === 'stop') await f.app.isles.runtime.stop(agent.id);
+      if (ending === 'stop') await f.app.isles.runtime.scheduler.stop(agent.id);
       else if (ending === 'exit') native.handlers.exit(new Error('Disconnected'));
       else await f.app.isles.runtime.close();
       expect(
@@ -338,7 +338,7 @@ describe('continuous native activity observation', () => {
     f.send(agent);
     await expect.poll(() => native.submissions.length).toBe(1);
     native.start('unconfirmed');
-    await f.app.isles.runtime.stop(agent.id);
+    await f.app.isles.runtime.scheduler.stop(agent.id);
     expect(f.deliveries(agent)).toEqual(['unknown']);
     ack.resolve({ turnId: 'unconfirmed' });
     await expect.poll(() => f.deliveries(agent)).toEqual(['seen']);
@@ -379,7 +379,7 @@ describe('continuous native activity observation', () => {
     };
     f.send(agent, 'Queued by native');
     await expect.poll(() => f.deliveries(agent)).toEqual(['seen', 'seen']);
-    const messages = f.app.isles.store.listMessages(agent.channelId);
+    const messages = f.app.isles.store.messages.list(agent.channelId);
     const actual = f.detail(agent).runs.find((run) => run.turnId === 'later-turn')!;
     expect(actual.inputs).toEqual([
       { channelId: agent.channelId, messageSeqs: [messages[1]!.seq] },
@@ -397,16 +397,16 @@ describe('continuous native activity observation', () => {
     native.steerHook = () => ack.promise;
     f.send(agent, 'Native queued input');
     await expect.poll(() => f.deliveries(agent)).toEqual(['seen', 'in_flight']);
-    await f.app.isles.runtime.stop(agent.id);
+    await f.app.isles.runtime.scheduler.stop(agent.id);
     ack.resolve({ turnId: 'late-actual-turn' });
     await expect.poll(() => f.deliveries(agent)).toEqual(['seen', 'seen']);
     expect(f.detail(agent).runs.find((run) => run.turnId === 'late-actual-turn')).toMatchObject({
       status: 'interrupted',
       inputs: [expect.anything()],
     });
-    expect(f.app.isles.store.hasActiveRun(agent.id)).toBe(false);
+    expect(f.app.isles.store.runs.hasActive(agent.id)).toBe(false);
     expect(f.detail(agent).agent.control).toBe('stopped');
-    await f.app.isles.runtime.resume(agent.id);
+    await f.app.isles.runtime.scheduler.resume(agent.id);
     await expect.poll(() => f.detail(agent).agent.onlineStatus).toBe('idle');
   });
 
@@ -415,7 +415,7 @@ describe('continuous native activity observation', () => {
     const agent = await f.create();
     const old = f.session(agent);
     old.start('background', 'child-session');
-    await f.app.isles.runtime.updateAgent(agent.id, { name: 'Updated guidance' });
+    await f.app.isles.runtime.agents.updateAgent(agent.id, { name: 'Updated guidance' });
     f.send(agent);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(f.deliveries(agent)).toEqual(['pending']);
