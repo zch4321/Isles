@@ -12,7 +12,11 @@ function testPort(value: string | undefined, fallback: number) {
 }
 const serverPort = testPort(process.env.ISLES_TEST_SERVER_PORT, 54310);
 const webPort = testPort(process.env.ISLES_TEST_WEB_PORT, 55173);
-writeFileSync(browserConfigFile, `[server]\nport = ${serverPort}\n[dev]\nport = ${webPort}\n`);
+const eventsPort = testPort(process.env.ISLES_TEST_EVENTS_PORT, 54311);
+writeFileSync(
+  browserConfigFile,
+  `[server]\nport = ${serverPort}\n[events]\nlisten = "127.0.0.1:${eventsPort}"\n[dev]\nport = ${webPort}\n`,
+);
 
 export default defineConfig({
   testDir: './tests/e2e',
