@@ -5,6 +5,7 @@ import { Clock3, LoaderCircle, Pause, Play, Plus, Trash2 } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
 import { createTimer, deleteTimer, updateTimerStatus } from '@/api/isles';
 import { useChannels, useDirectory, useTimers } from '@/api/queries';
+import EventSourcesSection from './EventSourcesSection.vue';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -28,7 +29,7 @@ import {
 } from '@/lib/timers';
 import { cn } from '@/lib/utils';
 
-/** Timers and, later, event sources: everything that writes messages into channels by itself. */
+/** Timers and event sources: everything that writes messages into channels by itself. */
 const open = defineModel<boolean>('open', { required: true });
 const queryClient = useQueryClient();
 const timers = useTimers();
@@ -111,7 +112,8 @@ const error = computed(
       <DialogHeader>
         <DialogTitle>定时与事件</DialogTitle>
         <DialogDescription>
-          定时按时间向频道写入消息，收到消息的 Agent 按频道规则被唤醒。
+          定时按时间向频道写入消息，事件源把外部系统的请求写入频道。收到消息的 Agent
+          按频道规则被唤醒。
         </DialogDescription>
       </DialogHeader>
       <section aria-label="定时" class="grid gap-3">
@@ -301,6 +303,7 @@ const error = computed(
           </li>
         </ul>
       </section>
+      <EventSourcesSection />
     </DialogContent>
   </Dialog>
 </template>

@@ -15,6 +15,7 @@ import {
   MAX_MESSAGE_IMAGES,
   participantIdSchema,
   platformIdSchema,
+  eventSourceNameSchema,
   timerBodySchema,
   timerNameSchema,
   workspacePathsSchema,
@@ -566,6 +567,68 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
           async ({ agentId }) => {
             await runtime.agents.deleteAgentFor(id, agentId);
             return result({ agentId, deleted: true });
+          },
+        );
+      }
+      if (agent.permissions.createEventSources) {
+        server.registerTool(
+          'create_event_source',
+          {
+            description:
+              'Create an address that receives HTTP webhooks (POST with application/json or text/plain) and writes each request as a message into a channel you belong to. channelId defaults to self, your personal channel, which always wakes you; use private, agent:<agentId>, a group ID or self. The URL contains a secret: set it only in the external system (for example a GitHub webhook with JSON content) and never post it in chat or write it to files. It is returned once, here. Returns { sourceId, url }.',
+            inputSchema: {
+              name: eventSourceNameSchema.describe('Shown as the sender of the messages.'),
+              channelId: messageChannel.default('self'),
+            },
+            annotations: { destructiveHint: false, openWorldHint: false },
+          },
+          ({ name, channelId }) => {
+            const { source, url } = runtime.createEventSource(id, {
+              name,
+              channelId: resolveChannel(channelId),
+            });
+            return result({ sourceId: source.id, url });
+          },
+        );
+        server.registerTool(
+          'list_event_sources',
+          {
+            description:
+              'List the event sources you created, with channel labels, status and last receive time. Addresses are not shown.',
+            annotations: { readOnlyHint: true, openWorldHint: false },
+          },
+          () => {
+            const labels = messageLabelsFor(store, id);
+            const label = (channelId: string) => {
+              try {
+                return labels.channel(channelId);
+              } catch {
+                return store.channels.get(channelId).name;
+              }
+            };
+            return result({
+              sources: store.eventSources.forCreator(id).map((source) => ({
+                id: source.id,
+                name: source.name,
+                channelId: source.channelId,
+                channel: label(source.channelId),
+                status: source.status,
+                ...(source.disabledReason !== null && { disabledReason: source.disabledReason }),
+                lastReceivedAt: source.lastReceivedAt,
+              })),
+            });
+          },
+        );
+        server.registerTool(
+          'delete_event_source',
+          {
+            description: 'Delete an event source you created. Its address stops working at once.',
+            inputSchema: { sourceId: z.uuid() },
+            annotations: { destructiveHint: true, openWorldHint: false },
+          },
+          ({ sourceId }) => {
+            runtime.deleteEventSource(id, sourceId);
+            return result({ sourceId, deleted: true });
           },
         );
       }

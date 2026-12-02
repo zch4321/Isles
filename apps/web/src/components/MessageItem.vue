@@ -90,6 +90,13 @@ const selectedImage = ref<MessageImage>();
           · 合并错过的 {{ message.sourceMeta.missed }} 次</template
         >
       </p>
+      <p
+        v-if="message.sourceMeta?.type"
+        data-testid="source-type"
+        class="mt-0.5 text-xs text-ink-3"
+      >
+        事件类型 {{ message.sourceMeta.type }}
+      </p>
       <button
         v-if="reply"
         type="button"

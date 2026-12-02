@@ -130,6 +130,9 @@ export function useEventStream(cursor: MaybeRefOrGetter<number | undefined>) {
         case 'timer':
           invalidate('timers');
           break;
+        case 'event_source':
+          invalidate('event_sources');
+          break;
       }
 
       if (channelId && (type === 'message' || type === 'delivery' || type === 'outbound')) {

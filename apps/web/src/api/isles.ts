@@ -21,6 +21,9 @@ import {
   outboundMessageSchema,
   pendingResponseSchema,
   platformListSchema,
+  eventSourceListSchema,
+  eventSourceSchema,
+  eventSourceWithUrlSchema,
   timerListSchema,
   timerSchema,
   workspaceSettingsSchema,
@@ -28,6 +31,7 @@ import {
   type CreateAccount,
   type CreateAgent,
   type CreateAgents,
+  type CreateEventSource,
   type CreateGroup,
   type CreateTimer,
   type QuestionAnswer,
@@ -256,4 +260,15 @@ export const updateTimerStatus = (id: string, status: 'active' | 'paused') =>
   api(`/timers/${id}`, timerSchema, { status }, 'PATCH');
 export async function deleteTimer(id: string) {
   await request(`/timers/${id}`, undefined, 'DELETE');
+}
+
+export const fetchEventSources = () => api('/event-sources', eventSourceListSchema);
+export const createEventSource = (input: CreateEventSource) =>
+  api('/event-sources', eventSourceWithUrlSchema, input);
+export const updateEventSourceStatus = (id: string, status: 'active' | 'disabled') =>
+  api(`/event-sources/${id}`, eventSourceSchema, { status }, 'PATCH');
+export const rotateEventSource = (id: string) =>
+  api(`/event-sources/${id}/rotate`, eventSourceWithUrlSchema, undefined, 'POST');
+export async function deleteEventSource(id: string) {
+  await request(`/event-sources/${id}`, undefined, 'DELETE');
 }

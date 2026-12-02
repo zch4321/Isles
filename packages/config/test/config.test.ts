@@ -44,6 +44,7 @@ describe('ConfigManager startup configuration', () => {
       logDir: join(homeDir, '.Isles', 'logs'),
       logLevel: 'info',
       platforms: { telegram: { apiBaseUrl: 'https://api.telegram.org' } },
+      events: null,
       cli: {
         codex: { home: join(homeDir, '.codex'), binaryPath: null },
         claude: { home: join(homeDir, '.claude'), binaryPath: null },
@@ -442,6 +443,70 @@ proxy = "https://file-proxy.example:8443"
       cli: { codex: { binaryPath: 'codex-custom' } },
       sharedWorkspacePaths: [join(homeDir, '.Isles', 'shared-project')],
     });
+  });
+});
+
+describe('ConfigManager event reception', () => {
+  it('keeps reception off without [events]', () => {
+    expect(fixture().create().current.events).toBeNull();
+  });
+
+  it('uses the listen address as the default public URL', () => {
+    expect(fixture('[events]\nlisten = "127.0.0.1:4311"').create().current.events).toEqual({
+      host: '127.0.0.1',
+      port: 4311,
+      publicUrl: 'http://127.0.0.1:4311',
+    });
+    expect(fixture('[events]\nlisten = "[::1]:4311"').create().current.events).toEqual({
+      host: '::1',
+      port: 4311,
+      publicUrl: 'http://[::1]:4311',
+    });
+  });
+
+  it('reads the public URL and lets environment variables override both values', () => {
+    const toml = '[events]\nlisten = "127.0.0.1:4311"\npublic_url = "https://hooks.example.com/"';
+    expect(fixture(toml).create().current.events).toEqual({
+      host: '127.0.0.1',
+      port: 4311,
+      publicUrl: 'https://hooks.example.com',
+    });
+    expect(
+      fixture(toml).create({
+        ISLES_EVENTS_LISTEN: '0.0.0.0:9000',
+        ISLES_EVENTS_PUBLIC_URL: 'https://env.example.com/base',
+      }).current.events,
+    ).toEqual({ host: '0.0.0.0', port: 9000, publicUrl: 'https://env.example.com/base' });
+    expect(fixture().create({ ISLES_EVENTS_LISTEN: 'localhost:9001' }).current.events).toEqual({
+      host: 'localhost',
+      port: 9001,
+      publicUrl: 'http://localhost:9001',
+    });
+  });
+
+  it.each([
+    ['listen', 'ISLES_EVENTS_LISTEN', '4311'],
+    ['listen', 'ISLES_EVENTS_LISTEN', 'host:0'],
+    ['listen', 'ISLES_EVENTS_LISTEN', 'host:70000'],
+    ['listen', 'ISLES_EVENTS_LISTEN', '::1:4311'],
+    ['public_url', 'ISLES_EVENTS_PUBLIC_URL', 'ftp://hooks.example.com'],
+    ['public_url', 'ISLES_EVENTS_PUBLIC_URL', 'https://hooks.example.com?x=1'],
+    ['public_url', 'ISLES_EVENTS_PUBLIC_URL', 'https://hooks.example.com/#frag'],
+    ['public_url', 'ISLES_EVENTS_PUBLIC_URL', '//hooks.example.com'],
+  ])('rejects an invalid %s or %s: %s', (key, variable, value) => {
+    const listen = key === 'listen' ? '' : 'listen = "127.0.0.1:4311"\n';
+    expect(() => fixture(`[events]\n${listen}${key} = "${value}"`).create()).toThrow(
+      `events.${key}`,
+    );
+    expect(() =>
+      fixture('[events]\nlisten = "127.0.0.1:4311"').create({ [variable]: value }),
+    ).toThrow(variable);
+  });
+
+  it('requires a listen address when a public URL is set', () => {
+    expect(() => fixture('[events]\npublic_url = "https://hooks.example.com"').create()).toThrow(
+      'events.listen',
+    );
   });
 });
 

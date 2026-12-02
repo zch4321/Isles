@@ -23,6 +23,7 @@ import {
   useHarnessCapability,
   usePending,
   usePlatformName,
+  useEventSources,
   useTimers,
   useWorkspaceSettings,
 } from '@/api/queries';
@@ -40,8 +41,9 @@ import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
 import { channelLabel } from '@/lib/channels';
+import { eventSourceStatusLabels } from '@/lib/event-sources';
 import { ruleLabel, timerStatusLabels } from '@/lib/timers';
-import { agentDisplayStatus } from '@/lib/format';
+import { agentDisplayStatus, formatDateTime } from '@/lib/format';
 import { focusSection, type AgentFocus } from '@/lib/navigation';
 
 const props = defineProps<{
@@ -63,6 +65,10 @@ const pending = usePending();
 const timers = useTimers();
 const createdTimers = computed(() =>
   (timers.data.value?.timers ?? []).filter((timer) => timer.createdBy === props.agent.id),
+);
+const eventSources = useEventSources();
+const createdSources = computed(() =>
+  (eventSources.data.value?.sources ?? []).filter((source) => source.createdBy === props.agent.id),
 );
 const platformName = usePlatformName();
 const workspaceSettings = useWorkspaceSettings();
@@ -327,6 +333,27 @@ watch(
               <span class="shrink-0 text-ink-3">{{ timerStatusLabels[timer.status] }}</span>
             </span>
             <span class="break-all text-ink-3">{{ ruleLabel(timer) }}</span>
+          </li>
+        </ul>
+      </template>
+      <template v-if="createdSources.length">
+        <h4 class="text-xs font-medium">创建的事件源</h4>
+        <ul aria-label="创建的事件源" class="grid gap-1.5">
+          <li
+            v-for="source in createdSources"
+            :key="source.id"
+            data-testid="agent-event-source"
+            class="grid gap-0.5 rounded-lg border border-line bg-surface px-2.5 py-2 text-xs"
+          >
+            <span class="flex items-baseline gap-2">
+              <span class="min-w-0 flex-1 truncate font-medium">{{ source.name }}</span>
+              <span class="shrink-0 text-ink-3">{{ eventSourceStatusLabels[source.status] }}</span>
+            </span>
+            <span class="break-all text-ink-3">{{
+              source.lastReceivedAt
+                ? `最近接收 ${formatDateTime(source.lastReceivedAt)}`
+                : '尚未收到请求'
+            }}</span>
           </li>
         </ul>
       </template>

@@ -286,7 +286,7 @@ export class ChannelRepository extends Repository {
       .where(eq(channels.id, channel.id))
       .run();
     this.db.delete(channelMembers).where(eq(channelMembers.channelId, channel.id)).run();
-    this.store.timers.completeWhere('个人频道已关闭', { channelId: channel.id });
+    this.sourcesEnded('个人频道已关闭', { channelId: channel.id });
     this.store.event('group_deleted', { channelId: channel.id }, { paused: true });
   }
 
@@ -320,9 +320,15 @@ export class ChannelRepository extends Repository {
         .run();
       this.db.delete(attention).where(eq(attention.channelId, id)).run();
       this.store.deliveries.drop(eq(deliveries.channelId, id), '私聊已关闭。');
-      this.store.timers.completeWhere('私聊已关闭', { channelId: id });
+      this.sourcesEnded('私聊已关闭', { channelId: id });
       this.store.event('group_deleted', { channelId: id }, { paused: true });
     }
+  }
+
+  /** Timers complete and event sources disable once their target or creator is gone. */
+  private sourcesEnded(reason: string, scope: { channelId: string; creatorId?: string }) {
+    this.store.timers.completeWhere(reason, scope);
+    this.store.eventSources.disableWhere(reason, scope);
   }
 
   private existingAgents(ids: string[]) {
@@ -398,7 +404,7 @@ export class ChannelRepository extends Repository {
       this.db.delete(channelMembers).where(eq(channelMembers.channelId, id)).run();
       this.db.delete(attention).where(eq(attention.channelId, id)).run();
       this.store.deliveries.drop(eq(deliveries.channelId, id), '群聊已删除。');
-      this.store.timers.completeWhere('群聊已删除', { channelId: id });
+      this.sourcesEnded('群聊已删除', { channelId: id });
       this.store.event('group_deleted', { channelId: id }, { paused: true });
       return this.public(id);
     });
@@ -475,7 +481,7 @@ export class ChannelRepository extends Repository {
         .where(and(eq(channelMembers.channelId, id), eq(channelMembers.participantId, agentId)))
         .run();
       this.store.deliveries.dropForMember(id, agentId, 'Agent 已移出群聊。');
-      this.store.timers.completeWhere('创建者已离开该频道', { channelId: id, creatorId: agentId });
+      this.sourcesEnded('创建者已离开该频道', { channelId: id, creatorId: agentId });
       this.store.messages.system(
         id,
         `${this.actorName(actor)} 将 ${this.agentName(agentId)} 移出了群聊。`,

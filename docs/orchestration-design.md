@@ -174,7 +174,7 @@ Alice（角色：项目协调）── 一个 session
 - **消息内容**：
   - 消息头 `type` 取自 `X-GitHub-Event`、`X-Gitlab-Event` 或 `X-Isles-Event-Type`。
   - 文本请求体原样作为正文，JSON 请求体以紧凑 JSON 作为正文。
-  - 正文超过 16 KiB 时，完整载荷保存为共享目录下的 `.isles/events/<sourceId>/<channelId>-<seq>.json`，消息头附 `payload: "<绝对路径>"`，正文保留前 16 KiB 并以 `[truncated]` 结尾。
+  - 正文超过 16 KiB 时，完整载荷保存为共享目录下的 `.isles/events/<sourceId>/<时间戳>-<随机ID>.json`（文本请求体为 `.txt`），消息头附 `payload: "<绝对路径>"`，正文保留前 16 KiB 并以 `[truncated]` 结尾。
 - **接收地址**：事件请求由独立的监听端口处理，该端口只提供 `/hooks/*`。Admin 在配置中设置监听地址和对外地址（反向代理或隧道），见第 11.3 节。配置事件接收后，Agent 和 Admin 可以创建事件源。
 - 状态：`active`、`disabled`。已删除或停用的事件源返回 `404`。
 
@@ -318,7 +318,7 @@ apps/server/src/
 - `channels`：Isles 私聊以成员对作为唯一键，覆盖 Admin–Agent 与 Agent–Agent 两种；`kind` 增加 `self`。
 - `timers`：`id`、`participant_id`、`name`、`created_by`、`channel_id`、`body`、`mentions`、`schedule_kind`、`schedule`、`timezone`、`until`、`next_fire_at`、`last_fired_at`、`status`、时间戳。
 - `event_sources`：`id`、`participant_id`、`name`、`created_by`、`channel_id`、`token_hash`、`last_received_at`、`status`、时间戳。
-- 事件去重复用 `message_refs`（`channel_id`、`dedupe_key`）。
+- `event_receipts`：`source_id`、`dedupe_key`、`channel_id`、`seq`，主键为 `(source_id, dedupe_key)`，用于事件去重。`message_refs` 面向外部平台消息，不复用。
 
 ### 11.3 配置
 

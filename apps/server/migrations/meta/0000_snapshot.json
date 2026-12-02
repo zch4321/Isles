@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "b66e9a61-59a3-4a3b-bb36-99c69c5c9af7",
+  "id": "1b6f449e-4b61-41f0-b872-5faf0f277888",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "accounts": {
@@ -983,6 +983,199 @@
           "value": "(\"deliveries\".\"status\" <> 'in_flight' or (\"deliveries\".\"mode\" is not null and \"deliveries\".\"mode\" in ('turn', 'steer')))\n        and (\"deliveries\".\"status\" <> 'seen' or (\"deliveries\".\"mode\" is not null and \"deliveries\".\"mode\" in ('accepted', 'mcp')))"
         }
       }
+    },
+    "event_receipts": {
+      "name": "event_receipts",
+      "columns": {
+        "source_id": {
+          "name": "source_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "dedupe_key": {
+          "name": "dedupe_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "seq": {
+          "name": "seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "event_receipts_source_id_event_sources_id_fk": {
+          "name": "event_receipts_source_id_event_sources_id_fk",
+          "tableFrom": "event_receipts",
+          "tableTo": "event_sources",
+          "columnsFrom": ["source_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "event_receipts_channel_id_seq_messages_channel_id_seq_fk": {
+          "name": "event_receipts_channel_id_seq_messages_channel_id_seq_fk",
+          "tableFrom": "event_receipts",
+          "tableTo": "messages",
+          "columnsFrom": ["channel_id", "seq"],
+          "columnsTo": ["channel_id", "seq"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "event_receipts_source_id_dedupe_key_pk": {
+          "columns": ["source_id", "dedupe_key"],
+          "name": "event_receipts_source_id_dedupe_key_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "event_sources": {
+      "name": "event_sources",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_received_at": {
+          "name": "last_received_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "disabled_reason": {
+          "name": "disabled_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "event_sources_participant_id_unique": {
+          "name": "event_sources_participant_id_unique",
+          "columns": ["participant_id"],
+          "isUnique": true
+        },
+        "event_sources_channel": {
+          "name": "event_sources_channel",
+          "columns": ["channel_id"],
+          "isUnique": false
+        },
+        "event_sources_creator": {
+          "name": "event_sources_creator",
+          "columns": ["created_by"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "event_sources_participant_id_participants_id_fk": {
+          "name": "event_sources_participant_id_participants_id_fk",
+          "tableFrom": "event_sources",
+          "tableTo": "participants",
+          "columnsFrom": ["participant_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "event_sources_created_by_participants_id_fk": {
+          "name": "event_sources_created_by_participants_id_fk",
+          "tableFrom": "event_sources",
+          "tableTo": "participants",
+          "columnsFrom": ["created_by"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "event_sources_channel_id_channels_id_fk": {
+          "name": "event_sources_channel_id_channels_id_fk",
+          "tableFrom": "event_sources",
+          "tableTo": "channels",
+          "columnsFrom": ["channel_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
     },
     "events": {
       "name": "events",

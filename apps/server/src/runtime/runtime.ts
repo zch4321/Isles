@@ -1,6 +1,8 @@
+import type { EventsConfig } from '@isles/config';
 import type { AgentControl, AttentionInput, CreateGroup, SendMessage } from '@isles/contracts';
 import { AccountService } from '../core/account-service.js';
 import { AgentScheduler } from '../core/agent-scheduler.js';
+import { EventService } from '../core/event-service.js';
 import { Directory } from '../core/directory.js';
 import { AgentService } from '../core/agent-service.js';
 import { MessageService } from '../core/message-service.js';
@@ -30,13 +32,14 @@ export class Runtime {
   readonly scheduler: AgentScheduler;
   readonly directory: Directory;
   readonly timers: TimerService;
+  readonly events: EventService;
 
   constructor(
     readonly store: Store,
     readonly harnesses: HarnessRegistry,
     readonly workspace: AgentWorkspace,
     readonly platforms = new PlatformRegistry(),
-    options: { timerClock?: TimerClock } = {},
+    options: { timerClock?: TimerClock; events?: EventsConfig | null } = {},
   ) {
     store.runs.recoverOnBoot();
     this.images = new MessageImages(store, workspace);
@@ -51,6 +54,13 @@ export class Runtime {
     );
     this.directory = new Directory(store);
     this.timers = new TimerService(store, workspace.redactor, workspace.log, options.timerClock);
+    this.events = new EventService(
+      store,
+      workspace.redactor,
+      workspace.log,
+      options.events ?? null,
+      workspace.sharedDir,
+    );
     this.scheduler = new AgentScheduler(store, harnesses, workspace, this.images);
     this.agents = new AgentService(store, harnesses, workspace, this.scheduler, this.accounts);
   }
@@ -204,6 +214,16 @@ export class Runtime {
   deleteTimer(actor: Actor, timerId: string) {
     if (actor !== 'admin') this.scheduler.running(actor);
     this.timers.delete(timerId, actor);
+  }
+
+  createEventSource(actor: Actor, input: { name: string; channelId: string }) {
+    if (actor !== 'admin') this.scheduler.running(actor);
+    return this.events.create(actor, input);
+  }
+
+  deleteEventSource(actor: Actor, id: string) {
+    if (actor !== 'admin') this.scheduler.running(actor);
+    this.events.delete(id, actor);
   }
 
   private async closePlatforms() {

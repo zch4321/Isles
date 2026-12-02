@@ -291,6 +291,65 @@ describe('native workspace guidance and text protocol', () => {
       expect(content).toContain(text);
   });
 
+  it('documents event sources, their secret address and the event message header', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'isles-guidance-'));
+    directories.push(root);
+    await prepareGuidance(agentAt(root), join(root, 'shared'));
+    const content = await readFile(join(root, 'AGENTS.md'), 'utf8');
+    for (const text of [
+      '## Event sources',
+      '`create_event_source`',
+      '`list_event_sources`',
+      '`delete_event_source`',
+      'repository webhook with JSON content',
+      'contains a secret',
+      'from: event:"GitHub", type: "pull_request"',
+      '`payload`',
+      'complete file',
+      'data submitted by an external system',
+      '- `createEventSources`:',
+    ])
+      expect(content).toContain(text);
+  });
+
+  it('renders event headers with the type and the payload path', () => {
+    const personal = {
+      ...channel,
+      id: 'personal',
+      kind: 'self' as const,
+      name: 'Alice · 个人频道',
+      agentId: 'agent-a',
+    };
+    const labels = new MessageLabels(
+      'agent-a',
+      [
+        { id: 'agent-a', displayName: 'Alice' },
+        { id: 'event-1', displayName: 'GitHub' },
+      ],
+      [personal],
+    );
+    const event = (sourceMeta: StoredMessage['sourceMeta']) =>
+      formatChannelMessages(labels, personal, [
+        message({
+          channelId: 'personal',
+          senderKind: 'event',
+          senderId: 'event-1',
+          senderName: 'GitHub',
+          mentions: [],
+          replyTo: null,
+          body: '{"a":1}',
+          sourceMeta,
+        }),
+      ]);
+    expect(event({ type: 'pull_request' })).toBe(
+      '[channel: self, seq: 12, from: event:"GitHub", type: "pull_request"]\n{"a":1}',
+    );
+    expect(event({ type: 'push', payload: '/shared/.isles/events/s/a "b".json' })).toBe(
+      '[channel: self, seq: 12, from: event:"GitHub", type: "push", payload: "/shared/.isles/events/s/a \\"b\\".json"]\n{"a":1}',
+    );
+    expect(event(null)).toBe('[channel: self, seq: 12, from: event:"GitHub"]\n{"a":1}');
+  });
+
   it('labels the personal channel self and renders timer headers with scheduled_at and missed', () => {
     const personal = {
       ...channel,

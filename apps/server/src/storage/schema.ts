@@ -497,6 +497,54 @@ export const timers = sqliteTable(
   ],
 );
 
+export const eventSources = sqliteTable(
+  'event_sources',
+  {
+    id: text().primaryKey(),
+    participantId: text('participant_id')
+      .notNull()
+      .unique()
+      .references(() => participants.id),
+    name: text().notNull(),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => participants.id),
+    channelId: text('channel_id')
+      .notNull()
+      .references(() => channels.id),
+    tokenHash: text('token_hash').notNull(),
+    lastReceivedAt: text('last_received_at'),
+    status: text({ enum: ['active', 'disabled'] }).notNull(),
+    disabledReason: text('disabled_reason'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('event_sources_channel').on(t.channelId),
+    index('event_sources_creator').on(t.createdBy),
+  ],
+);
+
+/** Delivery IDs a source has already turned into a message. */
+export const eventReceipts = sqliteTable(
+  'event_receipts',
+  {
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => eventSources.id, { onDelete: 'cascade' }),
+    dedupeKey: text('dedupe_key').notNull(),
+    channelId: text('channel_id').notNull(),
+    seq: integer().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sourceId, t.dedupeKey] }),
+    foreignKey({
+      columns: [t.channelId, t.seq],
+      foreignColumns: [messages.channelId, messages.seq],
+    }),
+  ],
+);
+
 export const events = sqliteTable('events', {
   id: integer().primaryKey({ autoIncrement: true }),
   type: text({
@@ -513,6 +561,7 @@ export const events = sqliteTable('events', {
       'outbound',
       'admin_identity',
       'timer',
+      'event_source',
     ],
   }).notNull(),
   agentId: text('agent_id').references(() => agents.id),
@@ -541,5 +590,7 @@ export const schema = {
   runItems,
   questions,
   timers,
+  eventSources,
+  eventReceipts,
   events,
 };

@@ -201,6 +201,8 @@ describe('database baseline', () => {
         'channel_members',
         'channels',
         'deliveries',
+        'event_receipts',
+        'event_sources',
         'events',
         'external_identities',
         'image_assets',

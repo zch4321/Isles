@@ -3,7 +3,8 @@ import { HttpError, type Redactor } from '../errors.js';
 import type { Logger } from '../logging.js';
 import { isAdminDirect } from '../storage/channels.js';
 import { ADMIN_ID } from '../storage/schema.js';
-import type { Actor, ChannelRecord, Store, TimerRecord } from '../storage/store.js';
+import type { Actor, Store, TimerRecord } from '../storage/store.js';
+import { requireSourceTarget } from './source-target.js';
 import { advance, formatInZone, resolveRule, type RuleInput } from './timer-rules.js';
 
 /** setTimeout accepts at most 2^31 - 1 ms. */
@@ -97,21 +98,15 @@ export class TimerService {
     );
   }
 
-  private requireTarget(actor: Actor, channel: ChannelRecord) {
-    if (channel.platform !== 'isles') throw new HttpError(400, '定时可以发往 Isles 频道');
-    if (channel.deletedAt) throw new HttpError(409, '该频道已删除，请选择其他频道');
-    if (isAdminDirect(channel) && this.store.agents.get(channel.agentId!).lifecycle === 'deleted')
-      throw new HttpError(409, '该 Agent 已删除，请选择其他频道');
-    if (actor !== ADMIN_ID && !this.store.channels.isMember(channel.id, actor))
-      throw new HttpError(403, '只能为自己所在的频道创建定时');
-  }
-
   create(actor: Actor, input: TimerCreation) {
     const now = this.now();
     const rule = resolveRule(input, now);
     const timer = this.store.change(() => {
       const channel = this.store.channels.get(input.channelId);
-      this.requireTarget(actor, channel);
+      requireSourceTarget(this.store, actor, channel, {
+        external: '定时可以发往 Isles 频道',
+        member: '只能为自己所在的频道创建定时',
+      });
       const mentions = [...new Set(input.mentions ?? [])];
       if (mentions.some((id) => !this.store.channels.isMember(channel.id, id)))
         throw new HttpError(400, '只能 @ 该频道的成员');

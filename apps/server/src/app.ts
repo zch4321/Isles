@@ -11,6 +11,7 @@ import {
   createAgentsSchema,
   cliConfigurationUpdateSchema,
   createGroupSchema,
+  createEventSourceSchema,
   createTimerSchema,
   MAX_IMAGE_BYTES,
   platformIdSchema,
@@ -19,6 +20,7 @@ import {
   updateAgentSchema,
   resolveDeliverySchema,
   updateChannelSchema,
+  updateEventSourceSchema,
   updateTimerSchema,
   workspaceSettingsUpdateSchema,
   type HealthResponse,
@@ -34,6 +36,7 @@ import { HttpError, Redactor } from './errors.js';
 import { chatExportFormatter } from './chat/markdown.js';
 import { AccountConflictError } from './core/account-service.js';
 import type { TimerClock } from './core/timer-service.js';
+import { buildEventServer } from './events/http.js';
 import { defaultAdapters } from './harness/defaults.js';
 import { HarnessRegistry } from './harness/registry.js';
 import type { HarnessAdapter } from './harness/types.js';
@@ -107,7 +110,10 @@ export async function buildApp(options: AppOptions) {
           }),
         ],
       ),
-      { ...(options.timerClock && { timerClock: options.timerClock }) },
+      {
+        ...(options.timerClock && { timerClock: options.timerClock }),
+        events: options.config.current.events,
+      },
     );
   } catch (error) {
     database.sqlite.close();
@@ -169,8 +175,26 @@ export async function buildApp(options: AppOptions) {
     }
   });
 
+  // The webhook listener runs on its own port and starts with the app.
+  const eventConfig = options.config.current.events;
+  const eventServer = eventConfig
+    ? buildEventServer(runtime.events, app.log.child({ module: 'events' }))
+    : null;
+  /** The bound webhook address, for a port assigned by the system. */
+  app.decorate('eventsAddress', () => {
+    const address = eventServer?.server.address();
+    return address && typeof address !== 'string'
+      ? { host: address.address, port: address.port }
+      : null;
+  });
+  if (eventServer && eventConfig)
+    app.addHook('onReady', async () => {
+      await eventServer.listen({ host: eventConfig.host, port: eventConfig.port });
+    });
+
   app.addHook('onClose', async () => {
     try {
+      await eventServer?.close();
       database.sqlite.close();
     } finally {
       releaseDataLock();
@@ -458,6 +482,36 @@ export async function buildApp(options: AppOptions) {
     runtime.deleteTimer(ADMIN_PARTICIPANT_ID, request.params.id);
     return reply.code(204).send();
   });
+  const publicEventSource = (record: ReturnType<Store['eventSources']['get']>) =>
+    store.eventSources.public(record);
+  app.get('/api/event-sources', () => ({
+    enabled: runtime.events.enabled,
+    publicUrl: runtime.events.config?.publicUrl ?? null,
+    sources: store.eventSources.list().map(publicEventSource),
+  }));
+  app.post('/api/event-sources', (request, reply) => {
+    const { source, url } = runtime.createEventSource(
+      ADMIN_PARTICIPANT_ID,
+      createEventSourceSchema.parse(request.body),
+    );
+    return reply.code(201).send({ ...publicEventSource(source), url });
+  });
+  app.patch<{ Params: { id: string } }>('/api/event-sources/:id', (request) =>
+    publicEventSource(
+      runtime.events.setStatus(
+        request.params.id,
+        updateEventSourceSchema.parse(request.body).status,
+      ),
+    ),
+  );
+  app.post<{ Params: { id: string } }>('/api/event-sources/:id/rotate', (request) => {
+    const { source, url } = runtime.events.rotate(request.params.id);
+    return { ...publicEventSource(source), url };
+  });
+  app.delete<{ Params: { id: string } }>('/api/event-sources/:id', (request, reply) => {
+    runtime.deleteEventSource(ADMIN_PARTICIPANT_ID, request.params.id);
+    return reply.code(204).send();
+  });
   const pageSchema = z
     .object({
       after: z.coerce.number().int().min(0).optional(),
@@ -604,6 +658,7 @@ export async function buildApp(options: AppOptions) {
 
 declare module 'fastify' {
   interface FastifyInstance {
+    eventsAddress(): { host: string; port: number } | null;
     isles: Pick<Runtime, 'messages' | 'accounts' | 'outbound' | 'platforms'> & {
       runtime: Runtime;
       store: Store;

@@ -128,6 +128,8 @@ export function formatChannelMessages(
     if (message.sourceMeta?.scheduledAt)
       fields.push(`scheduled_at: ${quote(message.sourceMeta.scheduledAt)}`);
     if (message.sourceMeta?.missed) fields.push(`missed: ${message.sourceMeta.missed}`);
+    if (message.sourceMeta?.type) fields.push(`type: ${quote(message.sourceMeta.type)}`);
+    if (message.sourceMeta?.payload) fields.push(`payload: ${quote(message.sourceMeta.payload)}`);
     if (message.replyTo !== null) fields.push(`reply_to: ${message.replyTo}`);
     if (message.mentions.length)
       fields.push(`mentions: ${message.mentions.map((id) => labels.participant(id)).join('|')}`);

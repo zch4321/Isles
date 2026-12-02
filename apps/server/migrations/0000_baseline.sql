@@ -154,6 +154,36 @@ CREATE TABLE `deliveries` (
 CREATE INDEX `deliveries_queue` ON `deliveries` (`agent_id`,`status`);--> statement-breakpoint
 CREATE INDEX `deliveries_run` ON `deliveries` (`run_id`);--> statement-breakpoint
 CREATE INDEX `deliveries_steer` ON `deliveries` (`steer_id`);--> statement-breakpoint
+CREATE TABLE `event_receipts` (
+	`source_id` text NOT NULL,
+	`dedupe_key` text NOT NULL,
+	`channel_id` text NOT NULL,
+	`seq` integer NOT NULL,
+	PRIMARY KEY(`source_id`, `dedupe_key`),
+	FOREIGN KEY (`source_id`) REFERENCES `event_sources`(`id`) ON UPDATE no action ON DELETE cascade,
+	FOREIGN KEY (`channel_id`,`seq`) REFERENCES `messages`(`channel_id`,`seq`) ON UPDATE no action ON DELETE no action
+);
+--> statement-breakpoint
+CREATE TABLE `event_sources` (
+	`id` text PRIMARY KEY NOT NULL,
+	`participant_id` text NOT NULL,
+	`name` text NOT NULL,
+	`created_by` text NOT NULL,
+	`channel_id` text NOT NULL,
+	`token_hash` text NOT NULL,
+	`last_received_at` text,
+	`status` text NOT NULL,
+	`disabled_reason` text,
+	`created_at` text NOT NULL,
+	`updated_at` text NOT NULL,
+	FOREIGN KEY (`participant_id`) REFERENCES `participants`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`created_by`) REFERENCES `participants`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`channel_id`) REFERENCES `channels`(`id`) ON UPDATE no action ON DELETE no action
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `event_sources_participant_id_unique` ON `event_sources` (`participant_id`);--> statement-breakpoint
+CREATE INDEX `event_sources_channel` ON `event_sources` (`channel_id`);--> statement-breakpoint
+CREATE INDEX `event_sources_creator` ON `event_sources` (`created_by`);--> statement-breakpoint
 CREATE TABLE `events` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`type` text NOT NULL,

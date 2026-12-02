@@ -427,3 +427,16 @@ export function parseMessageText(
   result.channels = [...channels.values()];
   return result;
 }
+
+/** A port that was free a moment ago, for config values that cannot be zero. */
+export async function freePort(): Promise<number> {
+  const { createServer } = await import('node:net');
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => resolve(port));
+    });
+  });
+}

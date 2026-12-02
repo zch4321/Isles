@@ -583,6 +583,8 @@ export class AgentRepository extends Repository {
       this.store.channels.closeSelf(id);
       this.store.timers.removeForCreator(id);
       this.store.timers.completeWhere('Agent 已删除', { channelId: agent.channelId });
+      this.store.eventSources.removeForCreator(id);
+      this.store.eventSources.disableWhere('Agent 已删除', { channelId: agent.channelId });
       this.store.event('agent', { agentId: id }, update);
       for (const channel of joined) {
         if (channel.platform === 'isles' && channel.kind === 'group')

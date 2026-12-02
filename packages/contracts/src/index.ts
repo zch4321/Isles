@@ -354,6 +354,10 @@ export const readSummarySchema = z.object({
 export const sourceMetaSchema = z.object({
   scheduledAt: z.string().optional(),
   missed: z.number().int().positive().optional(),
+  /** Event kind from the sender's headers, such as pull_request. */
+  type: z.string().optional(),
+  /** Absolute path of the full payload when the body was truncated. */
+  payload: z.string().optional(),
 });
 export const messageSchema = messageRefSchema.extend({
   senderId: participantIdSchema,
@@ -562,6 +566,33 @@ export const createTimerSchema = timerRuleSchema
   })
   .strict();
 export const updateTimerSchema = z.object({ status: z.enum(['active', 'paused']) }).strict();
+
+export const eventSourceStatusSchema = z.enum(['active', 'disabled']);
+export const eventSourceSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  /** Admin or the Agent that created the event source. */
+  createdBy: participantIdSchema,
+  createdByName: z.string(),
+  channelId: z.string().uuid(),
+  status: eventSourceStatusSchema,
+  disabledReason: z.string().nullable(),
+  lastReceivedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+/** `url` is only present in the response that creates or rotates the token. */
+export const eventSourceWithUrlSchema = eventSourceSchema.extend({ url: z.string() });
+export const eventSourceListSchema = z.object({
+  enabled: z.boolean(),
+  publicUrl: z.string().nullable(),
+  sources: z.array(eventSourceSchema),
+});
+export const eventSourceNameSchema = z.string().trim().min(1).max(80);
+export const createEventSourceSchema = z
+  .object({ name: eventSourceNameSchema, channelId: z.string().uuid() })
+  .strict();
+export const updateEventSourceSchema = z.object({ status: eventSourceStatusSchema }).strict();
 export const eventSchema = z.object({
   id: z.number().int(),
   type: z.enum([
@@ -577,6 +608,7 @@ export const eventSchema = z.object({
     'outbound',
     'admin_identity',
     'timer',
+    'event_source',
   ]),
   agentId: z.string().uuid().nullable(),
   channelId: z.string().uuid().nullable(),
@@ -588,6 +620,7 @@ export const eventSchema = z.object({
     questionId: z.string().uuid().optional(),
     identityId: z.string().uuid().optional(),
     timerId: z.string().uuid().optional(),
+    eventSourceId: z.string().uuid().optional(),
   }),
   createdAt: z.string(),
 });
@@ -624,6 +657,11 @@ export type TimerStatus = z.infer<typeof timerStatusSchema>;
 export type TimerScheduleKind = z.infer<typeof timerScheduleKindSchema>;
 export type CreateTimer = z.input<typeof createTimerSchema>;
 export type UpdateTimer = z.infer<typeof updateTimerSchema>;
+export type EventSource = z.infer<typeof eventSourceSchema>;
+export type EventSourceWithUrl = z.infer<typeof eventSourceWithUrlSchema>;
+export type EventSourceList = z.infer<typeof eventSourceListSchema>;
+export type CreateEventSource = z.input<typeof createEventSourceSchema>;
+export type UpdateEventSource = z.infer<typeof updateEventSourceSchema>;
 export type ReadSummary = z.infer<typeof readSummarySchema>;
 export type Attention = z.infer<typeof attentionSchema>;
 export type AttentionInput = z.infer<typeof attentionInputSchema>;

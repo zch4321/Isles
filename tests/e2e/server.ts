@@ -182,6 +182,13 @@ app.post<{
   const { timer } = app.isles.runtime.createTimer(params.id, body);
   return { timerId: timer.id };
 });
+app.post<{
+  Params: { id: string };
+  Body: Parameters<typeof app.isles.runtime.createEventSource>[1];
+}>('/api/__test/agents/:id/event-sources', ({ params, body }) => {
+  const { source } = app.isles.runtime.createEventSource(params.id, body);
+  return { sourceId: source.id };
+});
 const backgroundScenarios = new Map<string, () => void>();
 app.post<{ Params: { id: string } }>(
   '/api/__test/agents/:id/background/finish',

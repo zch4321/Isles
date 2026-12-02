@@ -125,6 +125,9 @@ export function chatExportFormatter(timeZone: string, imageOrigin = 'http://127.
           `定时：${inline(message.sourceMeta.scheduledAt)}${message.sourceMeta.missed ? `（合并错过的 ${message.sourceMeta.missed} 次）` : ''}`,
           '',
         );
+      if (message.sourceMeta?.type) lines.push(`事件类型：${inline(message.sourceMeta.type)}`, '');
+      if (message.sourceMeta?.payload)
+        lines.push(`完整载荷：${inline(message.sourceMeta.payload)}`, '');
       if (message.mentions.length)
         lines.push(
           `提及：${message.mentions.map((id) => `@${inline(labels.get(id) ?? '未知参与者')}`).join('、')}`,

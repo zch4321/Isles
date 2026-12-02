@@ -12,6 +12,7 @@ import {
   fetchAttention,
   fetchChannelDetail,
   fetchChannels,
+  fetchEventSources,
   fetchHarnesses,
   fetchPending,
   fetchPlatforms,
@@ -112,6 +113,8 @@ export function useAccounts(agentId?: MaybeRefOrGetter<string>) {
 
 export const useAdminIdentities = () =>
   useQuery({ queryKey: ['admin_identities'], queryFn: fetchAdminIdentities });
+export const useEventSources = () =>
+  useQuery({ queryKey: ['event_sources'], queryFn: fetchEventSources });
 export const useTimers = () => useQuery({ queryKey: ['timers'], queryFn: fetchTimers });
 export const useAttention = () => useQuery({ queryKey: ['attention'], queryFn: fetchAttention });
 export const usePending = () => useQuery({ queryKey: ['pending'], queryFn: fetchPending });
@@ -184,5 +187,6 @@ export const invalidateAll = (client: QueryClient) =>
       'admin_identities',
       'platforms',
       'timers',
+      'event_sources',
     ].map((key) => client.invalidateQueries({ queryKey: [key] })),
   );

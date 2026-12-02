@@ -44,6 +44,23 @@ const telegramBaseUrlSchema = z.string().refine(
     message: '请输入 HTTPS API 基础地址；本机调试可使用 localhost、127.0.0.1 或 [::1] 的 HTTP 地址',
   },
 );
+const eventsListenSchema = z.string().refine((value) => parseListen(value) !== null, {
+  message: '请输入 host:port，例如 127.0.0.1:4311 或 [::1]:4311',
+});
+const eventsPublicUrlSchema = z.string().refine(
+  (value) => {
+    const text = value.trim();
+    const url = URL.parse(text);
+    return (
+      /^https?:\/\/[^/\\]/i.test(text) &&
+      Boolean(url?.hostname) &&
+      !url?.username &&
+      !url?.password &&
+      !/[?#]/.test(text)
+    );
+  },
+  { message: '请输入 http(s) 地址，不含查询串与片段，例如 https://hooks.example.com' },
+);
 const telegramProxySchema = z
   .string()
   .refine(
@@ -120,6 +137,12 @@ const fileSchema = z.strictObject({
         .optional(),
     })
     .optional(),
+  events: z
+    .strictObject({
+      listen: eventsListenSchema.optional(),
+      public_url: eventsPublicUrlSchema.optional(),
+    })
+    .optional(),
   dev: z.strictObject({ port: portSchema.optional() }).optional(),
 });
 const environmentSchema = z.object({
@@ -151,6 +174,8 @@ const environmentSchema = z.object({
   DSH_HOME: pathSchema.optional(),
   ISLES_TELEGRAM_API_BASE_URL: telegramBaseUrlSchema.optional(),
   ISLES_TELEGRAM_PROXY: telegramProxySchema.optional(),
+  ISLES_EVENTS_LISTEN: eventsListenSchema.optional(),
+  ISLES_EVENTS_PUBLIC_URL: eventsPublicUrlSchema.optional(),
 });
 
 const defaultToml = `# Isles configuration. Paths are relative to this file's directory.
@@ -191,6 +216,11 @@ level = "info"
 # api_base_url = "https://api.telegram.org"
 # proxy = "http://127.0.0.1:7890"
 
+# Event sources receive HTTP webhooks on their own port.
+# [events]
+# listen = "127.0.0.1:4311"
+# public_url = "https://hooks.example.com"
+
 [dev]
 port = 5173
 `;
@@ -210,6 +240,15 @@ export interface AppConfig {
   readonly logLevel: LogLevel;
   readonly cli: Readonly<Record<CliHarness, CliPaths>>;
   readonly platforms: Readonly<{ telegram: TelegramConfig }>;
+  /** Null leaves event reception off. */
+  readonly events: EventsConfig | null;
+}
+
+export interface EventsConfig {
+  readonly host: string;
+  readonly port: number;
+  /** The address external systems call, without a trailing slash. */
+  readonly publicUrl: string;
 }
 
 export interface TelegramConfig {
@@ -245,6 +284,15 @@ export class ConfigurationError extends Error {
     super(`Invalid Isles configuration at "${configFilePath}": ${details}`);
     this.name = 'ConfigurationError';
   }
+}
+
+/** Splits `host:port`; IPv6 hosts are bracketed. */
+function parseListen(value: string): { host: string; port: number } | null {
+  const match = /^(\[[0-9a-fA-F:.]+\]|[^\s:/\\[\]]+):(\d{1,5})$/.exec(value.trim());
+  if (!match) return null;
+  const port = Number(match[2]);
+  if (port < 1 || port > 65_535) return null;
+  return { host: match[1]!.replace(/^\[|\]$/g, ''), port };
 }
 
 function describeValidation(error: z.ZodError): string {
@@ -320,6 +368,14 @@ export class ConfigManager {
     );
     const proxy =
       (env.ISLES_TELEGRAM_PROXY ?? telegram?.proxy)?.trim() ?? ambientProxy(apiBase, environment);
+    const listen = env.ISLES_EVENTS_LISTEN ?? file.events?.listen;
+    const publicUrl = env.ISLES_EVENTS_PUBLIC_URL ?? file.events?.public_url;
+    if (listen === undefined && publicUrl !== undefined)
+      throw this.configurationError(
+        configFilePath,
+        'events.listen: 请先设置事件监听地址 host:port',
+      );
+    const events = listen === undefined ? null : parseListen(listen)!;
     const base = dirname(configFilePath);
     const workspaceDir = this.resolvePath(file.paths?.workspace_dir ?? 'workspace', base);
     const cli = {} as Record<CliHarness, CliPaths>;
@@ -369,6 +425,16 @@ export class ConfigManager {
       logDir: this.resolvePath(file.paths?.log_dir ?? 'logs', base),
       logLevel: env.ISLES_LOG_LEVEL ?? file.log?.level ?? 'info',
       cli: Object.freeze(cli),
+      events:
+        events === null
+          ? null
+          : Object.freeze({
+              ...events,
+              publicUrl: (
+                publicUrl?.trim() ??
+                `http://${events.host.includes(':') ? `[${events.host}]` : events.host}:${events.port}`
+              ).replace(/\/+$/, ''),
+            }),
       platforms: Object.freeze({
         telegram: Object.freeze({
           apiBaseUrl: apiBase.href.replace(/\/+$/, ''),
