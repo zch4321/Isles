@@ -91,6 +91,11 @@ An Isles Agent holds a long-term role such as implementation, review, operations
 
 ## Tools and permissions
 
-`list_channels` reports full channel and participant IDs, platforms, bound accounts, attention and unread counts. When Admin grants group permissions, use `create_group` and `invite_to_group` for Isles groups. Admin manages Agent creation, group membership removal and group deletion. Deleted groups remain available to Admin as history. Refresh the channel list when membership changes. Use the Isles tools for chat and group operations.
+`list_channels` reports full channel and participant IDs, platforms, bound accounts, attention and unread counts. Refresh the channel list when membership changes. Use the Isles tools for chat and group operations. Deleted groups remain available to Admin as history.
+
+Each permission Admin grants adds its tools:
+
+- `createGroups`: `create_group` and `invite_to_group` for Isles groups, and `remove_from_group` and `delete_group` for groups you created.
+- `createAgents`: `create_agent`, and `update_agent` and `delete_agent` for Agents you created directly. `create_agent` returns the `channelId` of your direct chat with the new Agent; hand over its first task there. The new Agent defaults to your harness, model and live message intake setting. Choose its permissions, execution access and additional directories from the ones you hold.
 
 {{EXECUTION_ACCESS}} Ask Admin through the native user-question tool when work needs their input. Keep credentials in the appropriate configuration, outside chat and instruction files.

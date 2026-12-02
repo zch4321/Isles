@@ -148,6 +148,9 @@ export const updateAgent = (id: string, input: UpdateAgent) =>
 export const deleteAgent = (id: string) => api(`/agents/${id}`, agentSchema, undefined, 'DELETE');
 export const controlAgent = (id: string, action: 'stop' | 'resume') =>
   api(`/agents/${id}/${action}`, agentSchema, {});
+/** Applies the control to the Agent and all Agents it created, directly or through others. */
+export const controlAgentTree = (id: string, action: 'stop' | 'resume') =>
+  api(`/agents/${id}/${action}?subtree=true`, z.object({ agents: z.array(agentSchema) }), {});
 export const newAgentSession = (id: string) => api(`/agents/${id}/new-session`, agentSchema, {});
 export const answerQuestion = (agentId: string, questionId: string, answer: QuestionAnswer) =>
   api(

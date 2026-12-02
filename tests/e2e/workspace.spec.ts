@@ -290,7 +290,7 @@ test('switches registered harness catalogs and cached selections without applyin
     count: 1,
     model: 'semantic-model',
     reasoningEffort: 'medium',
-    canCreateGroups: false,
+    permissions: { createGroups: false, createAgents: false, createEventSources: false },
     steerEnabled: false,
     dangerFullAccess: false,
   });
@@ -654,10 +654,10 @@ test('runs a group discussion with mentions, pause and member management', async
   await expect(members).toHaveCount(3);
   await expect(inspector.getByText('Admin', { exact: true })).toBeVisible();
   await inspector.getByRole('button', { name: '查看 第二个 Agent-1 的详情' }).click();
-  const permission = inspector.getByRole('switch', { name: '允许拉群' });
-  await expect(permission).toHaveAttribute('aria-checked', 'false');
+  const permission = inspector.getByRole('checkbox', { name: '建群与管理自己建的群' });
+  await expect(permission).not.toBeChecked();
   await permission.click();
-  await expect(permission).toHaveAttribute('aria-checked', 'true');
+  await expect(permission).toBeChecked();
   await inspector.getByRole('button', { name: '返回群聊详情' }).click();
   await page.screenshot({ path: testInfo.outputPath('group-desktop.png'), fullPage: true });
   await inspector.getByRole('button', { name: '将 第二个 Agent-1 移出群聊' }).click();
@@ -752,7 +752,7 @@ test('edits an Agent without resetting its effort or changing its native convers
   await dialog.getByLabel('模型', { exact: true }).selectOption('test-model-2');
   await expect(dialog.getByLabel('推理等级')).toHaveValue('max');
   await dialog.getByLabel('推理等级').selectOption('high');
-  await dialog.getByRole('switch', { name: '允许拉群', exact: true }).click();
+  await dialog.getByRole('checkbox', { name: '建群与管理自己建的群', exact: true }).click();
   const [edit] = await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -767,7 +767,7 @@ test('edits an Agent without resetting its effort or changing its native convers
     name: '改名后的 Agent',
     model: 'test-model-2',
     reasoningEffort: 'high',
-    canCreateGroups: true,
+    permissions: { createGroups: true },
     threadId: original.threadId,
     workspace: original.workspace,
     channelId: original.channelId,
@@ -775,8 +775,8 @@ test('edits an Agent without resetting its effort or changing its native convers
   await expect(dialog).not.toBeVisible();
   await expect(page.getByTestId('inspector')).toContainText('test-model-2 · high');
   await expect(
-    page.getByTestId('inspector').getByRole('switch', { name: '允许拉群' }),
-  ).toHaveAttribute('aria-checked', 'true');
+    page.getByTestId('inspector').getByRole('checkbox', { name: '建群与管理自己建的群' }),
+  ).toBeChecked();
   await page.reload();
   await expect(page.getByRole('heading', { name: '改名后的 Agent', level: 1 })).toBeVisible();
   await expect(page.locator('[data-sender="agent"]').last()).toContainText(
@@ -788,10 +788,7 @@ test('edits an Agent without resetting its effort or changing its native convers
   await expect(dialog.getByLabel('名称')).toHaveValue('改名后的 Agent');
   await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('test-model-2');
   await expect(dialog.getByLabel('推理等级')).toHaveValue('high');
-  await expect(dialog.getByRole('switch', { name: '允许拉群' })).toHaveAttribute(
-    'aria-checked',
-    'true',
-  );
+  await expect(dialog.getByRole('checkbox', { name: '建群与管理自己建的群' })).toBeChecked();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await noHorizontalScroll(page)).toBe(false);
   await page.screenshot({
@@ -826,7 +823,7 @@ test('can edit name and permission when the model catalog is unavailable', async
   await expect(dialog.getByLabel('模型', { exact: true })).toBeDisabled();
   await expect(dialog.getByLabel('推理等级')).toHaveValue('max');
   await dialog.getByLabel('名称').fill('离线改名 Agent');
-  await dialog.getByRole('switch', { name: '允许拉群' }).click();
+  await dialog.getByRole('checkbox', { name: '建群与管理自己建的群' }).click();
   const [response] = await Promise.all([
     page.waitForResponse(
       (response) =>
@@ -837,7 +834,7 @@ test('can edit name and permission when the model catalog is unavailable', async
   ]);
   expect(response.request().postDataJSON()).toEqual({
     name: '离线改名 Agent',
-    canCreateGroups: true,
+    permissions: { createGroups: true, createAgents: false, createEventSources: false },
   });
   expect(response.status()).toBe(200);
   expect(await response.json()).toMatchObject({

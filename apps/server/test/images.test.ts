@@ -37,7 +37,7 @@ async function fixture() {
       harness: 'codex',
       model: 'test',
       reasoningEffort: 'high',
-      canCreateGroups: false,
+      permissions: { createGroups: false },
       nativeHome: directory,
       workspacePaths,
     });

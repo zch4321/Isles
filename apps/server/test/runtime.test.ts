@@ -39,13 +39,13 @@ async function fixture(catalog: HarnessCatalog = testCatalog) {
   };
   const app = await open();
   cleanups.push(() => app.close());
-  const create = async (name = '测试 Agent', canCreateGroups = false) => {
+  const create = async (name = '测试 Agent', createGroups = false) => {
     const result = await app.isles.runtime.agents.createAgent({
       harness: 'codex',
       name,
       model: 'test-model',
       reasoningEffort: 'max',
-      canCreateGroups,
+      permissions: { createGroups },
     });
     await expect.poll(() => app.isles.store.agents.public(result.id).onlineStatus).toBe('idle');
     return app.isles.store.agents.public(result.id);
@@ -75,7 +75,7 @@ describe('durable runtime with simulated Codex', () => {
       name: 'After',
       model: agent.model,
       reasoningEffort: agent.reasoningEffort,
-      canCreateGroups: agent.canCreateGroups,
+      permissions: agent.permissions,
       workspace: agent.workspace,
       threadId: agent.threadId,
     });
@@ -215,7 +215,7 @@ describe('durable runtime with simulated Codex', () => {
       { name: '' },
       { status: 'ready' },
       { model: 'missing', name: 'Bad rename' },
-      { reasoningEffort: 'unsupported', canCreateGroups: true },
+      { reasoningEffort: 'unsupported', permissions: { createGroups: true } },
     ]) {
       const response = await app.inject({
         method: 'PATCH',
@@ -229,12 +229,12 @@ describe('durable runtime with simulated Codex', () => {
     const changed = await app.isles.runtime.agents.updateAgent(agent.id, {
       name: 'Stopped rename',
       reasoningEffort: 'high',
-      canCreateGroups: true,
+      permissions: { createGroups: true },
     });
     expect(changed).toMatchObject({
       name: 'Stopped rename',
       reasoningEffort: 'high',
-      canCreateGroups: true,
+      permissions: { createGroups: true },
       control: 'stopped',
       threadId: agent.threadId,
       workspace: agent.workspace,
@@ -259,13 +259,13 @@ describe('durable runtime with simulated Codex', () => {
     unavailable = true;
     const edited = await app.isles.runtime.agents.updateAgent(agent.id, {
       name: 'Offline rename',
-      canCreateGroups: true,
+      permissions: { createGroups: true },
       model: agent.model,
       reasoningEffort: agent.reasoningEffort,
     });
     expect(edited).toMatchObject({
       name: 'Offline rename',
-      canCreateGroups: true,
+      permissions: { createGroups: true },
       model: agent.model,
       reasoningEffort: agent.reasoningEffort,
     });
@@ -1517,9 +1517,13 @@ describe('durable runtime with simulated Codex', () => {
     let response = await app.inject({
       method: 'PATCH',
       url: `/api/agents/${agent.id}`,
-      payload: { canCreateGroups: true },
+      payload: { permissions: { createGroups: true } },
     });
-    expect(response.json<{ canCreateGroups: boolean }>().canCreateGroups).toBe(true);
+    expect(response.json<{ permissions: { createGroups: boolean } }>().permissions).toEqual({
+      createGroups: true,
+      createAgents: false,
+      createEventSources: false,
+    });
     // The idle native process restarts on the same thread to reload its tool list.
     await expect
       .poll(() => harness.clients.filter((c) => c.agent.id === agent.id).length)
@@ -1551,7 +1555,7 @@ describe('durable runtime with simulated Codex', () => {
     response = await app.inject({
       method: 'PATCH',
       url: `/api/agents/${agent.id}`,
-      payload: { canCreateGroups: false },
+      payload: { permissions: { createGroups: false } },
     });
     expect(response.statusCode).toBe(200);
     // Revocation applies at once, even to a connection that listed the tools earlier.

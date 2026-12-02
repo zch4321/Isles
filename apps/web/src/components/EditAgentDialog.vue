@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
+import AgentPermissionsField from './AgentPermissionsField.vue';
 import ExecutionAccessSetting from './ExecutionAccessSetting.vue';
 import WorkspacePathEditor from './WorkspacePathEditor.vue';
 
@@ -36,7 +37,7 @@ const form = ref({
   instructions: '',
   model: '',
   reasoningEffort: '',
-  canCreateGroups: false,
+  permissions: { createGroups: false, createAgents: false, createEventSources: false },
   steerEnabled: false,
   dangerFullAccess: false,
   workspacePaths: [] as string[],
@@ -63,8 +64,8 @@ const changes = computed<UpdateAgent>(() => {
   if (form.value.model !== props.agent.model) result.model = form.value.model;
   if (form.value.reasoningEffort !== props.agent.reasoningEffort)
     result.reasoningEffort = form.value.reasoningEffort;
-  if (form.value.canCreateGroups !== props.agent.canCreateGroups)
-    result.canCreateGroups = form.value.canCreateGroups;
+  if (JSON.stringify(form.value.permissions) !== JSON.stringify(props.agent.permissions))
+    result.permissions = form.value.permissions;
   if (form.value.steerEnabled !== props.agent.steerEnabled)
     result.steerEnabled = form.value.steerEnabled;
   if (form.value.dangerFullAccess !== props.agent.dangerFullAccess)
@@ -92,7 +93,7 @@ watch(
       instructions: props.agent.instructions,
       model: props.agent.model,
       reasoningEffort: props.agent.reasoningEffort,
-      canCreateGroups: props.agent.canCreateGroups,
+      permissions: { ...props.agent.permissions },
       steerEnabled: props.agent.steerEnabled,
       dangerFullAccess: props.agent.dangerFullAccess,
       workspacePaths: [...props.agent.workspacePaths],
@@ -257,19 +258,11 @@ function focusName(event: Event) {
         <p class="-mt-2 text-xs leading-relaxed text-muted-foreground">
           这里是此 Agent 的完整额外目录列表，可直接增删。当前原生活动结束后应用修改。
         </p>
-        <div class="flex items-start gap-3 rounded-md border px-3 py-2.5">
-          <div class="min-w-0 flex-1">
-            <p id="edit-agent-groups" class="text-[13px] font-medium">允许拉群</p>
-            <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-              可以创建群聊并邀请已有 Agent。
-            </p>
-          </div>
-          <Switch
-            v-model="form.canCreateGroups"
-            aria-labelledby="edit-agent-groups"
-            :disabled="save.isPending.value"
-          />
-        </div>
+        <AgentPermissionsField
+          id="edit-agent-permissions"
+          v-model="form.permissions"
+          :disabled="save.isPending.value"
+        />
         <div class="flex items-start gap-3 rounded-md border px-3 py-2.5">
           <div class="min-w-0 flex-1">
             <p id="edit-agent-steer" class="text-[13px] font-medium">忙碌时实时接收（steer）</p>

@@ -27,7 +27,7 @@ async function fixture(steerEnabled?: boolean) {
     name: 'Steer agent',
     model: 'test-model',
     reasoningEffort: 'high',
-    canCreateGroups: false,
+    permissions: { createGroups: false },
     nativeHome: 'test-native-home',
     ...(steerEnabled === undefined ? {} : { steerEnabled }),
   };
@@ -308,7 +308,7 @@ describe('steer delivery storage', () => {
       name: 'Other',
       model: 'test-model',
       reasoningEffort: 'high',
-      canCreateGroups: false,
+      permissions: { createGroups: false },
       steerEnabled: true,
       nativeHome: 'test-native-home',
     });

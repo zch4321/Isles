@@ -21,7 +21,7 @@ async function contextFixture(page: Page) {
       workspace: '/isles/agents/context/workspace',
       workspacePaths: [],
       threadId: 'session-before',
-      canCreateGroups: false,
+      permissions: { createGroups: false, createAgents: false, createEventSources: false },
       steerEnabled: false,
       dangerFullAccess: false,
       lifecycle: 'active',

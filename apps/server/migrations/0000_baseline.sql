@@ -42,7 +42,7 @@ CREATE TABLE `agents` (
 	`native_home` text NOT NULL,
 	`thread_id` text,
 	`thread_creation_attempted` integer DEFAULT false NOT NULL,
-	`can_create_groups` integer DEFAULT false NOT NULL,
+	`permissions` text DEFAULT '{"createGroups":false,"createAgents":false,"createEventSources":false}' NOT NULL,
 	`steer_enabled` integer DEFAULT false NOT NULL,
 	`danger_full_access` integer DEFAULT false NOT NULL,
 	`lifecycle` text NOT NULL,

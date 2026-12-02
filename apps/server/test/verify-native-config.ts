@@ -260,7 +260,7 @@ try {
       name: editedName,
       model: alternate.model,
       reasoningEffort: editedEffort,
-      canCreateGroups: true,
+      permissions: { createGroups: true },
     },
   });
   assert.equal(editedResponse.statusCode, 200);
@@ -278,7 +278,7 @@ try {
   const edited = app.isles.store.agents.public(reader.id);
   assert.equal(edited.threadId, beforeEdit.threadId);
   assert.equal(edited.workspace, beforeEdit.workspace);
-  assert.equal(edited.canCreateGroups, true);
+  assert.equal(edited.permissions.createGroups, true);
   assert.ok(
     (await readFile(join(reader.workspace, 'AGENTS.md'), 'utf8')).includes(
       `Agent name: ${JSON.stringify(editedName)}`,

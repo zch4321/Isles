@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue';
 import { createAgents, fetchHarnesses, fetchHarnessStatus, fetchModels } from '@/api/isles';
 import { invalidateAll } from '@/api/queries';
 import HarnessPathSettings from '@/components/HarnessPathSettings.vue';
+import AgentPermissionsField from './AgentPermissionsField.vue';
 import ExecutionAccessSetting from './ExecutionAccessSetting.vue';
 import WorkspacePathEditor from './WorkspacePathEditor.vue';
 import { Button } from '@/components/ui/button';
@@ -34,7 +35,7 @@ const form = ref({
   instructions: '',
   model: '',
   reasoningEffort: '',
-  canCreateGroups: false,
+  permissions: { createGroups: false, createAgents: false, createEventSources: false },
   steerEnabled: false,
   dangerFullAccess: false,
   workspacePaths: [] as string[],
@@ -137,7 +138,11 @@ const create = useMutation({
     form.value.name = '';
     form.value.role = '';
     form.value.instructions = '';
-    form.value.canCreateGroups = false;
+    form.value.permissions = {
+      createGroups: false,
+      createAgents: false,
+      createEventSources: false,
+    };
     form.value.steerEnabled = false;
     form.value.dangerFullAccess = false;
     form.value.workspacePaths = [];
@@ -350,15 +355,15 @@ function preventBusyClose(event: Event) {
           <p class="-mt-2 text-xs leading-relaxed text-muted-foreground">
             Agent 自动获得全局目录。这里添加的目录供本次创建的 Agent 使用。
           </p>
-          <div class="flex items-start gap-3 rounded-md border px-3 py-2.5">
-            <div class="min-w-0 flex-1">
-              <p id="agent-groups" class="text-[13px] font-medium">允许拉群</p>
-              <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                可以创建群聊并邀请已有 Agent。之后可以在 Agent 详情中修改。
-              </p>
-            </div>
-            <Switch v-model="form.canCreateGroups" aria-labelledby="agent-groups" />
-          </div>
+          <AgentPermissionsField
+            id="agent-permissions"
+            v-model="form.permissions"
+            :disabled="create.isPending.value"
+          >
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              之后可以在 Agent 详情中修改。
+            </p>
+          </AgentPermissionsField>
           <div class="flex items-start gap-3 rounded-md border px-3 py-2.5">
             <div class="min-w-0 flex-1">
               <p id="agent-steer" class="text-[13px] font-medium">忙碌时实时接收（steer）</p>

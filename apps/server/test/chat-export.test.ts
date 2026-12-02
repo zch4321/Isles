@@ -28,7 +28,7 @@ async function fixture() {
       model: 'test-model',
       reasoningEffort: 'high',
       nativeHome: join(root, 'native-home'),
-      canCreateGroups: false,
+      permissions: { createGroups: false },
     });
   const say = (channelId: string, body: string, replyTo?: number) =>
     store.messages.save(

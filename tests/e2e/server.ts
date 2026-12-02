@@ -169,6 +169,12 @@ app.post<{ Body: { from: string; to: string; body: string } }>(
     return { channelId: chat.id };
   },
 );
+app.post<{
+  Params: { id: string };
+  Body: Parameters<typeof app.isles.runtime.agents.createAgentFor>[1];
+}>('/api/__test/agents/:id/created-agents', ({ params, body }) =>
+  app.isles.runtime.agents.createAgentFor(params.id, body),
+);
 const backgroundScenarios = new Map<string, () => void>();
 app.post<{ Params: { id: string } }>(
   '/api/__test/agents/:id/background/finish',

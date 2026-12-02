@@ -1,5 +1,10 @@
 import { agentSchema, contextUsageSchema, workspacePathsSchema } from '@isles/contracts';
-import type { Agent, ContextUsage } from '@isles/contracts';
+import type {
+  Agent,
+  AgentPermissions,
+  AgentPermissionsInput,
+  ContextUsage,
+} from '@isles/contracts';
 import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -22,14 +27,30 @@ import {
   steerBatches,
 } from './schema.js';
 
-export type AgentRecord = typeof agents.$inferSelect & { channelId: string };
+export const NO_PERMISSIONS: AgentPermissions = {
+  createGroups: false,
+  createAgents: false,
+  createEventSources: false,
+};
+
+export function mergePermissions(
+  base: AgentPermissions,
+  update: AgentPermissionsInput | undefined,
+): AgentPermissions {
+  const merged = { ...base };
+  for (const key of Object.keys(merged) as (keyof AgentPermissions)[])
+    if (typeof update?.[key] === 'boolean') merged[key] = update[key];
+  return merged;
+}
+
+export type AgentRecord = typeof agents.$inferSelect & { channelId: string; creatorName: string };
 type AgentState = Pick<AgentRecord, 'lifecycle' | 'control' | 'health' | 'error'>;
 type AgentUpdate = Partial<
   Pick<
     AgentRecord,
     | 'threadId'
     | 'threadCreationAttempted'
-    | 'canCreateGroups'
+    | 'permissions'
     | 'steerEnabled'
     | 'dangerFullAccess'
     | 'name'
@@ -48,7 +69,9 @@ export interface NewAgent {
   instructions?: string | undefined;
   model: string;
   reasoningEffort: string;
-  canCreateGroups: boolean;
+  permissions?: AgentPermissionsInput;
+  /** Admin by default; an Agent creator also gets a direct chat with the new Agent. */
+  createdBy?: string;
   steerEnabled?: boolean;
   dangerFullAccess?: boolean;
   workspacePaths?: string[] | undefined;
@@ -65,7 +88,12 @@ export class AgentRepository extends Repository {
       .where(and(eq(channels.agentId, id), isNull(channels.peerAgentId)))
       .get();
     if (!agent || !channel) throw new HttpError(404, 'Agent 不存在');
-    return { ...agent, channelId: channel.id };
+    const creator = this.db
+      .select({ name: participants.displayName })
+      .from(participants)
+      .where(eq(participants.id, agent.createdBy))
+      .get();
+    return { ...agent, channelId: channel.id, creatorName: creator?.name ?? 'Admin' };
   }
 
   public(id: string): Agent {
@@ -225,6 +253,7 @@ export class AgentRepository extends Repository {
       .values({
         id,
         ...input,
+        permissions: mergePermissions(NO_PERMISSIONS, input.permissions),
         workspacePaths: this.validWorkspacePaths(input.workspacePaths ?? []),
         lifecycle: 'creating',
         health: 'recovering',
@@ -276,7 +305,22 @@ export class AgentRepository extends Repository {
       { lifecycle: 'creating', dangerFullAccess: input.dangerFullAccess ?? false },
     );
     this.store.event('channel', { channelId }, { created: true });
+    if (input.createdBy && input.createdBy !== ADMIN_ID)
+      this.store.channels.ensureAgentDirect(input.createdBy, id);
     return this.get(id);
+  }
+
+  /** Agents created directly by this Agent, excluding deleted ones. */
+  children(id: string): AgentRecord[] {
+    return this.records().filter((agent) => agent.createdBy === id);
+  }
+
+  /** The Agent followed by every existing descendant, parents before children. */
+  subtree(id: string): AgentRecord[] {
+    const result = [this.get(id)];
+    for (let index = 0; index < result.length; index++)
+      result.push(...this.children(result[index]!.id));
+    return result;
   }
 
   update(id: string, update: AgentUpdate): void {
@@ -309,6 +353,9 @@ export class AgentRepository extends Repository {
           .where(eq(channels.id, agent.channelId))
           .run();
         this.store.event('channel', { channelId: agent.channelId }, { name: record.name });
+        // The creator's name appears in each created Agent's role instructions.
+        for (const child of this.children(id))
+          this.store.event('agent', { agentId: child.id }, { creatorName: record.name });
         for (const direct of this.db
           .select()
           .from(channels)
@@ -477,7 +524,7 @@ export class AgentRepository extends Repository {
         lifecycle: 'deleted' as const,
         control: 'stopped' as const,
         health: 'ok' as const,
-        canCreateGroups: false,
+        permissions: NO_PERMISSIONS,
         error: null,
       };
       this.db

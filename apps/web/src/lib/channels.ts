@@ -55,6 +55,31 @@ export const senderName = (message: Message, channel: Channel) =>
 export const lastActivity = (channel: Channel) =>
   channel.lastMessage?.createdAt ?? channel.createdAt;
 
+/**
+ * Orders Admin chats with each Agent directly under its creator. An Agent whose creator is
+ * deleted or has no chat here stays at the top level. Input order is kept among siblings.
+ */
+export function byCreation(directs: Channel[], directory: Directory) {
+  const chats = new Map(directs.map((channel) => [channel.agentId, channel]));
+  const children = new Map<string, Channel[]>();
+  const roots: Channel[] = [];
+  for (const channel of directs) {
+    const creator = directory.get(channel.agentId ?? '')?.createdBy;
+    if (creator && creator !== channel.agentId && chats.has(creator))
+      children.set(creator, [...(children.get(creator) ?? []), channel]);
+    else roots.push(channel);
+  }
+  const ordered: Channel[] = [];
+  const depths = new Map<string, number>();
+  const visit = (channel: Channel, depth: number) => {
+    ordered.push(channel);
+    depths.set(channel.id, depth);
+    for (const child of children.get(channel.agentId ?? '') ?? []) visit(child, depth + 1);
+  };
+  for (const root of roots) visit(root, 0);
+  return { ordered, depths };
+}
+
 export const byActivity = (a: Channel, b: Channel) =>
   lastActivity(b).localeCompare(lastActivity(a));
 

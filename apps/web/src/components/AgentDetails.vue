@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Agent, AgentDetail, Run } from '@isles/contracts';
+import type { Agent, AgentDetail, AgentPermissions, Run } from '@isles/contracts';
 import { useMutation, useQueryClient } from '@tanstack/vue-query';
 import {
   ArrowUpRight,
@@ -9,14 +9,16 @@ import {
   LoaderCircle,
   Pencil,
   Play,
+  Square,
   SquareTerminal,
   Trash2,
 } from '@lucide/vue';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
-import { controlAgent, updateAgent } from '@/api/isles';
+import { controlAgent, controlAgentTree, updateAgent } from '@/api/isles';
 import {
   invalidateAll,
   useChannels,
+  useDirectory,
   useHarnessName,
   useHarnessCapability,
   usePending,
@@ -30,6 +32,7 @@ import EditAgentDialog from './EditAgentDialog.vue';
 import DeleteAgentDialog from './DeleteAgentDialog.vue';
 import AgentContextDialog from './AgentContextDialog.vue';
 import AgentAccounts from './AgentAccounts.vue';
+import AgentPermissionsField from './AgentPermissionsField.vue';
 import AttentionControl from './AttentionControl.vue';
 import ExecutionAccessSetting from './ExecutionAccessSetting.vue';
 import { Button } from '@/components/ui/button';
@@ -53,6 +56,7 @@ const emit = defineEmits<{
 
 const queryClient = useQueryClient();
 const channels = useChannels();
+const directory = useDirectory();
 const pending = usePending();
 const platformName = usePlatformName();
 const workspaceSettings = useWorkspaceSettings();
@@ -100,13 +104,24 @@ async function copy(value: string, field: string) {
 onBeforeUnmount(() => clearTimeout(reset));
 
 const permission = useMutation({
-  mutationFn: (canCreateGroups: boolean) => updateAgent(props.agent.id, { canCreateGroups }),
+  mutationFn: (permissions: AgentPermissions) => updateAgent(props.agent.id, { permissions }),
   onSettled: () => invalidateAll(queryClient),
 });
-const canCreateGroups = computed({
-  get: () =>
-    permission.isPending.value ? permission.variables.value! : props.agent.canCreateGroups,
-  set: (value: boolean) => permission.mutate(value),
+const permissions = computed({
+  get: () => (permission.isPending.value ? permission.variables.value! : props.agent.permissions),
+  set: (value: AgentPermissions) => permission.mutate(value),
+});
+const creator = computed(() =>
+  props.agent.createdBy === 'admin' ? undefined : directory.value.get(props.agent.createdBy),
+);
+const created = computed(() =>
+  [...directory.value.values()].filter(
+    (other) => other.createdBy === props.agent.id && other.lifecycle !== 'deleted',
+  ),
+);
+const treeControl = useMutation({
+  mutationFn: (action: 'stop' | 'resume') => controlAgentTree(props.agent.id, action),
+  onSettled: () => invalidateAll(queryClient),
 });
 const steering = useMutation({
   mutationFn: (steerEnabled: boolean) => updateAgent(props.agent.id, { steerEnabled }),
@@ -325,6 +340,66 @@ watch(
         {{ harnessName }} 管理。
       </p>
     </section>
+    <section class="grid gap-3 border-b border-line p-4" aria-label="创建关系">
+      <h3 class="text-[13px] font-semibold">创建关系</h3>
+      <p data-testid="agent-creator" class="text-xs text-ink-2">
+        <template v-if="agent.createdBy === 'admin'">由 Admin 创建</template>
+        <template v-else-if="creator && creator.lifecycle !== 'deleted'">
+          由
+          <button
+            type="button"
+            class="font-medium text-primary-ink underline-offset-2 hover:underline"
+            @click="emit('channel', creator.channelId)"
+          >
+            {{ creator.name }}
+          </button>
+          创建
+        </template>
+        <template v-else>由 {{ creator?.name ?? '未知 Agent' }}（已删除）创建</template>
+      </p>
+      <template v-if="created.length">
+        <ul aria-label="创建的 Agent" class="grid gap-1.5">
+          <li v-for="child in created" :key="child.id">
+            <button
+              type="button"
+              class="flex w-full items-baseline gap-2 rounded-lg border border-line bg-surface px-2.5 py-2 text-left text-xs font-medium text-primary-ink underline-offset-2 hover:underline"
+              @click="emit('channel', child.channelId)"
+            >
+              <span class="min-w-0 truncate">{{ child.name }}</span>
+              <span v-if="child.role" class="min-w-0 truncate font-normal text-ink-3">{{
+                child.role
+              }}</span>
+              <ArrowUpRight class="ml-auto size-3.5 shrink-0" aria-hidden="true" />
+            </button>
+          </li>
+        </ul>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="xs"
+            :disabled="treeControl.isPending.value"
+            @click="treeControl.mutate('stop')"
+          >
+            <Square />停止全部
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            :disabled="treeControl.isPending.value"
+            @click="treeControl.mutate('resume')"
+          >
+            <Play />恢复全部
+          </Button>
+          <LoaderCircle v-if="treeControl.isPending.value" class="size-4 animate-spin text-ink-3" />
+        </div>
+        <p class="text-xs leading-relaxed text-ink-3">
+          “全部”包含 {{ agent.name }} 及其创建的所有后代 Agent。
+        </p>
+        <p v-if="treeControl.error.value" role="alert" class="text-xs text-st-error">
+          {{ treeControl.error.value.message }}
+        </p>
+      </template>
+    </section>
     <section class="grid gap-3 border-b border-line p-4">
       <h3 class="text-[13px] font-semibold">共享与额外工作目录</h3>
       <div v-if="workspaceSettings.data.value" class="grid gap-1 text-xs">
@@ -387,23 +462,16 @@ watch(
       <p v-if="steering.error.value" role="alert" class="mt-2 text-xs text-st-error">
         {{ steering.error.value.message }}
       </p>
-      <div class="mt-4 flex items-start gap-3">
-        <div class="min-w-0 flex-1">
-          <p :id="`groups-${agent.id}`" class="text-[13px] font-medium">允许拉群</p>
-          <p class="mt-0.5 text-xs leading-relaxed text-ink-3">
-            可以创建群聊并邀请已有 Agent。修改立即生效，Agent 空闲时会重启原生进程以刷新工具列表。
-          </p>
-        </div>
-        <LoaderCircle
-          v-if="permission.isPending.value"
-          class="mt-0.5 size-4 animate-spin text-ink-3"
-        />
-        <Switch
-          v-model="canCreateGroups"
-          :aria-labelledby="`groups-${agent.id}`"
-          :disabled="permission.isPending.value"
-        />
-      </div>
+      <AgentPermissionsField
+        :id="`permissions-${agent.id}`"
+        v-model="permissions"
+        class="mt-4"
+        :disabled="permission.isPending.value"
+      >
+        <p class="text-xs leading-relaxed text-muted-foreground">
+          修改立即生效，Agent 空闲时会重启原生进程以刷新工具列表。
+        </p>
+      </AgentPermissionsField>
       <p v-if="permission.error.value" role="alert" class="mt-2 text-xs text-st-error">
         {{ permission.error.value.message }}
       </p>

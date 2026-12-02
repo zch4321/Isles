@@ -23,7 +23,7 @@ import {
   type PendingResponse,
 } from '@isles/contracts';
 import { sql } from 'drizzle-orm';
-import Fastify, { LogController } from 'fastify';
+import Fastify, { LogController, type FastifyRequest } from 'fastify';
 import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -238,12 +238,16 @@ export async function buildApp(options: AppOptions) {
   app.delete<{ Params: { id: string } }>('/api/agents/:id', (request) =>
     runtime.agents.deleteAgent(request.params.id),
   );
-  app.post<{ Params: { id: string } }>('/api/agents/:id/stop', ({ params }) =>
-    runtime.setAgentControl(params.id, 'stopped'),
-  );
-  app.post<{ Params: { id: string } }>('/api/agents/:id/resume', ({ params }) =>
-    runtime.setAgentControl(params.id, 'running'),
-  );
+  const controlQuery = z.object({ subtree: z.enum(['true', 'false']).optional() }).strict();
+  const control = (value: 'stopped' | 'running') => async (request: FastifyRequest) => {
+    const { id } = request.params as { id: string };
+    const { subtree } = controlQuery.parse(request.query);
+    return subtree === 'true'
+      ? { agents: await runtime.setSubtreeControl(id, value) }
+      : runtime.setAgentControl(id, value);
+  };
+  app.post('/api/agents/:id/stop', control('stopped'));
+  app.post('/api/agents/:id/resume', control('running'));
   app.post<{ Params: { id: string } }>('/api/agents/:id/new-session', (request) =>
     runtime.agents.newSession(request.params.id),
   );

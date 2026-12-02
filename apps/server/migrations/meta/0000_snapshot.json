@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "3345dea2-027f-45f0-9ef1-d82704672d3f",
+  "id": "c262b342-8035-4c41-a1eb-2354c2ee0149",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "accounts": {
@@ -294,13 +294,13 @@
           "autoincrement": false,
           "default": false
         },
-        "can_create_groups": {
-          "name": "can_create_groups",
-          "type": "integer",
+        "permissions": {
+          "name": "permissions",
+          "type": "text",
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false,
-          "default": false
+          "default": "'{\"createGroups\":false,\"createAgents\":false,\"createEventSources\":false}'"
         },
         "steer_enabled": {
           "name": "steer_enabled",

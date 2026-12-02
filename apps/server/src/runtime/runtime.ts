@@ -65,6 +65,22 @@ export class Runtime {
     return this.store.agents.public(id);
   }
 
+  /** Applies the control to the Agent and every existing descendant; all are attempted before the first failure is reported. */
+  async setSubtreeControl(id: string, control: AgentControl) {
+    const members = this.store.agents.subtree(id);
+    const results = await Promise.allSettled(
+      members.map((agent) => this.setAgentControl(agent.id, control)),
+    );
+    const failure = results.findIndex((entry) => entry.status === 'rejected');
+    if (failure >= 0) {
+      const reason = (results[failure] as PromiseRejectedResult).reason as unknown;
+      if (reason instanceof HttpError)
+        throw new HttpError(reason.statusCode, `${members[failure]!.name}：${reason.message}`);
+      throw reason;
+    }
+    return members.map((agent) => this.store.agents.public(agent.id));
+  }
+
   send(channelId: string, input: SendMessage) {
     const channel = this.store.channels.get(channelId);
     if (isAdminDirect(channel) && this.scheduler.isDeleting(channel.agentId!))
@@ -164,6 +180,15 @@ export class Runtime {
   addMembers(channelId: string, actor: Actor, agentIds: string[]) {
     if (actor !== 'admin') this.scheduler.running(actor);
     return this.messages.addMembers(channelId, actor, agentIds);
+  }
+
+  removeFromGroup(channelId: string, actor: Actor, agentId: string) {
+    if (actor !== 'admin') this.scheduler.running(actor);
+    return this.messages.removeMember(channelId, agentId, actor);
+  }
+  deleteGroup(channelId: string, actor: Actor) {
+    if (actor !== 'admin') this.scheduler.running(actor);
+    return this.messages.deleteGroup(channelId, actor);
   }
 
   private async closePlatforms() {

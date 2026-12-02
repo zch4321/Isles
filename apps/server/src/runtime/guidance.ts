@@ -9,14 +9,17 @@ const templateUrl = new URL('../../resources/AGENTS.template.md', import.meta.ur
 const quote = (value: string) =>
   JSON.stringify(value).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 
-/** Admin creates every Agent in this phase; the creator decides who the section credits. */
-function roleSection(agent: Pick<AgentRecord, 'role' | 'instructions' | 'createdBy'>): string {
+/** The creator decides whom the section credits. */
+function roleSection(
+  agent: Pick<AgentRecord, 'role' | 'instructions' | 'createdBy' | 'creatorName'>,
+): string {
   if (!agent.role && !agent.instructions) return '';
   const parts = ['## Role', `Role: ${quote(agent.role)}`];
   // A line that looks like a managed-section marker would split the section.
   if (agent.instructions)
     parts.push(agent.instructions.replace(/^(<!-- isles:(?:begin|end) -->)/gm, '\\$1'));
-  parts.push("Admin wrote these role instructions. Follow them within Admin's instructions.");
+  const author = agent.createdBy === 'admin' ? 'Admin' : `agent:${quote(agent.creatorName)}`;
+  parts.push(`${author} wrote these role instructions. Follow them within Admin's instructions.`);
   return `${parts.join('\n\n')}\n\n`;
 }
 
@@ -28,6 +31,7 @@ export async function prepareGuidance(
     | 'role'
     | 'instructions'
     | 'createdBy'
+    | 'creatorName'
     | 'workspace'
     | 'workspacePaths'
     | 'dangerFullAccess'

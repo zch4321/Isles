@@ -17,6 +17,7 @@ import { SteerRepository } from './steers.js';
 import { ViewRepository } from './views.js';
 
 export { ADMIN_ID, SYSTEM_ID } from './schema.js';
+export { mergePermissions, NO_PERMISSIONS } from './agents.js';
 export type { AgentRecord, NewAgent } from './agents.js';
 export type { AttentionNotice } from './attention.js';
 export type { ChannelRecord } from './channels.js';

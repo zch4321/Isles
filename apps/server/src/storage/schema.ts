@@ -1,3 +1,4 @@
+import type { AgentPermissions } from '@isles/contracts';
 import { sql } from 'drizzle-orm';
 import {
   check,
@@ -47,7 +48,10 @@ export const agents = sqliteTable(
     threadCreationAttempted: integer('thread_creation_attempted', { mode: 'boolean' })
       .notNull()
       .default(false),
-    canCreateGroups: integer('can_create_groups', { mode: 'boolean' }).notNull().default(false),
+    permissions: text({ mode: 'json' })
+      .$type<AgentPermissions>()
+      .notNull()
+      .default({ createGroups: false, createAgents: false, createEventSources: false }),
     steerEnabled: integer('steer_enabled', { mode: 'boolean' }).notNull().default(false),
     dangerFullAccess: integer('danger_full_access', { mode: 'boolean' }).notNull().default(false),
     lifecycle: text({ enum: ['creating', 'active', 'deleted'] }).notNull(),

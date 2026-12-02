@@ -34,7 +34,7 @@ describe('Agent native execution access', () => {
       model: 'test-model',
       reasoningEffort: 'high',
       nativeHome: join(root, 'native'),
-      canCreateGroups: false,
+      permissions: { createGroups: false },
     };
     const ordinary = store.agents.create(input);
     const full = store.agents.create({ ...input, name: 'Full access', dangerFullAccess: true });

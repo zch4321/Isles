@@ -23,7 +23,8 @@ test('creates numbered Agent batches with independent sessions and continues pas
     await dialog.getByLabel('创建数量').fill('3');
     await dialog.getByLabel('模型', { exact: true }).selectOption('test-model');
     await dialog.getByLabel('推理等级').selectOption('max');
-    await dialog.getByRole('switch', { name: '允许拉群', exact: true }).click();
+    await dialog.getByRole('checkbox', { name: '建群与管理自己建的群', exact: true }).click();
+    await dialog.getByRole('checkbox', { name: '创建 Agent', exact: true }).click();
     await dialog.getByRole('switch', { name: '忙碌时实时接收（steer）', exact: true }).click();
     await dialog.getByRole('switch', { name: '完整访问', exact: true }).click();
     expect(
@@ -73,7 +74,7 @@ test('creates numbered Agent batches with independent sessions and continues pas
       expect(detail.agent).toMatchObject({
         model: 'test-model',
         reasoningEffort: 'max',
-        canCreateGroups: true,
+        permissions: { createGroups: true, createAgents: true, createEventSources: false },
         steerEnabled: true,
         dangerFullAccess: true,
       });

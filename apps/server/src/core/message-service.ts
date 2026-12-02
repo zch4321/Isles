@@ -138,8 +138,8 @@ export class MessageService {
   }
 
   private mayOrganize(actor: Actor): void {
-    if (actor !== ADMIN_ID && !this.store.agents.get(actor).canCreateGroups)
-      throw new HttpError(403, '该 Agent 没有拉群权限');
+    if (actor !== ADMIN_ID && !this.store.agents.get(actor).permissions.createGroups)
+      throw new HttpError(403, '该 Agent 没有建群权限');
   }
 
   createGroup(actor: Actor, input: CreateGroup) {
@@ -161,12 +161,21 @@ export class MessageService {
     return this.store.channels.public(channelId);
   }
 
-  deleteGroup(channelId: string) {
-    return this.store.channels.deleteGroup(channelId);
+  /** Agents manage only the groups they created; Admin manages all. */
+  private ownedGroup(actor: Actor, channelId: string) {
+    this.mayOrganize(actor);
+    if (actor !== ADMIN_ID && this.store.channels.get(channelId).createdBy !== actor)
+      throw new HttpError(403, '只能管理自己创建的群');
   }
 
-  removeMember(channelId: string, agentId: string) {
-    this.store.channels.removeMember(channelId, agentId);
+  deleteGroup(channelId: string, actor: Actor = ADMIN_ID) {
+    this.ownedGroup(actor, channelId);
+    return this.store.channels.deleteGroup(channelId, actor);
+  }
+
+  removeMember(channelId: string, agentId: string, actor: Actor = ADMIN_ID) {
+    this.ownedGroup(actor, channelId);
+    this.store.channels.removeMember(channelId, agentId, actor);
     return this.store.channels.public(channelId);
   }
 

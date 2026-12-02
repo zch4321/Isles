@@ -81,7 +81,8 @@ const NATIVE_CONFIGURATION = [
   'instructions',
   'model',
   'reasoningEffort',
-  'canCreateGroups',
+  'permissions',
+  'creatorName',
   'dangerFullAccess',
   'workspacePaths',
 ];

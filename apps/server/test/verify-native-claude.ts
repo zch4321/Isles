@@ -90,7 +90,7 @@ async function create(harness: string, name: string) {
       name,
       model: model.model,
       reasoningEffort,
-      canCreateGroups: false,
+      permissions: { createGroups: false },
       steerEnabled: false,
     },
   });

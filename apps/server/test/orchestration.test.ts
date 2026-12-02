@@ -1,16 +1,43 @@
 import { agentDetailSchema, agentSchema, channelSchema, messagePageSchema } from '@isles/contracts';
-import type { Agent, Channel } from '@isles/contracts';
+import type { Agent } from '@isles/contracts';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { randomUUID } from 'node:crypto';
-import { mkdtempDisposable, readFile } from 'node:fs/promises';
+import { mkdir, mkdtempDisposable, readFile, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { buildApp } from '../src/app.js';
 import { agentRoot } from '../src/runtime/workspace.js';
+import { CodexAdapter } from '../src/harness/codex/adapter.js';
+import type { HarnessCatalog } from '../src/harness/types.js';
 import { MockHarness, codexAdapters, testCatalog, testConfig } from './helpers.js';
+
+const secondCatalog: HarnessCatalog = {
+  status: testCatalog.status,
+  models: async () => [
+    {
+      id: 'second-other',
+      model: 'second-other',
+      displayName: 'Other',
+      description: '',
+      supportedReasoningEfforts: ['low', 'high'],
+      defaultReasoningEffort: 'high',
+      isDefault: false,
+    },
+    {
+      id: 'second-default',
+      model: 'second-default',
+      displayName: 'Default',
+      description: '',
+      supportedReasoningEfforts: ['low', 'high'],
+      defaultReasoningEffort: 'low',
+      isDefault: true,
+    },
+  ],
+};
 
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -28,9 +55,24 @@ async function fixture() {
   const temp = await mkdtempDisposable(join(tmpdir(), 'isles-orchestration-app-'));
   cleanups.push(() => temp.remove());
   const harness = new MockHarness();
+  // Native start-up of a named Agent waits until released, or fails when told to.
+  const held = new Map<string, Promise<void>>();
+  const failing = new Set<string>();
+  const factory: typeof harness.factory = async (agent, handlers, baseUrl, connecting) => {
+    await held.get(agent.name);
+    if (failing.has(agent.name)) throw new Error('native start failed');
+    return harness.factory(agent, handlers, baseUrl, connecting);
+  };
   const app = await buildApp({
     config: testConfig(temp.path),
-    adapterFactory: codexAdapters(testCatalog, harness.factory),
+    adapterFactory: (workspace, config) => {
+      const [codex] = codexAdapters(testCatalog, factory)(workspace, config) as [CodexAdapter];
+      const second = Object.create(codex, {
+        descriptor: { value: { ...codex.descriptor, id: 'second', displayName: 'Second' } },
+        catalog: { value: secondCatalog },
+      }) as CodexAdapter;
+      return [codex, second];
+    },
   });
   cleanups.push(() => app.close());
   harness.useStore(app.isles.store);
@@ -109,9 +151,24 @@ async function fixture() {
     native.complete();
     await expect.poll(async () => (await detail(agent)).agent.onlineStatus).toBe('idle');
   };
+  const ready = async (id: string) => {
+    const agent = { id } as Agent;
+    await expect
+      .poll(async () => (await detail(agent)).agent)
+      .toMatchObject({ lifecycle: 'active', health: 'ok', onlineStatus: 'idle' });
+    return (await detail(agent)).agent;
+  };
+  const hold = (name: string) => {
+    let release!: () => void;
+    held.set(name, new Promise<void>((resolve) => (release = resolve)));
+    return release;
+  };
   return {
     app,
     harness,
+    hold,
+    ready,
+    failing,
     temp,
     api,
     detail,
@@ -416,4 +473,462 @@ describe('role and instructions', () => {
   });
 });
 
-export type { Channel };
+describe('Agents creating Agents', () => {
+  const grant = (extra: Record<string, boolean> = {}) => ({
+    permissions: { createAgents: true, ...extra },
+  });
+  const agentsOf = async (f: Awaited<ReturnType<typeof fixture>>) =>
+    z.array(agentSchema).parse((await f.api('GET', '/api/agents?includeDeleted=true')).agents);
+
+  it('adds the tools with the permission and rejects calls after it is revoked', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice');
+    const names = async (client: Client) =>
+      (await client.listTools()).tools.map(({ name }) => name);
+    expect(await names(await f.connect(alice))).not.toContain('create_agent');
+
+    const updated = agentSchema.parse(
+      await f.api('PATCH', `/api/agents/${alice.id}`, { permissions: { createAgents: true } }),
+    );
+    expect(updated.permissions).toEqual({
+      createGroups: false,
+      createAgents: true,
+      createEventSources: false,
+    });
+    const fromAlice = await f.connect(updated);
+    expect(await names(fromAlice)).toEqual(
+      expect.arrayContaining(['create_agent', 'update_agent', 'delete_agent']),
+    );
+    expect(await names(fromAlice)).not.toContain('create_group');
+
+    await f.api('PATCH', `/api/agents/${alice.id}`, { permissions: { createAgents: false } });
+    for (const [name, args] of [
+      ['create_agent', { name: 'Bob' }],
+      ['update_agent', { agentId: randomUUID(), role: 'x' }],
+      ['delete_agent', { agentId: randomUUID() }],
+    ] as const) {
+      const denied = await f.tool(fromAlice, name, args);
+      expect(denied.isError).toBe(true);
+    }
+    // Each call reads the latest permissions, so a connection that raced the change is refused too.
+    await expect(
+      f.app.isles.runtime.agents.createAgentFor(alice.id, { name: 'Bob' }),
+    ).rejects.toMatchObject({ statusCode: 403, message: '该 Agent 没有创建 Agent 权限' });
+    expect(await agentsOf(f)).toHaveLength(1);
+  });
+
+  it('creates a working Agent with creator, direct chat and a signed Role section', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice', { ...grant({ createGroups: true }), steerEnabled: true });
+    const fromAlice = await f.connect(alice);
+    const created = JSON.parse(
+      await f.ok(fromAlice, 'create_agent', {
+        name: 'Bob',
+        role: '后端实现',
+        instructions: '只改 payments 模块。',
+        permissions: { createGroups: true },
+      }),
+    ) as { agentId: string; channelId: string; status: string };
+    expect(Object.keys(created).sort()).toEqual(['agentId', 'channelId', 'status']);
+    const bob = (await agentsOf(f)).find(({ id }) => id === created.agentId)!;
+    expect(bob).toMatchObject({
+      name: 'Bob',
+      role: '后端实现',
+      createdBy: alice.id,
+      harness: 'codex',
+      model: 'test-model',
+      reasoningEffort: 'high',
+      steerEnabled: true,
+      dangerFullAccess: false,
+      permissions: { createGroups: true, createAgents: false, createEventSources: false },
+    });
+    const direct = (await f.channels()).find(({ id }) => id === created.channelId)!;
+    expect(direct.members.map(({ participant }) => participant.id).sort()).toEqual(
+      [alice.id, bob.id].sort(),
+    );
+    expect(direct.peerAgentId).not.toBeNull();
+    // Admin's own chat with the new Agent exists as well.
+    expect(
+      (await f.channels()).some(({ id, agentId }) => id === bob.channelId && agentId === bob.id),
+    ).toBe(true);
+    await expect
+      .poll(async () => (await f.detail(bob)).agent)
+      .toMatchObject({ lifecycle: 'active', onlineStatus: 'idle' });
+    const guidance = () => readFile(join(bob.workspace, 'AGENTS.md'), 'utf8');
+    await expect.poll(guidance).toContain('Role: "后端实现"\n\n只改 payments 模块。');
+    expect(await guidance()).toContain(
+      'agent:"Alice" wrote these role instructions. Follow them within Admin\'s instructions.',
+    );
+    expect(await guidance()).not.toContain('Admin wrote these role instructions');
+
+    // The creator can brief it right away in the returned chat.
+    const sent = await f.send(fromAlice, created.channelId, '先看支付回调');
+    expect(sent.recipients).toMatchObject([{ id: bob.id, name: 'Bob' }]);
+    await expect.poll(() => f.harness.bodies(bob.id)).toEqual([['先看支付回调']]);
+    await f.finish(bob, 1);
+    const fromBob = await f.connect(bob);
+    const tools = (await fromBob.listTools()).tools.map(({ name }) => name);
+    expect(tools).toContain('create_group');
+    expect(tools).not.toContain('create_agent');
+  });
+
+  it('keeps permissions, execution access and directories within the creator', async () => {
+    const f = await fixture();
+    const owned = join(f.temp.path, 'owned');
+    const other = join(f.temp.path, 'other');
+    await mkdir(owned);
+    await mkdir(other);
+    const alice = await f.create('Alice', {
+      ...grant({ createGroups: true }),
+      workspacePaths: [owned],
+    });
+    const service = f.app.isles.runtime.agents;
+    const denied = (input: Parameters<typeof service.createAgentFor>[1]) =>
+      expect(service.createAgentFor(alice.id, input)).rejects.toMatchObject({ statusCode: 403 });
+    await denied({ name: 'B1', permissions: { createEventSources: true } });
+    await denied({ name: 'B2', dangerFullAccess: true });
+    await denied({ name: 'B3', workspacePaths: [other] });
+    await denied({ name: 'B4', workspacePaths: [owned, other] });
+    expect(await agentsOf(f)).toHaveLength(1);
+
+    const fromAlice = await f.connect(alice);
+    const message = await f.tool(fromAlice, 'create_agent', {
+      name: 'B5',
+      permissions: { createEventSources: true },
+    });
+    expect(message.isError).toBe(true);
+    expect(message.text).toContain('createEventSources');
+
+    const link = join(f.temp.path, 'owned-link');
+    await symlink(owned, link);
+    const created = JSON.parse(
+      await f.ok(fromAlice, 'create_agent', {
+        name: 'Within',
+        permissions: { createGroups: true },
+        workspacePaths: [link],
+      }),
+    ) as { agentId: string };
+    const within = (await agentsOf(f)).find(({ id }) => id === created.agentId)!;
+    expect(within.workspacePaths).toContain(await realpath(owned));
+    expect(within.workspacePaths).not.toContain(other);
+
+    await f.api('PATCH', `/api/agents/${alice.id}`, { dangerFullAccess: true });
+    await service.createAgentFor(alice.id, { name: 'Full', dangerFullAccess: true });
+    expect((await agentsOf(f)).find(({ name }) => name === 'Full')).toMatchObject({
+      dangerFullAccess: true,
+    });
+  });
+
+  it('defaults model and effort from the creator on the same harness and from the catalog on another', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice', { ...grant(), reasoningEffort: 'max' });
+    const service = f.app.isles.runtime.agents;
+    const same = await service.createAgentFor(alice.id, { name: 'Same' });
+    const switched = await service.createAgentFor(alice.id, {
+      name: 'Switched',
+      harness: 'second',
+    });
+    const chosen = await service.createAgentFor(alice.id, {
+      name: 'Chosen',
+      harness: 'second',
+      model: 'second-other',
+    });
+    const all = await agentsOf(f);
+    const byId = (id: string) => all.find((agent) => agent.id === id)!;
+    expect(byId(same.agentId)).toMatchObject({
+      harness: 'codex',
+      model: 'test-model',
+      reasoningEffort: 'max',
+    });
+    expect(byId(switched.agentId)).toMatchObject({
+      harness: 'second',
+      model: 'second-default',
+      reasoningEffort: 'low',
+    });
+    expect(byId(chosen.agentId)).toMatchObject({
+      harness: 'second',
+      model: 'second-other',
+      reasoningEffort: 'high',
+    });
+    await expect(
+      service.createAgentFor(alice.id, { name: 'Bad', model: 'missing-model' }),
+    ).rejects.toMatchObject({ statusCode: 400, message: '请选择实际可用的模型和推理等级' });
+    await expect(
+      service.createAgentFor(alice.id, { name: 'Bad', harness: 'unregistered' }),
+    ).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('returns before the native session exists and records a failed start as an error', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice', grant());
+    const fromAlice = await f.connect(alice);
+    const release = f.hold('Slow');
+    const created = JSON.parse(await f.ok(fromAlice, 'create_agent', { name: 'Slow' })) as {
+      agentId: string;
+      channelId: string;
+      status: string;
+    };
+    expect(created.status).toBe('starting');
+    const { contacts } = JSON.parse(await f.ok(fromAlice, 'list_contacts')) as {
+      contacts: { id: string; status: string; directChannelId?: string }[];
+    };
+    expect(contacts.find(({ id }) => id === created.agentId)).toMatchObject({
+      status: 'starting',
+      directChannelId: created.channelId,
+    });
+    // A message sent while it starts waits for the session.
+    await f.send(fromAlice, created.channelId, '你好');
+    expect(f.harness.bodies(created.agentId)).toEqual([]);
+    release();
+    await expect.poll(() => f.harness.bodies(created.agentId)).toEqual([['你好']]);
+
+    f.failing.add('Broken');
+    const broken = JSON.parse(await f.ok(fromAlice, 'create_agent', { name: 'Broken' })) as {
+      agentId: string;
+    };
+    await expect
+      .poll(async () => (await agentsOf(f)).find(({ id }) => id === broken.agentId)?.health)
+      .toBe('error');
+    const { contacts: after } = JSON.parse(await f.ok(fromAlice, 'list_contacts')) as {
+      contacts: { id: string; status: string }[];
+    };
+    expect(after.find(({ id }) => id === broken.agentId)?.status).toBe('error');
+  });
+
+  it('updates and deletes only Agents the caller created directly', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice', grant({ createGroups: true }));
+    const bob = await f.create('Bob', grant());
+    const fromAlice = await f.connect(alice);
+    const fromBob = await f.connect(bob);
+    const service = f.app.isles.runtime.agents;
+    const { agentId: childId } = await service.createAgentFor(alice.id, {
+      name: 'Child',
+      permissions: { createAgents: true },
+    });
+    const child = await f.ready(childId);
+    const { agentId: grandchildId } = await service.createAgentFor(child.id, {
+      name: 'Grandchild',
+    });
+    const rejected = async (client: Client, name: string, args: Record<string, unknown>) => {
+      const result = await f.tool(client, name, args);
+      expect(result.isError, `${name}: ${result.text}`).toBe(true);
+      return result.text;
+    };
+    expect(await rejected(fromBob, 'update_agent', { agentId: child.id, role: '抢占' })).toContain(
+      '只能管理自己直接创建的 Agent',
+    );
+    expect(await rejected(fromBob, 'delete_agent', { agentId: child.id })).toContain(
+      '只能管理自己直接创建的 Agent',
+    );
+    // Direct children only, and an Admin-created Agent is nobody's child.
+    for (const agentId of [grandchildId, bob.id])
+      await rejected(fromAlice, 'update_agent', { agentId, role: 'x' });
+    await rejected(fromAlice, 'delete_agent', { agentId: grandchildId });
+    // Permissions cannot exceed the caller's own.
+    await expect(
+      service.updateAgentFor(alice.id, child.id, { permissions: { createEventSources: true } }),
+    ).rejects.toMatchObject({ statusCode: 403 });
+    expect((await f.detail(child)).agent.permissions.createEventSources).toBe(false);
+
+    const updated = JSON.parse(
+      await f.ok(fromAlice, 'update_agent', {
+        agentId: child.id,
+        role: '评审',
+        instructions: '只看安全问题。',
+        permissions: { createAgents: false, createGroups: true },
+      }),
+    ) as { permissions: Record<string, boolean> };
+    expect(updated.permissions).toEqual({
+      createGroups: true,
+      createAgents: false,
+      createEventSources: false,
+    });
+    expect((await f.detail(child)).agent).toMatchObject({ role: '评审', createdBy: alice.id });
+    await expect
+      .poll(() => readFile(join(child.workspace, 'AGENTS.md'), 'utf8'))
+      .toContain('Role: "评审"\n\n只看安全问题。');
+
+    expect(JSON.parse(await f.ok(fromAlice, 'delete_agent', { agentId: child.id }))).toEqual({
+      agentId: child.id,
+      deleted: true,
+    });
+    expect((await f.detail(child)).agent.lifecycle).toBe('deleted');
+    await rejected(fromAlice, 'update_agent', { agentId: child.id, role: '复活' });
+    // Its own creation continues after the creator is gone.
+    expect((await f.detail({ id: grandchildId } as Agent)).agent).toMatchObject({
+      lifecycle: 'active',
+      createdBy: child.id,
+    });
+  });
+
+  it('keeps created Agents working under Admin when their creator is deleted or renamed', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice', grant());
+    const { agentId } = await f.app.isles.runtime.agents.createAgentFor(alice.id, {
+      name: 'Bob',
+      role: '实现',
+      instructions: '写代码。',
+    });
+    const bob = await f.ready(agentId);
+    const guidance = () => readFile(join(bob.workspace, 'AGENTS.md'), 'utf8');
+    await expect.poll(guidance).toContain('agent:"Alice" wrote');
+
+    await f.api('PATCH', `/api/agents/${alice.id}`, { name: 'Alicia' });
+    await expect.poll(guidance).toContain('agent:"Alicia" wrote');
+
+    await f.api('DELETE', `/api/agents/${alice.id}`);
+    const survivor = (await agentsOf(f)).find(({ id }) => id === bob.id)!;
+    expect(survivor).toMatchObject({ lifecycle: 'active', createdBy: alice.id });
+    await f.api(
+      'POST',
+      `/api/channels/${bob.channelId}/messages`,
+      { body: '继续', clientId: randomUUID() },
+      201,
+    );
+    await expect.poll(() => f.harness.bodies(bob.id)).toEqual([['继续']]);
+    await f.finish(bob, 1);
+    await f.api('PATCH', `/api/agents/${bob.id}`, { role: '评审' });
+    expect((await f.detail(bob)).agent.role).toBe('评审');
+    await f.api('DELETE', `/api/agents/${bob.id}`);
+    expect((await f.detail(bob)).agent.lifecycle).toBe('deleted');
+  });
+
+  it('stops and resumes a whole subtree through REST', async () => {
+    const f = await fixture();
+    const service = f.app.isles.runtime.agents;
+    const root = await f.create('Root', grant());
+    const wide = { permissions: { createAgents: true } };
+    const a = await f.ready(
+      (await service.createAgentFor(root.id, { name: 'A', ...wide })).agentId,
+    );
+    const b = await f.ready((await service.createAgentFor(root.id, { name: 'B' })).agentId);
+    const a1 = await f.ready((await service.createAgentFor(a.id, { name: 'A1', ...wide })).agentId);
+    const a2 = await f.ready((await service.createAgentFor(a1.id, { name: 'A2' })).agentId);
+    const gone = await f.ready((await service.createAgentFor(a1.id, { name: 'Gone' })).agentId);
+    expect(a2.createdBy).toBe(a1.id);
+    const unrelated = await f.create('Unrelated');
+    await f.api('DELETE', `/api/agents/${gone.id}`);
+    const controls = async () =>
+      Object.fromEntries((await agentsOf(f)).map(({ name, control }) => [name, control]));
+
+    const stopped = z
+      .object({ agents: z.array(agentSchema) })
+      .parse(await f.api('POST', `/api/agents/${root.id}/stop?subtree=true`));
+    expect(stopped.agents.map(({ name }) => name).sort()).toEqual(['A', 'A1', 'A2', 'B', 'Root']);
+    expect(stopped.agents.every(({ control }) => control === 'stopped')).toBe(true);
+    expect(await controls()).toMatchObject({
+      Root: 'stopped',
+      A: 'stopped',
+      B: 'stopped',
+      A1: 'stopped',
+      A2: 'stopped',
+      Unrelated: 'running',
+    });
+
+    const resumed = z
+      .object({ agents: z.array(agentSchema) })
+      .parse(await f.api('POST', `/api/agents/${a.id}/resume?subtree=true`));
+    expect(resumed.agents.map(({ name }) => name).sort()).toEqual(['A', 'A1', 'A2']);
+    expect(await controls()).toMatchObject({
+      Root: 'stopped',
+      A: 'running',
+      B: 'stopped',
+      A1: 'running',
+      A2: 'running',
+    });
+
+    // Without the parameter only that Agent changes and the response keeps its shape.
+    const single = agentSchema.parse(await f.api('POST', `/api/agents/${b.id}/resume`));
+    expect(single).toMatchObject({ name: 'B', control: 'running' });
+    expect(await controls()).toMatchObject({ Root: 'stopped', A1: 'running' });
+    await f.api('POST', `/api/agents/${root.id}/stop?subtree=maybe`, undefined, 400);
+    expect(unrelated.id).toBeDefined();
+  });
+});
+
+describe('group management by Agents', () => {
+  it('removes members and deletes only groups the Agent created', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice', { permissions: { createGroups: true } });
+    const bob = await f.create('Bob', { permissions: { createGroups: true } });
+    const carol = await f.create('Carol');
+    const fromAlice = await f.connect(alice);
+    const fromBob = await f.connect(bob);
+    const names = async (client: Client) =>
+      (await client.listTools()).tools.map(({ name }) => name);
+    expect(await names(fromAlice)).toEqual(
+      expect.arrayContaining([
+        'create_group',
+        'invite_to_group',
+        'remove_from_group',
+        'delete_group',
+      ]),
+    );
+    expect(await names(await f.connect(carol))).not.toContain('remove_from_group');
+    expect(await names(fromAlice)).not.toContain('create_agent');
+
+    const mine = JSON.parse(
+      await f.ok(fromAlice, 'create_group', { name: '我的群', memberIds: [bob.id, carol.id] }),
+    ) as { channel_id: string };
+    const adminGroup = (await f.api(
+      'POST',
+      '/api/channels',
+      { name: 'Admin 群', memberIds: [alice.id, bob.id] },
+      201,
+    )) as { id: string };
+    const theirs = JSON.parse(
+      await f.ok(fromBob, 'create_group', { name: 'Bob 的群', memberIds: [alice.id] }),
+    ) as { channel_id: string };
+
+    for (const channelId of [adminGroup.id, theirs.channel_id]) {
+      for (const [name, args] of [
+        ['remove_from_group', { channelId, agentIds: [bob.id] }],
+        ['delete_group', { channelId }],
+      ] as const) {
+        const denied = await f.tool(fromAlice, name, args);
+        expect(denied.isError).toBe(true);
+        expect(denied.text).toContain('只能管理自己创建的群');
+      }
+    }
+    expect((await f.channels()).find(({ id }) => id === theirs.channel_id)?.members).toHaveLength(
+      3,
+    );
+
+    const trimmed = JSON.parse(
+      await f.ok(fromAlice, 'remove_from_group', {
+        channelId: mine.channel_id,
+        agentIds: [carol.id],
+      }),
+    ) as { members: { id: string }[] };
+    expect(trimmed.members.map(({ id }) => id)).not.toContain(carol.id);
+    expect((await f.history(mine.channel_id)).at(-1)?.body).toBe('Alice 将 Carol 移出了群聊。');
+    const missing = await f.tool(fromAlice, 'remove_from_group', {
+      channelId: mine.channel_id,
+      agentIds: [carol.id],
+    });
+    expect(missing.isError).toBe(true);
+
+    expect(
+      JSON.parse(await f.ok(fromAlice, 'delete_group', { channelId: mine.channel_id })),
+    ).toEqual({
+      channelId: mine.channel_id,
+      deleted: true,
+    });
+    expect((await f.history(mine.channel_id)).at(-1)?.body).toBe(
+      'Alice 删除了群聊，聊天历史已保留。',
+    );
+    expect((await f.channels()).some(({ id }) => id === mine.channel_id)).toBe(false);
+    expect(
+      (await f.channels(true)).find(({ id }) => id === mine.channel_id)?.deletedAt,
+    ).not.toBeNull();
+
+    await f.api('PATCH', `/api/agents/${alice.id}`, { permissions: { createGroups: false } });
+    expect(
+      (await f.tool(fromAlice, 'delete_group', { channelId: theirs.channel_id })).isError,
+    ).toBe(true);
+    expect(() => f.app.isles.runtime.deleteGroup(mine.channel_id, alice.id)).toThrowError(
+      expect.objectContaining({ statusCode: 403, message: '该 Agent 没有建群权限' }),
+    );
+  });
+});

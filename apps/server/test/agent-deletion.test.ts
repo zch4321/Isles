@@ -32,7 +32,7 @@ function fixture() {
       name,
       model: 'test-model',
       reasoningEffort: 'high',
-      canCreateGroups: true,
+      permissions: { createGroups: true },
       nativeHome: join(dir, 'native'),
     });
     store.agents.update(agent.id, {
@@ -128,7 +128,7 @@ describe('Agent logical deletion', () => {
       name: a.name,
       lifecycle: 'deleted',
       control: 'stopped',
-      canCreateGroups: false,
+      permissions: { createGroups: false },
       error: null,
       threadId: a.threadId,
       workspace: a.workspace,
@@ -182,7 +182,7 @@ describe('Agent logical deletion', () => {
             lifecycle: 'deleted',
             control: 'stopped',
             health: 'ok',
-            canCreateGroups: false,
+            permissions: { createGroups: false, createAgents: false, createEventSources: false },
             error: null,
           },
         }),

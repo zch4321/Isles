@@ -32,7 +32,7 @@ function fixture() {
       role,
       model: 'test-model',
       reasoningEffort: 'high',
-      canCreateGroups: false,
+      permissions: { createGroups: false },
       nativeHome: join(dir, 'native'),
     });
     store.agents.update(agent.id, {

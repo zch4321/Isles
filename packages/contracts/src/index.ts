@@ -191,6 +191,14 @@ export const agentPresenceSchema = z.enum([
   'stopped',
   'error',
 ]);
+export const agentPermissionsSchema = z
+  .object({
+    createGroups: z.boolean(),
+    createAgents: z.boolean(),
+    createEventSources: z.boolean(),
+  })
+  .strict();
+export const agentPermissionsInputSchema = agentPermissionsSchema.partial();
 export const createAgentSchema = z
   .object({
     harness: harnessIdSchema,
@@ -199,7 +207,7 @@ export const createAgentSchema = z
     instructions: agentInstructionsSchema.optional(),
     model: z.string().min(1).max(120),
     reasoningEffort: z.string().min(1).max(24),
-    canCreateGroups: z.boolean().default(false),
+    permissions: agentPermissionsInputSchema.default({}),
     steerEnabled: z.boolean().default(false),
     dangerFullAccess: z.boolean().default(false),
     workspacePaths: workspacePathsSchema.default([]),
@@ -215,7 +223,7 @@ export const updateAgentSchema = z
     instructions: agentInstructionsSchema.optional(),
     model: z.string().trim().min(1).max(120).optional(),
     reasoningEffort: z.string().trim().min(1).max(24).optional(),
-    canCreateGroups: z.boolean().optional(),
+    permissions: agentPermissionsInputSchema.optional(),
     steerEnabled: z.boolean().optional(),
     dangerFullAccess: z.boolean().optional(),
     workspacePaths: workspacePathsSchema.optional(),
@@ -300,7 +308,7 @@ export const agentSchema = z.object({
   workspace: z.string(),
   workspacePaths: workspacePathsSchema,
   threadId: z.string().nullable(),
-  canCreateGroups: z.boolean(),
+  permissions: agentPermissionsSchema,
   steerEnabled: z.boolean(),
   dangerFullAccess: z.boolean(),
   lifecycle: agentLifecycleSchema,
@@ -563,6 +571,8 @@ export type QuestionAnswer = z.infer<typeof answerQuestionSchema>;
 export type AgentDetail = z.infer<typeof agentDetailSchema>;
 export type ContextUsage = z.infer<typeof contextUsageSchema>;
 export type ChannelDetail = z.infer<typeof channelDetailSchema>;
+export type AgentPermissions = z.infer<typeof agentPermissionsSchema>;
+export type AgentPermissionsInput = z.infer<typeof agentPermissionsInputSchema>;
 export type CreateAgent = z.input<typeof createAgentSchema>;
 export type CreateAgents = z.input<typeof createAgentsSchema>;
 export type UpdateAgent = z.infer<typeof updateAgentSchema>;

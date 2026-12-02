@@ -7,10 +7,15 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
+  agentInstructionsSchema,
+  agentPermissionsInputSchema,
+  agentRoleSchema,
   attentionInputSchema,
+  harnessIdSchema,
   MAX_MESSAGE_IMAGES,
   participantIdSchema,
   platformIdSchema,
+  workspacePathsSchema,
   type Channel,
 } from '@isles/contracts';
 import { takeMessagesWithinImageBudget } from '../storage/images.js';
@@ -334,7 +339,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         },
         () => result({ contacts: runtime.directory.contacts(id) }),
       );
-      if (agent.canCreateGroups) {
+      if (agent.permissions.createGroups) {
         server.registerTool(
           'create_group',
           {
@@ -356,6 +361,110 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
           ({ channelId, agentIds }) => {
             member(channelId);
             return result(viewChannel(runtime.addMembers(channelId, id, agentIds), models()));
+          },
+        );
+        server.registerTool(
+          'remove_from_group',
+          {
+            description:
+              'Remove Agents from an Isles group you created. Their unread messages in it are dropped.',
+            inputSchema: { channelId: z.string().uuid(), agentIds: agentIds.min(1) },
+            annotations: { destructiveHint: true, openWorldHint: false },
+          },
+          ({ channelId, agentIds }) =>
+            result(
+              viewChannel(
+                store.change(() => {
+                  let channel!: Channel;
+                  for (const target of new Set(agentIds))
+                    channel = runtime.removeFromGroup(channelId, id, target);
+                  return channel;
+                }),
+                models(),
+              ),
+            ),
+        );
+        server.registerTool(
+          'delete_group',
+          {
+            description:
+              'Delete an Isles group you created. Its history stays available to Admin and the members leave.',
+            inputSchema: { channelId: z.string().uuid() },
+            annotations: { destructiveHint: true, openWorldHint: false },
+          },
+          ({ channelId }) => {
+            const channel = runtime.deleteGroup(channelId, id);
+            return result({ channelId: channel.id, deleted: true });
+          },
+        );
+      }
+      if (agent.permissions.createAgents) {
+        server.registerTool(
+          'create_agent',
+          {
+            description:
+              'Create an Isles Agent with its own session and a direct chat with you. It starts in the background: the result is { agentId, channelId, status } where channelId is your direct chat; hand over its first task there. harness defaults to yours (any ready harness). model and reasoningEffort default to yours on the same harness, otherwise to that harness default. permissions, dangerFullAccess and workspacePaths must stay within what you hold. Live message intake follows yours.',
+            inputSchema: {
+              name: z.string().trim().min(1).max(80),
+              role: agentRoleSchema.optional().describe('One-line role shown in list_contacts.'),
+              instructions: agentInstructionsSchema
+                .optional()
+                .describe('Detailed role instructions written into its AGENTS.md.'),
+              harness: harnessIdSchema.optional(),
+              model: z.string().min(1).max(120).optional(),
+              reasoningEffort: z.string().min(1).max(24).optional(),
+              permissions: agentPermissionsInputSchema
+                .optional()
+                .describe('Permissions to grant, each one you hold yourself.'),
+              workspacePaths: workspacePathsSchema
+                .optional()
+                .describe('Additional directories, chosen from your own.'),
+              dangerFullAccess: z.boolean().optional(),
+            },
+            annotations: { destructiveHint: false, openWorldHint: false },
+          },
+          async (input) => {
+            const created = await runtime.agents.createAgentFor(id, input);
+            return result({
+              ...created,
+              status: runtime.directory.presence(store.agents.get(created.agentId)).status,
+            });
+          },
+        );
+        server.registerTool(
+          'update_agent',
+          {
+            description:
+              'Update the role, role instructions or permissions of an Agent you created directly. Permissions you pass are merged into its current ones and must stay within yours. Changes take effect when it finishes its current work.',
+            inputSchema: {
+              agentId: z.uuid(),
+              role: agentRoleSchema.optional(),
+              instructions: agentInstructionsSchema.optional(),
+              permissions: agentPermissionsInputSchema.optional(),
+            },
+            annotations: { destructiveHint: false, openWorldHint: false },
+          },
+          async ({ agentId, ...update }) => {
+            const updated = await runtime.agents.updateAgentFor(id, agentId, update);
+            return result({
+              agentId,
+              role: updated.role,
+              instructions: updated.instructions,
+              permissions: updated.permissions,
+            });
+          },
+        );
+        server.registerTool(
+          'delete_agent',
+          {
+            description:
+              'Delete an Agent you created directly. Its native process stops and it leaves its groups; its history stays available to Admin.',
+            inputSchema: { agentId: z.uuid() },
+            annotations: { destructiveHint: true, openWorldHint: false },
+          },
+          async ({ agentId }) => {
+            await runtime.agents.deleteAgentFor(id, agentId);
+            return result({ agentId, deleted: true });
           },
         );
       }

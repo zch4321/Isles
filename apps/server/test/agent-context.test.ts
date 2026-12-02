@@ -173,7 +173,7 @@ async function fixture() {
       name: 'Context agent',
       model: 'context-model',
       reasoningEffort: 'high',
-      canCreateGroups: true,
+      permissions: { createGroups: true },
     },
   });
   expect(response.statusCode).toBe(201);
@@ -236,7 +236,7 @@ describe('Agent context and explicit new sessions', () => {
       channelId: f.agent.channelId,
       workspace: f.detail().agent.workspace,
       model: 'context-model',
-      canCreateGroups: true,
+      permissions: { createGroups: true },
       control: 'running',
       onlineStatus: 'idle',
     });

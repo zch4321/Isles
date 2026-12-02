@@ -30,7 +30,7 @@ function fixture() {
       model: 'test-model',
       reasoningEffort: 'high',
       nativeHome: join(root, 'native'),
-      canCreateGroups: true,
+      permissions: { createGroups: true },
       workspacePaths,
     });
   return { store, open, path, create };

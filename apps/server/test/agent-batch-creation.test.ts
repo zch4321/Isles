@@ -22,7 +22,7 @@ const input = {
 };
 const storedInput: NewAgent = {
   ...input,
-  canCreateGroups: false,
+  permissions: { createGroups: false },
   nativeHome: 'test-native-home',
 };
 async function directory() {
@@ -65,7 +65,7 @@ describe('Agent batch creation', () => {
     const response = await create({
       ...input,
       count: 3,
-      canCreateGroups: true,
+      permissions: { createGroups: true },
       steerEnabled: true,
       dangerFullAccess: true,
     });
@@ -81,7 +81,7 @@ describe('Agent batch creation', () => {
         harness: 'codex',
         model: 'test-model',
         reasoningEffort: 'high',
-        canCreateGroups: true,
+        permissions: { createGroups: true },
         steerEnabled: true,
         dangerFullAccess: true,
       });
@@ -104,7 +104,12 @@ describe('Agent batch creation', () => {
     const batch = await create({ ...input, name: '  sol  ' });
     expect(batch.statusCode).toBe(201);
     expect(batch.json().agents).toMatchObject([
-      { name: 'sol-1', canCreateGroups: false, steerEnabled: false, dangerFullAccess: false },
+      {
+        name: 'sol-1',
+        permissions: { createGroups: false },
+        steerEnabled: false,
+        dangerFullAccess: false,
+      },
     ]);
   });
 

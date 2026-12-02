@@ -324,13 +324,13 @@ export class ChannelRepository extends Repository {
   }
 
   /** Retire only this group; merged native turns and member identities remain intact. */
-  deleteGroup(id: string): Channel {
+  deleteGroup(id: string, actor: Actor = ADMIN_ID): Channel {
     return this.store.change(() => {
       const channel = this.get(id);
       if (channel.platform !== 'isles' || channel.kind !== 'group')
         throw new HttpError(400, '请选择 Isles 群聊');
       if (channel.deletedAt) return this.public(id);
-      this.store.messages.system(id, 'Admin 删除了群聊，聊天历史已保留。');
+      this.store.messages.system(id, `${this.actorName(actor)} 删除了群聊，聊天历史已保留。`);
       this.db
         .update(channels)
         .set({ paused: true, deletedAt: now(), updatedAt: now() })
@@ -405,7 +405,7 @@ export class ChannelRepository extends Repository {
     return added;
   }
 
-  removeMember(id: string, agentId: string) {
+  removeMember(id: string, agentId: string, actor: Actor = ADMIN_ID) {
     this.group(id);
     if (agentId === ADMIN_ID || !this.isMember(id, agentId))
       throw new HttpError(404, '该 Agent 不在群中');
@@ -415,7 +415,10 @@ export class ChannelRepository extends Repository {
         .where(and(eq(channelMembers.channelId, id), eq(channelMembers.participantId, agentId)))
         .run();
       this.store.deliveries.dropForMember(id, agentId, 'Agent 已移出群聊。');
-      this.store.messages.system(id, `Admin 将 ${this.agentName(agentId)} 移出了群聊。`);
+      this.store.messages.system(
+        id,
+        `${this.actorName(actor)} 将 ${this.agentName(agentId)} 移出了群聊。`,
+      );
       this.store.event('channel', { channelId: id }, { members: 'removed' });
     });
   }

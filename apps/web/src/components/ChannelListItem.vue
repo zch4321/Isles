@@ -19,6 +19,8 @@ const props = defineProps<{
   platformName: string;
   directory: Directory;
   selected: boolean;
+  /** Nesting level in the Agents list: created Agents sit under their creator. */
+  depth?: number;
 }>();
 
 const agent = computed(() => directAgent(props.channel, props.directory));
@@ -57,6 +59,10 @@ const held = computed(() =>
   <button
     type="button"
     :aria-current="selected || undefined"
+    :data-depth="depth"
+    :style="
+      depth ? { marginLeft: `${depth * 16}px`, width: `calc(100% - ${depth * 16}px)` } : undefined
+    "
     class="group relative flex min-h-14 w-full items-center gap-2.5 rounded-[9px] px-3 py-2.5 text-left transition-colors hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none aria-[current=true]:bg-primary-soft aria-[current=true]:[--avatar-ring:var(--primary-soft)]"
   >
     <span

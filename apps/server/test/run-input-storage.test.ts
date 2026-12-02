@@ -27,7 +27,7 @@ async function fixture() {
     name: 'Reader',
     model: 'test-model',
     reasoningEffort: 'high',
-    canCreateGroups: false,
+    permissions: { createGroups: false },
     steerEnabled: true,
     nativeHome: 'test-native-home',
   });

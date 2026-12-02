@@ -30,6 +30,7 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import {
   byActivity,
+  byCreation,
   directAgent,
   isAgentDirect,
   isIslesDirect,
@@ -86,6 +87,18 @@ function matches(channel: Channel, query: string) {
     .toLowerCase()
     .includes(query);
 }
+const tree = computed(() => {
+  const all = (channels.data.value?.channels ?? []).toSorted(byActivity);
+  return byCreation(
+    all.filter(
+      (channel) =>
+        isIslesDirect(channel) &&
+        !channel.deletedAt &&
+        directAgent(channel, directory.value)?.lifecycle !== 'deleted',
+    ),
+    directory.value,
+  );
+});
 const sections = computed(() => {
   const query = search.value.trim().toLowerCase();
   const all = (channels.data.value?.channels ?? []).toSorted(byActivity);
@@ -110,7 +123,10 @@ const sections = computed(() => {
       id: 'agents',
       title: 'Agents',
       total: directs.length,
-      items: directs.filter((channel) => matches(channel, query)),
+      // Searching and filtering show a flat result list.
+      items: (filtering.value ? directs : tree.value.ordered).filter((channel) =>
+        matches(channel, query),
+      ),
       create: { label: '新建 Agent', kind: 'agent' as const },
       empty: '新建一个 Agent，开始私聊。',
     },
@@ -302,6 +318,7 @@ async function refresh() {
               :platform-name="platformName(channel.platform)"
               :directory="directory"
               :selected="channel.id === selectedId"
+              :depth="filtering ? 0 : (tree.depths.get(channel.id) ?? 0)"
               @click="$emit('select', channel.id)"
             />
           </nav>

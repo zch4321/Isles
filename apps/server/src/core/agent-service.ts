@@ -1,4 +1,10 @@
-import type { CreateAgent, CreateAgents, UpdateAgent } from '@isles/contracts';
+import type {
+  AgentPermissions,
+  AgentPermissionsInput,
+  CreateAgent,
+  CreateAgents,
+  UpdateAgent,
+} from '@isles/contracts';
 import { HttpError } from '../errors.js';
 import type { HarnessRegistry } from '../harness/registry.js';
 import type { Logger } from '../logging.js';
@@ -9,9 +15,30 @@ import {
   workspacePathIdentity,
   workspacePathKey,
 } from '../runtime/workspace-paths.js';
-import type { AgentRecord, NewAgent, Store } from '../storage/store.js';
+import {
+  mergePermissions,
+  NO_PERMISSIONS,
+  type AgentRecord,
+  type NewAgent,
+  type Store,
+} from '../storage/store.js';
 import type { AccountService } from './account-service.js';
 import type { AgentScheduler } from './agent-scheduler.js';
+
+/** What an Agent may choose for a new Agent; everything else is inherited or defaulted. */
+export interface AgentCreation {
+  name: string;
+  role?: string | undefined;
+  instructions?: string | undefined;
+  harness?: string | undefined;
+  model?: string | undefined;
+  reasoningEffort?: string | undefined;
+  permissions?: AgentPermissionsInput | undefined;
+  workspacePaths?: string[] | undefined;
+  dangerFullAccess?: boolean | undefined;
+}
+
+const PERMISSION_KEYS = Object.keys(NO_PERMISSIONS) as (keyof AgentPermissions)[];
 
 /** Application use cases for native Agent configuration and lifecycle. */
 export class AgentService {
@@ -33,6 +60,106 @@ export class AgentService {
     const agent = this.store.agents.create(this.withSharedWorkspaces(prepared));
     this.startCreatedAgent(agent);
     return this.store.agents.public(agent.id);
+  }
+
+  /** The creator may grant only what it holds itself, and its Admin-granted scope bounds the rest. */
+  private authorizeCreation(creatorId: string, input: AgentCreation) {
+    const creator = this.scheduler.running(creatorId);
+    this.requireCreateAgents(creator);
+    this.requirePermissionsWithin(creator, input.permissions);
+    if (input.dangerFullAccess && !creator.dangerFullAccess)
+      throw new HttpError(403, '创建者没有完全访问权限，不能授予新 Agent');
+    return creator;
+  }
+  private requireCreateAgents(creator: AgentRecord) {
+    if (!creator.permissions.createAgents) throw new HttpError(403, '该 Agent 没有创建 Agent 权限');
+  }
+  private requirePermissionsWithin(
+    creator: AgentRecord,
+    requested: AgentPermissionsInput | undefined,
+  ) {
+    const exceeded = PERMISSION_KEYS.filter(
+      (key) => requested?.[key] === true && !creator.permissions[key],
+    );
+    if (exceeded.length)
+      throw new HttpError(403, `创建者没有 ${exceeded.join('、')} 权限，不能授予新 Agent`);
+  }
+
+  /** Returns once the Agent is recorded; its native session starts in the background. */
+  async createAgentFor(creatorId: string, input: AgentCreation) {
+    const creator = this.authorizeCreation(creatorId, input);
+    const harness = input.harness ?? creator.harness;
+    const adapter = this.harnesses.get(harness);
+    const sameHarness = harness === creator.harness;
+    let model = input.model ?? (sameHarness ? creator.model : undefined);
+    let reasoningEffort =
+      input.reasoningEffort ??
+      (sameHarness && model === creator.model ? creator.reasoningEffort : undefined);
+    if (model === undefined || reasoningEffort === undefined) {
+      await this.assertHarnessReady(adapter);
+      const models = await adapter.catalog.models();
+      const entry =
+        model === undefined
+          ? (models.find((candidate) => candidate.isDefault) ?? models[0])
+          : models.find((candidate) => candidate.model === model);
+      if (!entry) throw new HttpError(400, '请选择实际可用的模型和推理等级');
+      model = entry.model;
+      reasoningEffort ??= entry.defaultReasoningEffort;
+    }
+    const allowed = new Set(
+      mergeWorkspacePaths(this.workspace.sharedWorkspacePaths, creator.workspacePaths).map(
+        workspacePathIdentity,
+      ),
+    );
+    const workspacePaths = normalizeWorkspacePaths(input.workspacePaths ?? []);
+    const outside = workspacePaths.find((path) => !allowed.has(workspacePathIdentity(path)));
+    if (outside !== undefined) throw new HttpError(403, `创建者的附加目录不包含：${outside}`);
+    const prepared = await this.prepareAgent(
+      {
+        harness,
+        name: input.name,
+        role: input.role,
+        instructions: input.instructions,
+        model,
+        reasoningEffort,
+        permissions: input.permissions ?? {},
+        steerEnabled: creator.steerEnabled && adapter.descriptor.capabilities.steer,
+        dangerFullAccess: input.dangerFullAccess ?? false,
+        workspacePaths,
+      },
+      creatorId,
+    );
+    // Catalog lookups yield; the creator's permissions may have changed meanwhile.
+    this.authorizeCreation(creatorId, input);
+    const agent = this.store.agents.create(this.withSharedWorkspaces(prepared));
+    this.startCreatedAgent(agent);
+    return {
+      agentId: agent.id,
+      channelId: this.store.channels.requireAgentDirect(creatorId, agent.id).id,
+    };
+  }
+
+  /** Agents manage only the live Agents they created directly. */
+  private managedChild(creatorId: string, agentId: string) {
+    const creator = this.scheduler.running(creatorId);
+    this.requireCreateAgents(creator);
+    const child = this.store.agents.get(agentId);
+    if (child.createdBy !== creatorId || child.lifecycle === 'deleted')
+      throw new HttpError(403, '只能管理自己直接创建的 Agent');
+    return creator;
+  }
+  async updateAgentFor(
+    creatorId: string,
+    agentId: string,
+    update: Pick<UpdateAgent, 'role' | 'instructions' | 'permissions'>,
+  ) {
+    const creator = this.managedChild(creatorId, agentId);
+    this.requirePermissionsWithin(creator, update.permissions);
+    return this.updateAgent(agentId, update);
+  }
+  async deleteAgentFor(creatorId: string, agentId: string) {
+    this.managedChild(creatorId, agentId);
+    return this.deleteAgent(agentId);
   }
   async createAgents(input: CreateAgents) {
     const { count = 1, ...configuration } = input;
@@ -73,13 +200,16 @@ export class AgentService {
     );
     return operation;
   }
-  private async prepareAgent(input: CreateAgent): Promise<NewAgent> {
-    this.scheduler.assertReady();
-    const adapter = this.harnesses.get(input.harness);
-    this.validateSteer(adapter.descriptor.capabilities.steer, input.steerEnabled);
+  private async assertHarnessReady(adapter: ReturnType<HarnessRegistry['get']>) {
     const status = await adapter.catalog.status();
     if (!status.available || !status.authenticated)
       throw new HttpError(503, status.error ?? `${adapter.descriptor.displayName} 原生认证不可用`);
+  }
+  private async prepareAgent(input: CreateAgent, createdBy?: string): Promise<NewAgent> {
+    this.scheduler.assertReady();
+    const adapter = this.harnesses.get(input.harness);
+    this.validateSteer(adapter.descriptor.capabilities.steer, input.steerEnabled);
+    await this.assertHarnessReady(adapter);
     const model = (await adapter.catalog.models()).find((m) => m.model === input.model);
     if (!model || !model.supportedReasoningEfforts.includes(input.reasoningEffort))
       throw new HttpError(400, '请选择实际可用的模型和推理等级');
@@ -87,7 +217,8 @@ export class AgentService {
     return {
       ...input,
       workspacePaths: normalizeWorkspacePaths(input.workspacePaths ?? []),
-      canCreateGroups: input.canCreateGroups ?? false,
+      permissions: input.permissions ?? {},
+      ...(createdBy !== undefined && { createdBy }),
       steerEnabled: input.steerEnabled ?? false,
       dangerFullAccess: input.dangerFullAccess ?? false,
       nativeHome: adapter.nativeHome,
@@ -126,12 +257,17 @@ export class AgentService {
     }
     if (update.workspacePaths !== undefined)
       update = { ...update, workspacePaths: normalizeWorkspacePaths(update.workspacePaths) };
+    if (update.permissions !== undefined)
+      update = {
+        ...update,
+        permissions: mergePermissions(agent.permissions, update.permissions),
+      };
     const changed = Object.fromEntries(
       Object.entries(update).filter(
         ([key, value]) =>
           value !== undefined &&
-          (key === 'workspacePaths'
-            ? JSON.stringify(value) !== JSON.stringify(agent.workspacePaths)
+          (key === 'workspacePaths' || key === 'permissions'
+            ? JSON.stringify(value) !== JSON.stringify(agent[key])
             : value !== agent[key as keyof AgentRecord]),
       ),
     ) as Partial<
@@ -140,7 +276,7 @@ export class AgentService {
         | 'name'
         | 'model'
         | 'reasoningEffort'
-        | 'canCreateGroups'
+        | 'permissions'
         | 'steerEnabled'
         | 'dangerFullAccess'
         | 'workspacePaths'

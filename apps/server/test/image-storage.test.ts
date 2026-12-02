@@ -29,7 +29,7 @@ async function fixture() {
       name,
       model: 'test-model',
       reasoningEffort: 'high',
-      canCreateGroups: false,
+      permissions: { createGroups: false },
       nativeHome: 'test-native-home',
     });
   const agent = createAgent('Image agent');

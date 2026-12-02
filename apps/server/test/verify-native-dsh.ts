@@ -102,7 +102,7 @@ try {
     name: 'DSH 验证',
     model: model.model,
     reasoningEffort: model.defaultReasoningEffort,
-    canCreateGroups: false,
+    permissions: { createGroups: false },
     steerEnabled: false,
   })) as Agent;
   agent = await ready(agent);
