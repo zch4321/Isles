@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { Console } from 'node:console';
 import { Buffer } from 'node:buffer';
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -11,6 +12,14 @@ import { additionalRoots } from './dsh-shared-roots.mjs';
 // Resolve against the installed carrier, including Desktop's bundled runtime.
 // The plugin itself is a deployment resource and has no npm dependency tree.
 const carrierRequire = createRequire(process.argv[1]);
+// Show canonical paths, matching how additional roots are granted.
+const canonical = (path) => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+};
 const native = (name) => import(pathToFileURL(carrierRequire.resolve(name)).href);
 const [
   { JsonRpcLineTransport },
@@ -266,7 +275,7 @@ export function apply(ctx, config = {}) {
       text: ({ agent }) => {
         const rec = agent && ownedRecord(agent);
         if (!rec || rec.dangerFullAccess) return '';
-        return `Isles writable directories under workspace-write mode: ${JSON.stringify([rec.cwd, ...additionalRoots(config)])}. To request approval for another directory, retry with sandbox_permissions and justification in Isles.`;
+        return `Isles writable directories under workspace-write mode: ${JSON.stringify([canonical(rec.cwd), ...additionalRoots(config)])}. To request approval for another directory, retry with sandbox_permissions and justification in Isles.`;
       },
     });
   });

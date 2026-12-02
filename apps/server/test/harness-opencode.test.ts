@@ -411,7 +411,8 @@ describe('OpenCode v2 adapter', () => {
     const f = await fixture();
     const path = join(f.root, 'repo[one].(copy)+^$');
     await mkdir(path);
-    f.agent.workspacePaths = [await realpath(path)];
+    const real = await realpath(path);
+    f.agent.workspacePaths = [real];
     const session = await f.connect();
     const id = await session.createSession(() => {});
     const rules = f.native.sessions.get(id)!.permissions as OpenCodePermissionRule[];
@@ -420,7 +421,7 @@ describe('OpenCode v2 adapter', () => {
         (rule) =>
           rule.action === 'external_directory' && nativeWildcardMatch(resource, rule.resource),
       );
-    expect(allowed(join(path, 'nested', 'file.txt'))?.effect).toBe('allow');
+    expect(allowed(join(real, 'nested', 'file.txt'))?.effect).toBe('allow');
     expect(allowed(join(f.root, 'repooneXcopy', 'file.txt'))).toBeUndefined();
   });
   it('sets full access only for the configured Agent session', async () => {

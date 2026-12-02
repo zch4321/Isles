@@ -222,6 +222,21 @@ try {
   const approvalCtx = new Context();
   approvalCtx.on('approval/request', () => Promise.resolve('allowed-once'), { global: true });
   const approval = new ApprovalService(approvalCtx, { policy: 'ask' });
+  // DSH 0.2.2 reads turn and policy state through a session projection registered
+  // at service init; this standalone fixture folds the same events from its log.
+  if ('approvalProjectionHandle' in approval && !approval.approvalProjectionHandle)
+    approval.approvalProjectionHandle = {
+      stateOf: (log) => {
+        const state = { policy: null, turnOpen: false };
+        for (let seq = 0; seq < log.seq; seq++) {
+          const event = log.eventAt(seq);
+          if (event.type === 'turn/start') state.turnOpen = true;
+          else if (event.type === 'turn/end') state.turnOpen = false;
+          else if (event.type === 'approval/policy') state.policy = event.data.policy;
+        }
+        return state;
+      },
+    };
   const events = [{ type: 'turn/start', data: { turn: 1 } }];
   const session = {
     get seq() {

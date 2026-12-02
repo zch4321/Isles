@@ -59,7 +59,10 @@ async function commandAt(
       const relative = reference.replace(/^(?:%~dp0|%dp0%|\$basedir|\$PSScriptRoot)[\\/]?/i, '');
       if (/[$%]/.test(relative))
         throw new Error(`${profile.displayName} 启动文件包含无法解析的路径`);
-      script = isAbsolute(relative) ? relative : resolve(dirname(path), relative);
+      // Launchers use Windows separators; split them so the host path module joins them.
+      script = isAbsolute(relative)
+        ? relative
+        : resolve(dirname(path), ...relative.split(/[\\/]+/));
       await access(script);
     }
     return commandAt(script, platform, profile);
