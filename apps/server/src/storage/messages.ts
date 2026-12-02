@@ -191,9 +191,9 @@ export class MessageRepository extends Repository {
 
   save(channelId: string, sender: Sender, input: MessageInput): StoredMessage {
     return this.store.change(() => {
+      if (sender.type === 'admin') this.store.channels.requireIsles(channelId);
       const channel = this.store.channels.writable(channelId);
       const senderId = sender.type === 'admin' ? ADMIN_ID : sender.id;
-      if (sender.type === 'admin') this.store.channels.requireIsles(channel);
       if (sender.type === 'agent' && !this.store.channels.isMember(channelId, sender.id))
         throw new HttpError(403, '只能在自己所在的频道发言');
       const members = new Set(

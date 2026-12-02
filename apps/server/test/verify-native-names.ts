@@ -232,7 +232,7 @@ try {
   const peerPrefix = peer.id.slice(0, 8);
   progress('native Agent resolves duplicate names through directories');
   app.isles.runtime.send(group.id, {
-    body: `Acceptance check: reread your workspace AGENTS.md. The two groups and two Agents have duplicate names. This group's short suffix is #${groupPrefix}; the peer author's short suffix is #${peerPrefix}. Use list_channels and list_agents to obtain full IDs; use read_messages on this group to locate the peer evidence message. Send an official reply to that peer message in this exact group with body exactly ${reply}, replyTo its sequence, and mentions containing the peer's full Agent ID. Then send_message to private with body exactly ${ack}. End your turn. Do not publish in the other group.`,
+    body: `Acceptance check: reread your workspace AGENTS.md. The two groups and two Agents have duplicate names. This group's short suffix is #${groupPrefix}; the peer author's short suffix is #${peerPrefix}. Use list_channels and list_contacts to obtain full IDs; use read_messages on this group to locate the peer evidence message. Send an official reply to that peer message in this exact group with body exactly ${reply}, replyTo its sequence, and mentions containing the peer's full Agent ID. Then send_message to private with body exactly ${ack}. End your turn. Do not publish in the other group.`,
     clientId: randomUUID(),
   });
   app.isles.runtime.messages.updateChannel(group.id, { paused: false });
@@ -260,7 +260,7 @@ try {
   assert.ok(input.includes(`channel: ${JSON.stringify(groupName)}#${groupPrefix}`));
   assert.ok(input.includes(`from: agent:${JSON.stringify(name)}#${peerPrefix}`));
   assert.ok(!input.includes(group.id) && !input.includes(peer.id));
-  for (const name of ['list_channels', 'list_agents', 'read_messages'])
+  for (const name of ['list_channels', 'list_contacts', 'read_messages'])
     assert.ok(report.tools.some((call) => call.agentId === reader.id && call.name === name));
   assert.ok(
     report.tools.some(
@@ -281,7 +281,7 @@ try {
   });
   report.inbox = await tool(reader, 'receive_messages', { channelId: other.id, limit: 100 });
   assert.ok(report.inbox.includes(`channel: ${JSON.stringify(groupName)}#${other.id.slice(0, 8)}`));
-  const contacts = JSON.parse(await tool(reader, 'list_agents')).agents as {
+  const contacts = JSON.parse(await tool(reader, 'list_contacts')).contacts as {
     id: string;
     name: string;
   }[];

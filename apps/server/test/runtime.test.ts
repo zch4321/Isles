@@ -1475,8 +1475,8 @@ describe('durable runtime with simulated Codex', () => {
       (await client.listTools()).tools.map((t) => t.name).sort();
     let client = await connect();
     expect(await tools(client)).toEqual([
-      'list_agents',
       'list_channels',
+      'list_contacts',
       'read_messages',
       'receive_messages',
       'send_message',

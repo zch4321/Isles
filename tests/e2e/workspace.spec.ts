@@ -284,6 +284,8 @@ test('switches registered harness catalogs and cached selections without applyin
   expect(creation.request().postDataJSON()).toEqual({
     harness: 'semantic-test',
     name: 'Semantic catalog test',
+    role: '',
+    instructions: '',
     workspacePaths: [],
     count: 1,
     model: 'semantic-model',

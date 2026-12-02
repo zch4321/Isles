@@ -117,12 +117,15 @@ const error = computed(() => rename.error.value?.message ?? remove.error.value?.
 <template>
   <div>
     <section class="grid gap-4 border-b border-line p-4">
-      <p v-if="channel.deletedAt" class="info-box">
+      <p v-if="channel.deletedAt && channel.peerAgentId" class="info-box">
+        其中一方 Agent 已删除，私聊以只读方式保留。聊天历史已保留。
+      </p>
+      <p v-else-if="channel.deletedAt" class="info-box">
         此群聊已删除，对话以只读方式保留。聊天历史和工作文件已保留，成员 Agent 保持各自运行状态。
       </p>
       <div v-if="!editable" class="grid gap-2">
         <span class="text-sm font-medium">{{
-          channel.kind === 'group' ? '群名' : '频道名称'
+          channel.kind === 'group' ? '群名' : channel.peerAgentId ? '私聊双方' : '频道名称'
         }}</span>
         <p class="text-sm break-words">{{ channel.name }}</p>
       </div>

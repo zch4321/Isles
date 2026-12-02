@@ -1,12 +1,14 @@
 import type { AgentControl, AttentionInput, CreateGroup, SendMessage } from '@isles/contracts';
 import { AccountService } from '../core/account-service.js';
 import { AgentScheduler } from '../core/agent-scheduler.js';
+import { Directory } from '../core/directory.js';
 import { AgentService } from '../core/agent-service.js';
 import { MessageService } from '../core/message-service.js';
 import { OutboundDispatcher } from '../core/outbound-dispatcher.js';
 import { HttpError } from '../errors.js';
 import type { HarnessRegistry } from '../harness/registry.js';
 import { PlatformRegistry } from '../platforms/registry.js';
+import { isAdminDirect } from '../storage/channels.js';
 import type { Actor, ClaimedChannel, MessageInput, Store } from '../storage/store.js';
 import { MessageImages } from './images.js';
 import type { AgentWorkspace } from './workspace.js';
@@ -25,6 +27,7 @@ export class Runtime {
   readonly outbound: OutboundDispatcher;
   readonly agents: AgentService;
   readonly scheduler: AgentScheduler;
+  readonly directory: Directory;
 
   constructor(
     readonly store: Store,
@@ -43,6 +46,7 @@ export class Runtime {
       workspace.redactor,
       workspace.log,
     );
+    this.directory = new Directory(store);
     this.scheduler = new AgentScheduler(store, harnesses, workspace, this.images);
     this.agents = new AgentService(store, harnesses, workspace, this.scheduler, this.accounts);
   }
@@ -63,7 +67,7 @@ export class Runtime {
 
   send(channelId: string, input: SendMessage) {
     const channel = this.store.channels.get(channelId);
-    if (channel.agentId && this.scheduler.isDeleting(channel.agentId))
+    if (isAdminDirect(channel) && this.scheduler.isDeleting(channel.agentId!))
       throw new HttpError(409, 'Agent 正在删除，私聊即将转为只读');
     return this.messages.send(channelId, input);
   }

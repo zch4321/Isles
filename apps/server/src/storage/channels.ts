@@ -1,6 +1,6 @@
 import { channelSchema } from '@isles/contracts';
 import type { Channel, Participant, UpdateChannel } from '@isles/contracts';
-import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../errors.js';
 import { mergeWorkspacePaths } from '../runtime/workspace-paths.js';
@@ -20,6 +20,31 @@ import type { Actor } from './messages.js';
 
 export type ChannelRecord = typeof channels.$inferSelect;
 
+/** An Isles direct chat between two Agents; Admin may only watch and pause it. */
+export function isAgentDirect(channel: Pick<ChannelRecord, 'kind' | 'peerAgentId'>): boolean {
+  return channel.kind === 'direct' && channel.peerAgentId !== null;
+}
+
+/** An Isles direct chat between Admin and one Agent. */
+export function isAdminDirect(
+  channel: Pick<ChannelRecord, 'platform' | 'kind' | 'agentId' | 'peerAgentId'>,
+): boolean {
+  return (
+    channel.platform === 'isles' &&
+    channel.kind === 'direct' &&
+    channel.agentId !== null &&
+    channel.peerAgentId === null
+  );
+}
+
+export function closedChannelMessage(channel: Pick<ChannelRecord, 'kind' | 'peerAgentId'>) {
+  return isAgentDirect(channel) ? '其中一方 Agent 已删除，私聊历史只读' : '群聊已删除，历史只读';
+}
+
+function pair(a: string, b: string): [string, string] {
+  return a < b ? [a, b] : [b, a];
+}
+
 export class ChannelRepository extends Repository {
   get(id: string): ChannelRecord {
     const channel = this.db.select().from(channels).where(eq(channels.id, id)).get();
@@ -30,6 +55,11 @@ export class ChannelRepository extends Repository {
   requireIsles(channelOrId: ChannelRecord | string): ChannelRecord {
     const channel = typeof channelOrId === 'string' ? this.get(channelOrId) : channelOrId;
     if (channel.platform !== 'isles') throw new HttpError(403, '请在该外部平台发言');
+    if (isAgentDirect(channel))
+      throw new HttpError(
+        403,
+        '这是 Agent 之间的私聊。要参与讨论，请拉群或在与 Agent 的私聊中交代。',
+      );
     return channel;
   }
 
@@ -125,6 +155,7 @@ export class ChannelRepository extends Repository {
         kind: channels.kind,
         name: channels.name,
         agentId: channels.agentId,
+        peerAgentId: channels.peerAgentId,
       })
       .from(channels)
       .innerJoin(channelMembers, recipientMembership(agentId))
@@ -146,6 +177,93 @@ export class ChannelRepository extends Repository {
 
   forAgent(agentId: string): Channel[] {
     return this.labelChannels(agentId).map(({ id }) => this.public(id));
+  }
+
+  /** The Agent-to-Agent chat of two Agents, or null before their first message. */
+  findAgentDirect(a: string, b: string): ChannelRecord | null {
+    const [agentId, peerAgentId] = pair(a, b);
+    return (
+      this.db
+        .select()
+        .from(channels)
+        .where(and(eq(channels.agentId, agentId), eq(channels.peerAgentId, peerAgentId)))
+        .get() ?? null
+    );
+  }
+
+  /** Find or create the chat in one transaction; the unique index keeps concurrent calls idempotent. */
+  ensureAgentDirect(actor: string, targetId: string): ChannelRecord {
+    if (actor === targetId) throw new HttpError(400, '不能给自己发私聊消息');
+    return this.store.change(() => {
+      const target = this.db.select().from(agents).where(eq(agents.id, targetId)).get();
+      if (!target || target.lifecycle === 'deleted') throw new HttpError(404, '该 Agent 不存在');
+      const existing = this.findAgentDirect(actor, targetId);
+      if (existing) return existing;
+      const [agentId, peerAgentId] = pair(actor, targetId);
+      const id = randomUUID();
+      const timestamp = now();
+      this.db
+        .insert(channels)
+        .values({
+          id,
+          platform: 'isles',
+          kind: 'direct',
+          name: `${this.agentName(agentId)} · ${this.agentName(peerAgentId)}`,
+          agentId,
+          peerAgentId,
+          createdBy: actor,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        })
+        .run();
+      this.db
+        .insert(channelMembers)
+        .values(
+          [agentId, peerAgentId].map((participantId) => ({
+            channelId: id,
+            participantId,
+            addedBy: actor,
+            joinedAt: timestamp,
+          })),
+        )
+        .run();
+      this.store.event('channel', { channelId: id }, { created: true });
+      return this.get(id);
+    });
+  }
+
+  /** Existing chat only; reading never creates one. */
+  requireAgentDirect(actor: string, targetId: string): ChannelRecord {
+    if (actor === targetId) throw new HttpError(400, '不能与自己私聊');
+    const channel = this.findAgentDirect(actor, targetId);
+    if (!channel) throw new HttpError(404, '发送第一条消息后建立私聊');
+    return channel;
+  }
+
+  /** Mark Agent chats read-only when one of their Agents is deleted. */
+  closeAgentDirects(agentId: string, reason: string) {
+    const closing = this.db
+      .select({ id: channels.id })
+      .from(channels)
+      .where(
+        and(
+          liveChannel(),
+          or(eq(channels.agentId, agentId), eq(channels.peerAgentId, agentId)),
+          sql`${channels.peerAgentId} is not null`,
+        ),
+      )
+      .all();
+    for (const { id } of closing) {
+      this.store.messages.system(id, reason, []);
+      this.db
+        .update(channels)
+        .set({ deletedAt: now(), updatedAt: now() })
+        .where(eq(channels.id, id))
+        .run();
+      this.db.delete(attention).where(eq(attention.channelId, id)).run();
+      this.store.deliveries.drop(eq(deliveries.channelId, id), '私聊已关闭。');
+      this.store.event('group_deleted', { channelId: id }, { paused: true });
+    }
   }
 
   private existingAgents(ids: string[]) {
@@ -304,9 +422,8 @@ export class ChannelRepository extends Repository {
 
   writable(channelId: string): ChannelRecord {
     const channel = this.get(channelId);
-    if (channel.kind === 'group' && this.deletedAt(channelId))
-      throw new HttpError(409, '群聊已删除，历史只读');
-    if (channel.agentId && this.store.agents.get(channel.agentId).lifecycle === 'deleted')
+    if (this.deletedAt(channelId)) throw new HttpError(409, closedChannelMessage(channel));
+    if (isAdminDirect(channel) && this.store.agents.get(channel.agentId!).lifecycle === 'deleted')
       throw new HttpError(409, '该 Agent 已删除，私聊历史只读');
     return channel;
   }

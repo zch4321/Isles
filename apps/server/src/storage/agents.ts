@@ -1,6 +1,6 @@
 import { agentSchema, contextUsageSchema, workspacePathsSchema } from '@isles/contracts';
 import type { Agent, ContextUsage } from '@isles/contracts';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { HttpError } from '../errors.js';
@@ -33,6 +33,8 @@ type AgentUpdate = Partial<
     | 'steerEnabled'
     | 'dangerFullAccess'
     | 'name'
+    | 'role'
+    | 'instructions'
     | 'model'
     | 'reasoningEffort'
     | 'workspacePaths'
@@ -42,6 +44,8 @@ type AgentUpdate = Partial<
 export interface NewAgent {
   harness: string;
   name: string;
+  role?: string | undefined;
+  instructions?: string | undefined;
   model: string;
   reasoningEffort: string;
   canCreateGroups: boolean;
@@ -55,7 +59,11 @@ export interface NewAgent {
 export class AgentRepository extends Repository {
   get(id: string): AgentRecord {
     const agent = this.db.select().from(agents).where(eq(agents.id, id)).get();
-    const channel = this.db.select().from(channels).where(eq(channels.agentId, id)).get();
+    const channel = this.db
+      .select()
+      .from(channels)
+      .where(and(eq(channels.agentId, id), isNull(channels.peerAgentId)))
+      .get();
     if (!agent || !channel) throw new HttpError(404, 'Agent 不存在');
     return { ...agent, channelId: channel.id };
   }
@@ -70,9 +78,10 @@ export class AgentRepository extends Repository {
     });
   }
 
-  private onlineStatus(agent: AgentRecord): Agent['onlineStatus'] {
-    if (agent.lifecycle === 'creating' || agent.health === 'recovering') return 'starting';
-    if (agent.health === 'error') return 'needs_attention';
+  /** The facts behind both the UI status and the Agent-facing presence. */
+  signals(agent: AgentRecord) {
+    const starting = agent.lifecycle === 'creating' || agent.health === 'recovering';
+    const error = agent.health === 'error';
     const problem = this.db
       .select({ seq: deliveries.seq })
       .from(deliveries)
@@ -88,15 +97,28 @@ export class AgentRepository extends Repository {
       .from(runs)
       .where(and(eq(runs.agentId, agent.id), eq(runs.status, 'unknown')))
       .get();
-    if (problem || unknown) return 'needs_attention';
-    if (agent.control === 'stopped' || agent.lifecycle === 'deleted') return 'stopped';
     const question = this.db
       .select({ id: questions.id })
       .from(questions)
       .where(and(eq(questions.agentId, agent.id), eq(questions.status, 'pending')))
       .get();
-    if (question) return 'waiting_for_user';
-    return this.store.runs.hasActive(agent.id) ? 'busy' : 'idle';
+    return {
+      starting,
+      error,
+      needsReview: Boolean(problem || unknown),
+      stopped: agent.control === 'stopped' || agent.lifecycle === 'deleted',
+      waiting: Boolean(question),
+      busy: this.store.runs.hasActive(agent.id),
+    };
+  }
+
+  private onlineStatus(agent: AgentRecord): Agent['onlineStatus'] {
+    const signals = this.signals(agent);
+    if (signals.starting) return 'starting';
+    if (signals.error || signals.needsReview) return 'needs_attention';
+    if (signals.stopped) return 'stopped';
+    if (signals.waiting) return 'waiting_for_user';
+    return signals.busy ? 'busy' : 'idle';
   }
 
   private activeChannels(agentId: string): Agent['activeChannels'] {
@@ -127,10 +149,22 @@ export class AgentRepository extends Repository {
         platform: channels.platform,
         kind: channels.kind,
         name: channels.name,
+        peerAgentId: channels.peerAgentId,
       })
       .from(channels)
       .where(inArray(channels.id, [...channelIds]))
       .all();
+  }
+
+  /** Existing Agents in creation order, without UI projections. */
+  records(): AgentRecord[] {
+    return this.db
+      .select({ id: agents.id })
+      .from(agents)
+      .where(ne(agents.lifecycle, 'deleted'))
+      .orderBy(asc(agents.createdAt))
+      .all()
+      .map((r) => this.get(r.id));
   }
 
   list(includeDeleted = false): Agent[] {
@@ -275,6 +309,26 @@ export class AgentRepository extends Repository {
           .where(eq(channels.id, agent.channelId))
           .run();
         this.store.event('channel', { channelId: agent.channelId }, { name: record.name });
+        for (const direct of this.db
+          .select()
+          .from(channels)
+          .where(
+            and(
+              sql`${channels.peerAgentId} is not null`,
+              sql`(${channels.agentId} = ${id} or ${channels.peerAgentId} = ${id})`,
+            ),
+          )
+          .all()) {
+          const [first, second] = [direct.agentId!, direct.peerAgentId!].map((agentId) =>
+            agentId === id ? record.name! : this.get(agentId).name,
+          );
+          this.db
+            .update(channels)
+            .set({ name: `${first} · ${second}`, updatedAt: timestamp })
+            .where(eq(channels.id, direct.id))
+            .run();
+          this.store.event('channel', { channelId: direct.id }, { name: `${first} · ${second}` });
+        }
       }
       this.store.event('agent', { agentId: id }, record);
     });
@@ -431,7 +485,16 @@ export class AgentRepository extends Repository {
         .set({ ...update, updatedAt: now() })
         .where(eq(agents.id, id))
         .run();
-      this.db.delete(channelMembers).where(eq(channelMembers.participantId, id)).run();
+      // Agent chats keep both members: they become read-only history.
+      this.db
+        .delete(channelMembers)
+        .where(
+          and(
+            eq(channelMembers.participantId, id),
+            sql`${channelMembers.channelId} not in (select ${channels.id} from ${channels} where ${channels.peerAgentId} is not null)`,
+          ),
+        )
+        .run();
       this.db.delete(attention).where(eq(attention.agentId, id)).run();
       this.db
         .update(accounts)
@@ -453,6 +516,7 @@ export class AgentRepository extends Repository {
         .where(and(eq(steerBatches.agentId, id), eq(steerBatches.status, 'pending')))
         .all())
         this.store.steers.settlePending(batch.runId, 'dropped', reason);
+      this.store.channels.closeAgentDirects(id, `${agent.name} 已被删除，私聊历史只读。`);
       this.store.event('agent', { agentId: id }, update);
       for (const channel of joined) {
         if (channel.platform === 'isles' && channel.kind === 'group')

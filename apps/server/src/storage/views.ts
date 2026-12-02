@@ -24,7 +24,7 @@ import {
 import type { ChannelRecord } from './channels.js';
 
 export interface ChatExportSnapshot {
-  channel: Pick<ChannelRecord, 'id' | 'platform' | 'kind' | 'name' | 'agentId'>;
+  channel: Pick<ChannelRecord, 'id' | 'platform' | 'kind' | 'name' | 'agentId' | 'peerAgentId'>;
   exportedAt: string;
   participants: Participant[];
   messages: Omit<Message, 'channelId' | 'clientId' | 'deliveries'>[];
@@ -139,6 +139,7 @@ export class ViewRepository extends Repository {
           kind: channel.kind,
           name: channel.name,
           agentId: channel.agentId,
+          peerAgentId: channel.peerAgentId,
         },
         exportedAt,
         participants: this.store.channels.labelParticipants(),

@@ -26,10 +26,13 @@ import {
 } from '../runtime/envelope.js';
 import type { Runtime } from '../runtime/runtime.js';
 
-const agentIds = z.array(z.uuid()).max(50).describe('Full Agent IDs from list_agents.');
+const agentIds = z.array(z.uuid()).max(50).describe('Full Agent IDs from list_contacts.');
+const agentAlias = /^agent:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const messageChannel = z
-  .union([z.literal('private'), z.uuid()])
-  .describe('Full channel ID from list_channels, or private for your Isles chat with Admin.');
+  .union([z.literal('private'), z.uuid(), z.string().regex(agentAlias)])
+  .describe(
+    'Full channel ID from list_channels, private for your Isles chat with Admin, or agent:<agentId> for your direct chat with another Agent.',
+  );
 const toolCallSchema = z.looseObject({
   method: z.literal('tools/call'),
   params: z.looseObject({ arguments: z.record(z.string(), z.unknown()).default({}) }),
@@ -70,13 +73,25 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         throw new HttpError(401, 'Agent 已删除，MCP 身份已失效');
       const id = agent.id;
       const server = new McpServer({ name: 'isles', version: '0.4.0' });
-      const resolveChannel = (channelId: string) =>
-        channelId === 'private' ? agent.channelId : channelId;
+      // agent:<id> opens the direct chat with another Agent; only sending may create it.
+      const resolveChannel = (channelId: string, create = false) => {
+        if (channelId === 'private') return agent.channelId;
+        const target = agentAlias.exec(channelId)?.[1]?.toLowerCase();
+        if (!target) return channelId;
+        return create
+          ? store.channels.ensureAgentDirect(id, target).id
+          : store.channels.requireAgentDirect(id, target).id;
+      };
       // Membership and permissions are read again on every call, not from this connection.
       const member = (channelId: string) => {
         store.channels.get(channelId);
         if (store.channels.deletedAt(channelId) !== null)
-          throw new HttpError(410, '群聊已删除，不能继续访问');
+          throw new HttpError(
+            410,
+            store.channels.get(channelId).peerAgentId
+              ? '私聊已关闭，不能继续访问'
+              : '群聊已删除，不能继续访问',
+          );
         if (!store.channels.isMember(channelId, id))
           throw new HttpError(403, '只能访问自己所在的频道');
       };
@@ -112,8 +127,12 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
       const models = () => new Map(store.agents.list().map((entry) => [entry.id, entry.model]));
       const viewChannel = (value: Channel, agentModels: ReturnType<typeof models>) => {
         const account = value.members.find(({ participant }) => participant.id === id);
+        const peer = value.peerAgentId
+          ? value.members.find(({ participant }) => participant.id !== id)
+          : undefined;
         return {
           ...channelView(value),
+          ...(peer && { name: peer.participant.displayName }),
           account_id: account?.accountId ?? null,
           workspace_paths: value.workspacePaths,
           paused: value.paused,
@@ -134,7 +153,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         'send_message',
         {
           description:
-            'Publish a text or image message in a channel you belong to. External channels use your bound platform account. Use replyTo for a sequence in the same channel and a stable clientId to deduplicate retries. Returns the saved sequence. Check read_messages for the external send result.',
+            'Publish a text or image message in a channel you belong to. Pass agent:<agentId> to message another Agent directly; the chat is created on first send. External channels use your bound platform account. Use replyTo for a sequence in the same channel and a stable clientId to deduplicate retries. Returns { seq, channelId, recipients }: the saved sequence, the actual channel, and the other Isles Agents in it with their status. Check read_messages for the external send result.',
           inputSchema: {
             channelId: messageChannel,
             body: z.string().trim().max(32_000).default(''),
@@ -158,8 +177,6 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
           annotations: { destructiveHint: false, openWorldHint: true },
         },
         async ({ channelId, body, imagePaths, replyTo, mentions, clientId }) => {
-          channelId = resolveChannel(channelId);
-          member(channelId);
           if (!body && !imagePaths.length) throw new HttpError(400, '请输入文字或添加图片');
           const input = {
             body,
@@ -167,17 +184,47 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
             replyTo,
             mentions,
           };
-          const message = imagePaths.length
-            ? await runtime.publishImages(id, channelId, input, imagePaths)
-            : runtime.publish(id, channelId, input);
-          return result({ seq: message.seq });
+          // Statuses are read before this message wakes anyone: idle means it is handled now.
+          const recipientsOf = () =>
+            store.channels
+              .memberIds(channelId)
+              .filter((recipient) => recipient !== id)
+              .map((recipient) => {
+                const record = store.agents.get(recipient);
+                return {
+                  id: recipient,
+                  name: record.name,
+                  status: runtime.directory.presence(record).status,
+                };
+              });
+          let recipients: ReturnType<typeof recipientsOf> = [];
+          let message;
+          if (imagePaths.length) {
+            channelId = store.change(() => {
+              runtime.scheduler.running(id);
+              return resolveChannel(channelId, true);
+            });
+            member(channelId);
+            recipients = recipientsOf();
+            message = await runtime.publishImages(id, channelId, input, imagePaths);
+          } else {
+            // Creating the chat and publishing commit together.
+            message = store.change(() => {
+              runtime.scheduler.running(id);
+              channelId = resolveChannel(channelId, true);
+              member(channelId);
+              recipients = recipientsOf();
+              return runtime.publish(id, channelId, input);
+            });
+          }
+          return result({ seq: message.seq, channelId, recipients });
         },
       );
       server.registerTool(
         'read_messages',
         {
           description:
-            'Read channel history and inline images, including paused channels. The latest page is the default. Use next_after or next_before to continue. Your outgoing messages in external channels show their send status. Returned messages count as seen.',
+            'Read channel history and inline images, including paused channels. A channelId of agent:<agentId> reads your existing chat with that Agent. The latest page is the default. Use next_after or next_before to continue. Your outgoing messages in external channels show their send status. Returned messages count as seen.',
           inputSchema: {
             channelId: messageChannel,
             after: z.number().int().min(0).optional(),
@@ -224,7 +271,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         'receive_messages',
         {
           description:
-            'Receive unread messages and inline images immediately, including paused channels and channels with mentions-only attention. Pass channelId or platform to filter, or omit both for all channels. Call again on [has_more: true]. Returned messages count as seen. Folded history is available through read_messages.',
+            'Receive unread messages and inline images immediately, including paused channels and channels with mentions-only attention. Pass channelId (agent:<agentId> for a direct chat with an Agent) or platform to filter, or omit both for all channels. Call again on [has_more: true]. Returned messages count as seen. Folded history is available through read_messages.',
           inputSchema: {
             channelId: messageChannel.optional(),
             platform: platformIdSchema.optional(),
@@ -279,22 +326,13 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         },
       );
       server.registerTool(
-        'list_agents',
+        'list_contacts',
         {
           description:
-            'List Isles Agents with full IDs, names, harnesses and models. Use full IDs to invite Agents to Isles groups. Each Agent has its own session across platforms.',
+            'List Admin and every Isles Agent with full IDs, roles, harnesses, models and current status (idle, busy, waiting, starting, stopped, error). directChannelId appears when you already have a direct chat. Use full IDs to message Agents with agent:<agentId> and to invite them to groups.',
           annotations: { readOnlyHint: true, openWorldHint: false },
         },
-        () =>
-          result({
-            agents: store.agents.list().map((a) => ({
-              id: a.id,
-              name: a.name,
-              harness: a.harness,
-              model: a.model,
-              you: a.id === id,
-            })),
-          }),
+        () => result({ contacts: runtime.directory.contacts(id) }),
       );
       if (agent.canCreateGroups) {
         server.registerTool(

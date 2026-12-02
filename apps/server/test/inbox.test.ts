@@ -158,7 +158,11 @@ describe('MCP inbox delivery', () => {
         author,
       ),
     );
-    expect(ack).toEqual({ seq: 3 });
+    expect(ack).toMatchObject({
+      seq: 3,
+      channelId: expect.any(String),
+      recipients: expect.any(Array),
+    });
     await raw(
       'send_message',
       {
@@ -186,10 +190,10 @@ describe('MCP inbox delivery', () => {
     expect(history).toContain(`channel: "评审群"#${suffix(room.id)}`);
     expect(history).toContain(`from: agent:"Alice"#${suffix(formerAlice.id)}`);
     expect(history).toContain(`channel: "评审群"#${suffix(room.id)}, next_before:`);
-    const directory = JSON.parse(await raw('list_agents')) as {
-      agents: { id: string; name: string }[];
+    const directory = JSON.parse(await raw('list_contacts')) as {
+      contacts: { id: string; name: string }[];
     };
-    expect(directory.agents).toContainEqual(
+    expect(directory.contacts).toContainEqual(
       expect.objectContaining({ id: alice.id, name: 'Alice' }),
     );
     const channels = JSON.parse(await raw('list_channels')) as {
@@ -251,6 +255,8 @@ describe('MCP inbox delivery', () => {
     expect(privateReply.isError).not.toBe(true);
     expect(JSON.parse((privateReply.content as { text: string }[])[0]!.text)).toEqual({
       seq: 2,
+      channelId: a.channelId,
+      recipients: [],
     });
     expect((await send(room.id, 'Group reply', 1, 'reply')).isError).not.toBe(true);
     expect(app.isles.store.messages.list(a.channelId)[1]).toMatchObject({

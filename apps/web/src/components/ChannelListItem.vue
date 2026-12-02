@@ -37,7 +37,11 @@ const summary = computed(() => {
   return {
     text:
       preview(props.channel) ??
-      (agent.value ? agent.value.model : `${props.channel.members.length} 位成员`),
+      (agent.value
+        ? agent.value.model
+        : props.channel.peerAgentId
+          ? 'Agent 私聊'
+          : `${props.channel.members.length} 位成员`),
     active: false,
   };
 });
@@ -73,6 +77,12 @@ const held = computed(() =>
         <span
           class="truncate text-[13px] font-semibold text-ink group-aria-[current=true]:text-primary-ink"
           >{{ channel.name }}</span
+        >
+        <span
+          v-if="agent?.role"
+          data-testid="agent-role"
+          class="min-w-0 shrink truncate text-[11px] text-ink-3"
+          >{{ agent.role }}</span
         >
         <span
           v-if="channel.platform !== 'isles'"

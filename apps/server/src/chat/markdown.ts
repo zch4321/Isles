@@ -75,8 +75,13 @@ export function chatExportFormatter(timeZone: string, imageOrigin = 'http://127.
     const author = (message: ChatExportSnapshot['messages'][number]) =>
       `${authorName(message)}${roles[message.senderKind]}`;
     const direct = channel.kind === 'direct';
-    const name = channel.agentId ? (labels.get(channel.agentId) ?? channel.name) : channel.name;
-    const title = direct ? `与 ${name} 的聊天记录` : name;
+    const agentName = (id: string) => labels.get(id) ?? channel.name;
+    const name = channel.peerAgentId
+      ? `${agentName(channel.agentId!)} · ${agentName(channel.peerAgentId)}`
+      : channel.agentId
+        ? agentName(channel.agentId)
+        : channel.name;
+    const title = direct && !channel.peerAgentId ? `与 ${name} 的聊天记录` : name;
     const type = direct ? '私聊' : '群聊';
     const exported = dateTime(snapshot.exportedAt);
     const lines = [`# ${inline(title)}`, '', `- 类型：${type}`];

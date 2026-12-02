@@ -28,7 +28,13 @@ import IslesMark from './IslesMark.vue';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
-import { byActivity, directAgent, isIslesDirect, isIslesGroup } from '@/lib/channels';
+import {
+  byActivity,
+  directAgent,
+  isAgentDirect,
+  isIslesDirect,
+  isIslesGroup,
+} from '@/lib/channels';
 
 defineProps<{ selectedId: string }>();
 defineEmits<{
@@ -88,6 +94,7 @@ const sections = computed(() => {
   const active = all.filter((channel) => !deleted(channel));
   const groups = active.filter(isIslesGroup);
   const directs = active.filter(isIslesDirect);
+  const agentChats = active.filter(isAgentDirect);
   const external = active.filter((channel) => channel.platform !== 'isles');
   const history = all.filter(deleted);
   return [
@@ -107,6 +114,18 @@ const sections = computed(() => {
       create: { label: '新建 Agent', kind: 'agent' as const },
       empty: '新建一个 Agent，开始私聊。',
     },
+    ...(agentChats.length
+      ? [
+          {
+            id: 'agent-chats',
+            title: 'Agent 私聊',
+            total: agentChats.length,
+            items: agentChats.filter((channel) => matches(channel, query)),
+            create: undefined,
+            empty: '',
+          },
+        ]
+      : []),
     ...(external.length
       ? [
           {

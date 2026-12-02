@@ -28,6 +28,12 @@ export const agents = sqliteTable(
       .primaryKey()
       .references(() => participants.id),
     name: text().notNull(),
+    role: text().notNull().default(''),
+    instructions: text().notNull().default(''),
+    createdBy: text('created_by')
+      .notNull()
+      .default(ADMIN_ID)
+      .references(() => participants.id),
     harness: text().notNull(),
     model: text().notNull(),
     reasoningEffort: text('reasoning_effort').notNull(),
@@ -128,8 +134,10 @@ export const channels = sqliteTable(
     name: text().notNull(),
     accountId: text('account_id').references(() => accounts.id),
     externalId: text('external_id'),
-    // The Agent of an Isles direct chat.
+    // The Agent of an Isles direct chat. Agent-to-Agent chats hold the smaller Agent ID here.
     agentId: text('agent_id').references(() => agents.id),
+    // The second Agent of an Agent-to-Agent chat; null for chats with Admin.
+    peerAgentId: text('peer_agent_id').references(() => agents.id),
     paused: integer({ mode: 'boolean' }).notNull().default(false),
     workspacePaths: text('workspace_paths', { mode: 'json' })
       .$type<string[]>()
@@ -145,7 +153,12 @@ export const channels = sqliteTable(
     deletedAt: text('deleted_at'),
   },
   (t) => [
-    uniqueIndex('channels_isles_direct').on(t.agentId),
+    uniqueIndex('channels_isles_direct')
+      .on(t.agentId)
+      .where(sql`${t.platform} = 'isles' and ${t.kind} = 'direct' and ${t.peerAgentId} is null`),
+    uniqueIndex('channels_agent_direct')
+      .on(t.agentId, t.peerAgentId)
+      .where(sql`${t.peerAgentId} is not null`),
     uniqueIndex('channels_external_platform')
       .on(t.platform, t.externalId)
       .where(sql`${t.accountId} is null`),
@@ -153,8 +166,11 @@ export const channels = sqliteTable(
     check(
       'channels_kind_shape',
       sql`(${t.platform} = 'isles' and ${t.accountId} is null and ${t.externalId} is null
-        and ((${t.kind} = 'direct' and ${t.agentId} is not null) or (${t.kind} = 'group' and ${t.agentId} is null)))
+        and ((${t.kind} = 'direct' and ${t.agentId} is not null
+          and (${t.peerAgentId} is null or ${t.agentId} < ${t.peerAgentId}))
+          or (${t.kind} = 'group' and ${t.agentId} is null and ${t.peerAgentId} is null)))
         or (${t.platform} <> 'isles' and ${t.externalId} is not null and ${t.agentId} is null
+        and ${t.peerAgentId} is null
         and ((${t.kind} = 'direct' and ${t.accountId} is not null) or ${t.kind} = 'group'))`,
     ),
   ],

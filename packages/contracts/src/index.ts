@@ -142,6 +142,8 @@ export const channelRefSchema = z.object({
   platform: platformIdSchema,
   kind: channelKindSchema,
   name: z.string(),
+  /** The second Agent of an Agent-to-Agent direct chat; null for every other channel. */
+  peerAgentId: z.string().nullable(),
 });
 export const attentionLevelSchema = z.enum(['all', 'mentions']);
 export const attentionInputSchema = z.object({
@@ -179,10 +181,22 @@ export const workspaceSettingsSchema = workspaceSettingsUpdateSchema.extend({
   defaultSharedDir: z.string(),
   configFilePath: z.string(),
 });
+export const agentRoleSchema = z.string().trim().max(80);
+export const agentInstructionsSchema = z.string().max(8000);
+export const agentPresenceSchema = z.enum([
+  'idle',
+  'busy',
+  'waiting',
+  'starting',
+  'stopped',
+  'error',
+]);
 export const createAgentSchema = z
   .object({
     harness: harnessIdSchema,
     name: z.string().trim().min(1).max(80),
+    role: agentRoleSchema.optional(),
+    instructions: agentInstructionsSchema.optional(),
     model: z.string().min(1).max(120),
     reasoningEffort: z.string().min(1).max(24),
     canCreateGroups: z.boolean().default(false),
@@ -197,6 +211,8 @@ export const createAgentsSchema = createAgentSchema.extend({
 export const updateAgentSchema = z
   .object({
     name: z.string().trim().min(1).max(80).optional(),
+    role: agentRoleSchema.optional(),
+    instructions: agentInstructionsSchema.optional(),
     model: z.string().trim().min(1).max(120).optional(),
     reasoningEffort: z.string().trim().min(1).max(24).optional(),
     canCreateGroups: z.boolean().optional(),
@@ -273,6 +289,9 @@ export const addMembersSchema = z
 export const agentSchema = z.object({
   id: z.string().uuid(),
   name: z.string(),
+  role: z.string(),
+  instructions: z.string(),
+  createdBy: participantIdSchema,
   harness: harnessIdSchema,
   model: z.string(),
   reasoningEffort: z.string(),
@@ -508,6 +527,7 @@ export const eventPageSchema = z.object({
   latestCursor: z.number().int().nonnegative(),
 });
 export type Agent = z.infer<typeof agentSchema>;
+export type AgentPresence = z.infer<typeof agentPresenceSchema>;
 export type AgentLifecycle = z.infer<typeof agentLifecycleSchema>;
 export type AgentControl = z.infer<typeof agentControlSchema>;
 export type AgentHealth = z.infer<typeof agentHealthSchema>;

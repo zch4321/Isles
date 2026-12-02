@@ -1,7 +1,7 @@
 // Browser tests use a simulated native adapter and real REST/SSE/MCP/storage.
 // This executable is test-only and is never selected by the production server.
 import { ConfigManager } from '@isles/config';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -155,6 +155,18 @@ app.put<{ Body: { token: string; fault: TelegramFault } }>(
   ({ body }) => {
     telegramFaults.set(body.token, body.fault);
     return { ok: true };
+  },
+);
+app.post<{ Body: { from: string; to: string; body: string } }>(
+  '/api/__test/agent-chats',
+  ({ body }) => {
+    const chat = browserStore.channels.ensureAgentDirect(body.from, body.to);
+    browserStore.messages.save(
+      chat.id,
+      { type: 'agent', id: body.from },
+      { body: body.body, clientId: randomUUID() },
+    );
+    return { channelId: chat.id };
   },
 );
 const backgroundScenarios = new Map<string, () => void>();

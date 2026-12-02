@@ -134,7 +134,7 @@ Agent 的规则文件包含独立的“Shared workspace”章节：所有 Agent 
 
 Codex 默认使用 `workspace-write` 与 `approvalPolicy: on-request`，授权个人工作区及共享目录；开启完整访问时使用 `danger-full-access` 与 `never`。原生授权和用户问题在 Web 回答。原生子代理沿用 Codex 设置，由 Agent 自行使用，平台持续记录其原生活动；Isles 向固定主 thread 投递消息并恢复该 thread。首次创建通过 `thread/inject_items` 写入中性的 assistant 初始化标记 `Isles session initialized.`，使空 thread 可恢复；规则由工作目录文件加载，初始化不调用模型或生成 run。恢复失败显示具体原因。
 
-Web 和管理 HTTP API 暂无登录鉴权，仅供本机使用，不承诺把人类与本机进程安全隔离。MCP 的 bearer 身份绑定 Agent，每次调用重新校验频道成员关系与权限：所有 Agent 可用 `send_message`、`receive_messages`、`read_messages`、`list_channels`、`list_agents`；只有开启拉群权限的 Agent 能看到并调用 `create_group`、`invite_to_group`。权限修改立即在服务端生效，Agent 空闲时重启原生进程并恢复原 thread 以刷新工具列表。不提供创建 Agent、移出成员或 Agent 之间私聊的工具。全权限执行也不提供 Agent 之间的操作系统沙箱。
+Web 和管理 HTTP API 暂无登录鉴权，仅供本机使用，不承诺把人类与本机进程安全隔离。MCP 的 bearer 身份绑定 Agent，每次调用重新校验频道成员关系与权限：所有 Agent 可用 `send_message`、`receive_messages`、`read_messages`、`list_channels`、`list_contacts`；只有开启拉群权限的 Agent 能看到并调用 `create_group`、`invite_to_group`。权限修改立即在服务端生效，Agent 空闲时重启原生进程并恢复原 thread 以刷新工具列表。Agent 用 `send_message` 的 `agent:<agentId>` 地址私聊其他 Agent，首次发送时建立；不提供创建 Agent 或移出成员的工具。全权限执行也不提供 Agent 之间的操作系统沙箱。
 
 `receive_messages` 可指定频道或读取所有成员频道的排队消息（包括暂停群），默认最多 50 条、上限 100 条，按时间取最早未读并按频道返回文本；`[has_more: true]` 表示可继续调用，收件箱为空时立即返回 `[unread: none]`。每条实际返回的消息按接收 Agent 持久化为 `received`，分页中的其余消息继续排队；`read_messages` 同样记录实际返回的消息。执行状态和结果可在 Agent 详情中查看。自动输入保留每频道最近 10 条加全部未读 `@` 的既有规则，私聊中的用户消息全部保留；自动输入中跳过的消息仍可通过历史读取。
 
@@ -227,7 +227,7 @@ API 与存储中的 `threadId` 表示 adapter 返回的不透明原生 session I
 
 消息对象以 `channelId` + `seq` 定位，不再包含消息 `id`；`replyTo` 为同频道数字序号，执行输入为 `messageSeqs`。MCP 发言、收信和历史工具还接受 `channelId: "private"`，由服务端解析为调用 Agent 自己的私聊频道。完整字段、正文边界和分页标记见[消息协议](docs/message-protocol.md)。
 
-普通消息中的 JSON 引号名称和 `#` 短前缀是显示标签，不是工具地址。向某个名称的群发言，先用 `list_channels` 确认名称、成员及完整 ID，再传入 `channelId`；提及某个 Agent，先用 `list_agents` 取完整 ID，再传入 `mentions`。目录和群管理结果保留完整 ID、名称及配置，MCP `send_message` 成功只返回 `{ "seq": N }`。改名后重新查询目录；历史头部使用当前存储名称，已删除发送者仍可读，原始作者的内部 ID 不变。同名消歧包含已删除的历史 Agent；群名仅在接收 Agent 已加入的群之间比较。名称标签规则只改变模型消息的呈现，不另增寻址字段；steer 字段与批次基线按前述接口和数据政策处理。
+普通消息中的 JSON 引号名称和 `#` 短前缀是显示标签，不是工具地址。向某个名称的群发言，先用 `list_channels` 确认名称、成员及完整 ID，再传入 `channelId`；提及某个 Agent，先用 `list_contacts` 取完整 ID，再传入 `mentions`。目录和群管理结果保留完整 ID、名称及配置，MCP `send_message` 成功返回 `{ "seq", "channelId", "recipients" }`，`recipients` 列出频道内其他 Isles Agent 及其状态。改名后重新查询目录；历史头部使用当前存储名称，已删除发送者仍可读，原始作者的内部 ID 不变。同名消歧包含已删除的历史 Agent；群名仅在接收 Agent 已加入的群之间比较。名称标签规则只改变模型消息的呈现，不另增寻址字段；steer 字段与批次基线按前述接口和数据政策处理。
 
 ## 工程结构
 

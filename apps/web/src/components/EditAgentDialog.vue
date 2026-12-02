@@ -32,6 +32,8 @@ const models = useQuery({
 });
 const form = ref({
   name: '',
+  role: '',
+  instructions: '',
   model: '',
   reasoningEffort: '',
   canCreateGroups: false,
@@ -54,6 +56,10 @@ const changes = computed<UpdateAgent>(() => {
   const result: UpdateAgent = {};
   const name = form.value.name.trim();
   if (name !== props.agent.name) result.name = name;
+  const role = form.value.role.trim();
+  if (role !== props.agent.role) result.role = role;
+  if (form.value.instructions !== props.agent.instructions)
+    result.instructions = form.value.instructions;
   if (form.value.model !== props.agent.model) result.model = form.value.model;
   if (form.value.reasoningEffort !== props.agent.reasoningEffort)
     result.reasoningEffort = form.value.reasoningEffort;
@@ -82,6 +88,8 @@ watch(
     if (!isOpen) return;
     form.value = {
       name: props.agent.name,
+      role: props.agent.role,
+      instructions: props.agent.instructions,
       model: props.agent.model,
       reasoningEffort: props.agent.reasoningEffort,
       canCreateGroups: props.agent.canCreateGroups,
@@ -170,6 +178,32 @@ function focusName(event: Event) {
             autocomplete="off"
             :disabled="save.isPending.value"
           />
+        </div>
+        <div class="grid gap-2">
+          <Label for="edit-agent-role">角色</Label>
+          <Input
+            id="edit-agent-role"
+            v-model="form.role"
+            maxlength="80"
+            autocomplete="off"
+            placeholder="例如：代码评审"
+            :disabled="save.isPending.value"
+          />
+        </div>
+        <div class="grid gap-2">
+          <Label for="edit-agent-instructions">角色说明</Label>
+          <textarea
+            id="edit-agent-instructions"
+            v-model="form.instructions"
+            maxlength="8000"
+            rows="4"
+            class="min-h-24 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30"
+            placeholder="职责、工作方式与协作对象"
+            :disabled="save.isPending.value"
+          />
+          <p class="text-xs leading-relaxed text-muted-foreground">
+            当前原生活动结束后，Agent 按新的角色说明工作。
+          </p>
         </div>
         <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_8.5rem]">
           <div class="grid gap-2">

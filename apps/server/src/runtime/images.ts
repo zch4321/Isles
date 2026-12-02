@@ -12,6 +12,7 @@ import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import sharp from 'sharp';
 import { HttpError } from '../errors.js';
+import { closedChannelMessage, isAdminDirect } from '../storage/channels.js';
 import type { AgentRecord, ImageRecord, Store } from '../storage/store.js';
 import type { AgentWorkspace } from './workspace.js';
 import { workspacePathKey } from './workspace-paths.js';
@@ -227,9 +228,9 @@ export class MessageImages {
 
   private writableChannel(channelId: string): void {
     const channel = this.store.channels.get(channelId);
-    if (channel.kind === 'group' && this.store.channels.deletedAt(channelId))
-      throw new HttpError(409, '群聊已删除，历史只读');
-    if (channel.agentId && this.store.agents.get(channel.agentId).lifecycle === 'deleted')
+    if (this.store.channels.deletedAt(channelId))
+      throw new HttpError(409, closedChannelMessage(channel));
+    if (isAdminDirect(channel) && this.store.agents.get(channel.agentId!).lifecycle === 'deleted')
       throw new HttpError(409, '该 Agent 已删除，私聊历史只读');
   }
 

@@ -77,6 +77,8 @@ interface PreparedImage {
 
 const NATIVE_CONFIGURATION = [
   'name',
+  'role',
+  'instructions',
   'model',
   'reasoningEffort',
   'canCreateGroups',

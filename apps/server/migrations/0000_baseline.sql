@@ -31,6 +31,9 @@ CREATE TABLE `admin_link_codes` (
 CREATE TABLE `agents` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,
+	`role` text DEFAULT '' NOT NULL,
+	`instructions` text DEFAULT '' NOT NULL,
+	`created_by` text DEFAULT 'admin' NOT NULL,
 	`harness` text NOT NULL,
 	`model` text NOT NULL,
 	`reasoning_effort` text NOT NULL,
@@ -48,7 +51,8 @@ CREATE TABLE `agents` (
 	`error` text,
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL,
-	FOREIGN KEY (`id`) REFERENCES `participants`(`id`) ON UPDATE no action ON DELETE no action
+	FOREIGN KEY (`id`) REFERENCES `participants`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`created_by`) REFERENCES `participants`(`id`) ON UPDATE no action ON DELETE no action
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `agents_thread` ON `agents` (`harness`,`native_home`,`thread_id`);--> statement-breakpoint
@@ -99,6 +103,7 @@ CREATE TABLE `channels` (
 	`account_id` text,
 	`external_id` text,
 	`agent_id` text,
+	`peer_agent_id` text,
 	`paused` integer DEFAULT false NOT NULL,
 	`workspace_paths` text DEFAULT '[]' NOT NULL,
 	`next_message_seq` integer DEFAULT 1 NOT NULL,
@@ -108,14 +113,19 @@ CREATE TABLE `channels` (
 	`deleted_at` text,
 	FOREIGN KEY (`account_id`) REFERENCES `accounts`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`agent_id`) REFERENCES `agents`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`peer_agent_id`) REFERENCES `agents`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`created_by`) REFERENCES `participants`(`id`) ON UPDATE no action ON DELETE no action,
 	CONSTRAINT "channels_kind_shape" CHECK(("channels"."platform" = 'isles' and "channels"."account_id" is null and "channels"."external_id" is null
-        and (("channels"."kind" = 'direct' and "channels"."agent_id" is not null) or ("channels"."kind" = 'group' and "channels"."agent_id" is null)))
+        and (("channels"."kind" = 'direct' and "channels"."agent_id" is not null
+          and ("channels"."peer_agent_id" is null or "channels"."agent_id" < "channels"."peer_agent_id"))
+          or ("channels"."kind" = 'group' and "channels"."agent_id" is null and "channels"."peer_agent_id" is null)))
         or ("channels"."platform" <> 'isles' and "channels"."external_id" is not null and "channels"."agent_id" is null
+        and "channels"."peer_agent_id" is null
         and (("channels"."kind" = 'direct' and "channels"."account_id" is not null) or "channels"."kind" = 'group')))
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX `channels_isles_direct` ON `channels` (`agent_id`);--> statement-breakpoint
+CREATE UNIQUE INDEX `channels_isles_direct` ON `channels` (`agent_id`) WHERE "channels"."platform" = 'isles' and "channels"."kind" = 'direct' and "channels"."peer_agent_id" is null;--> statement-breakpoint
+CREATE UNIQUE INDEX `channels_agent_direct` ON `channels` (`agent_id`,`peer_agent_id`) WHERE "channels"."peer_agent_id" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX `channels_external_platform` ON `channels` (`platform`,`external_id`) WHERE "channels"."account_id" is null;--> statement-breakpoint
 CREATE UNIQUE INDEX `channels_external_account` ON `channels` (`platform`,`account_id`,`external_id`);--> statement-breakpoint
 CREATE TABLE `deliveries` (

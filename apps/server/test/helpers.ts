@@ -239,7 +239,10 @@ export class MockHarness {
 
 export interface MessageDirectory {
   agents: Pick<Agent, 'id' | 'name'>[];
-  channels: Pick<Channel, 'id' | 'kind' | 'name' | 'agentId' | 'platform' | 'members'>[];
+  channels: Pick<
+    Channel,
+    'id' | 'kind' | 'name' | 'agentId' | 'peerAgentId' | 'platform' | 'members'
+  >[];
 }
 
 /** Split separators only outside JSON string literals, including escaped quotes. */
@@ -335,8 +338,21 @@ export function parseMessageText(
           (channel.platform !== 'isles' || channel.kind === 'group') &&
           channel.members.some(({ participant }) => participant.id === recipientId),
       );
-      const resolved =
-        channelLabel === 'private'
+      const agentChat = /^direct:(".*)$/.exec(channelLabel);
+      const resolved = agentChat
+        ? (() => {
+            const other = resolveLabel(agentChat[1]!, [...participants.values()]);
+            const chat = directory.channels.find(
+              ({ peerAgentId, members }) =>
+                peerAgentId !== null &&
+                [recipientId, other.id].every((id) =>
+                  members.some(({ participant }) => participant.id === id),
+                ),
+            );
+            if (!chat) throw new Error(`Unknown Agent chat: ${channelLabel}`);
+            return chat;
+          })()
+        : channelLabel === 'private'
           ? undefined
           : resolveLabel(external?.[2] ?? channelLabel, available);
       const id = resolved?.id ?? privateChannelId;

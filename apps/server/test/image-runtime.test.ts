@@ -1008,7 +1008,7 @@ describe('image messaging runtime', () => {
     });
     const retry = await client.callTool({ name: 'send_message', arguments: args });
     expect(retry.isError).not.toBe(true);
-    expect(JSON.parse(blocks(retry)[0]!.text!)).toEqual({ seq });
+    expect(JSON.parse(blocks(retry)[0]!.text!)).toMatchObject({ seq });
     await expect.poll(() => status(app, reader, message)).toBe('seen');
     const turn = harness.latest(reader.id).calls.find((item) => item.method === 'turn/start')!;
     const input = turn.params.input as { type: string; text?: string; path?: string }[];

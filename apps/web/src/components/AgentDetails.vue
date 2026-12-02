@@ -189,6 +189,9 @@ watch(
         class="[--avatar-ring:var(--background)]"
       />
       <p class="mt-1 text-lg font-semibold break-words">{{ agent.name }}</p>
+      <p v-if="agent.role" data-testid="agent-role" class="-mt-1 text-sm break-words text-ink-2">
+        {{ agent.role }}
+      </p>
       <StatusBadge :status="status" />
       <p v-if="status === 'busy' && activeChannels" class="text-xs break-words text-st-running">
         正在处理 {{ activeChannels }}

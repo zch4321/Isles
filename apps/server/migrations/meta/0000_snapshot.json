@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "278270ec-97f3-4841-b625-5aab66d3473b",
+  "id": "3345dea2-027f-45f0-9ef1-d82704672d3f",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "accounts": {
@@ -212,6 +212,30 @@
           "notNull": true,
           "autoincrement": false
         },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "instructions": {
+          "name": "instructions",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'admin'"
+        },
         "harness": {
           "name": "harness",
           "type": "text",
@@ -352,6 +376,15 @@
           "tableFrom": "agents",
           "tableTo": "participants",
           "columnsFrom": ["id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "agents_created_by_participants_id_fk": {
+          "name": "agents_created_by_participants_id_fk",
+          "tableFrom": "agents",
+          "tableTo": "participants",
+          "columnsFrom": ["created_by"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -661,6 +694,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "peer_agent_id": {
+          "name": "peer_agent_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "paused": {
           "name": "paused",
           "type": "integer",
@@ -718,7 +758,14 @@
         "channels_isles_direct": {
           "name": "channels_isles_direct",
           "columns": ["agent_id"],
-          "isUnique": true
+          "isUnique": true,
+          "where": "\"channels\".\"platform\" = 'isles' and \"channels\".\"kind\" = 'direct' and \"channels\".\"peer_agent_id\" is null"
+        },
+        "channels_agent_direct": {
+          "name": "channels_agent_direct",
+          "columns": ["agent_id", "peer_agent_id"],
+          "isUnique": true,
+          "where": "\"channels\".\"peer_agent_id\" is not null"
         },
         "channels_external_platform": {
           "name": "channels_external_platform",
@@ -751,6 +798,15 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
+        "channels_peer_agent_id_agents_id_fk": {
+          "name": "channels_peer_agent_id_agents_id_fk",
+          "tableFrom": "channels",
+          "tableTo": "agents",
+          "columnsFrom": ["peer_agent_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "channels_created_by_participants_id_fk": {
           "name": "channels_created_by_participants_id_fk",
           "tableFrom": "channels",
@@ -766,7 +822,7 @@
       "checkConstraints": {
         "channels_kind_shape": {
           "name": "channels_kind_shape",
-          "value": "(\"channels\".\"platform\" = 'isles' and \"channels\".\"account_id\" is null and \"channels\".\"external_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"agent_id\" is not null) or (\"channels\".\"kind\" = 'group' and \"channels\".\"agent_id\" is null)))\n        or (\"channels\".\"platform\" <> 'isles' and \"channels\".\"external_id\" is not null and \"channels\".\"agent_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"account_id\" is not null) or \"channels\".\"kind\" = 'group'))"
+          "value": "(\"channels\".\"platform\" = 'isles' and \"channels\".\"account_id\" is null and \"channels\".\"external_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"agent_id\" is not null\n          and (\"channels\".\"peer_agent_id\" is null or \"channels\".\"agent_id\" < \"channels\".\"peer_agent_id\"))\n          or (\"channels\".\"kind\" = 'group' and \"channels\".\"agent_id\" is null and \"channels\".\"peer_agent_id\" is null)))\n        or (\"channels\".\"platform\" <> 'isles' and \"channels\".\"external_id\" is not null and \"channels\".\"agent_id\" is null\n        and \"channels\".\"peer_agent_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"account_id\" is not null) or \"channels\".\"kind\" = 'group'))"
         }
       }
     },

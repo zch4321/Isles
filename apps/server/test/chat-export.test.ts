@@ -40,7 +40,14 @@ async function fixture() {
 }
 
 const snapshot = (): ChatExportSnapshot => ({
-  channel: { id: 'room', platform: 'isles', kind: 'group', name: '技术评审', agentId: null },
+  channel: {
+    id: 'room',
+    platform: 'isles',
+    kind: 'group',
+    name: '技术评审',
+    agentId: null,
+    peerAgentId: null,
+  },
   exportedAt: '2026-10-09T03:05:00.000Z',
   participants: [{ id: 'kimi', kind: 'agent', displayName: 'Kimi' }],
   messages: [

@@ -34,7 +34,14 @@ import {
 } from '@/composables/useDraft';
 import { useChannelMessages } from '@/composables/useChannelMessages';
 import type { SubscribeToMessages } from '@/composables/useEventStream';
-import { channelAgents, directAgent, isIslesDirect, workingIn } from '@/lib/channels';
+import {
+  agentDirectNames,
+  channelAgents,
+  directAgent,
+  isAgentDirect,
+  isIslesDirect,
+  workingIn,
+} from '@/lib/channels';
 import { errorMessage } from '@/lib/format';
 import { findMentions } from '@/lib/mentions';
 import { focusSection, type AgentFocus, type MessageFocus } from '@/lib/navigation';
@@ -67,9 +74,17 @@ const members = computed(() =>
   channel.value ? channelAgents(channel.value, directory.value) : [],
 );
 const ready = computed(() => channel.value && (!isIslesDirect(channel.value) || agent.value));
+const agentChat = computed(() => Boolean(channel.value && isAgentDirect(channel.value)));
+const agentChatNotice = computed(() => {
+  const names = channel.value && agentDirectNames(channel.value);
+  return names
+    ? `这是 ${names[0]} 与 ${names[1]} 的私聊。要参与讨论，请拉群或在私聊中交代。`
+    : '这是 Agent 之间的私聊。要参与讨论，请拉群或在私聊中交代。';
+});
 const canSend = computed(
   () =>
     channel.value?.platform === 'isles' &&
+    !agentChat.value &&
     !channel.value.deletedAt &&
     agent.value?.lifecycle !== 'deleted',
 );
@@ -218,7 +233,9 @@ const notice = computed(() => {
       text:
         channel.value.kind === 'group'
           ? '群聊已删除，聊天历史和工作文件已保留。'
-          : '频道已归档，聊天历史可查看。',
+          : agentChat.value
+            ? '其中一方 Agent 已删除，私聊历史仅供查看。'
+            : '频道已归档，聊天历史可查看。',
     };
   if (channel.value?.paused)
     return { held: true, text: '讨论已暂停。新消息继续保存，恢复后处理。' };
@@ -350,6 +367,13 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
           @remove-image="removeImage(channelId, $event)"
           @retry-image="retryImage(channelId, $event)"
         />
+        <p
+          v-else-if="agentChat"
+          data-testid="agent-chat-notice"
+          class="rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-ink-2 sm:px-4"
+        >
+          {{ agentChatNotice }}
+        </p>
         <div
           v-else-if="channel.platform !== 'isles' && !channel.deletedAt"
           class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line bg-surface-2 px-3 py-2.5 sm:px-4"

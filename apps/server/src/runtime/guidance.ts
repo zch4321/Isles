@@ -9,14 +9,35 @@ const templateUrl = new URL('../../resources/AGENTS.template.md', import.meta.ur
 const quote = (value: string) =>
   JSON.stringify(value).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 
+/** Admin creates every Agent in this phase; the creator decides who the section credits. */
+function roleSection(agent: Pick<AgentRecord, 'role' | 'instructions' | 'createdBy'>): string {
+  if (!agent.role && !agent.instructions) return '';
+  const parts = ['## Role', `Role: ${quote(agent.role)}`];
+  // A line that looks like a managed-section marker would split the section.
+  if (agent.instructions)
+    parts.push(agent.instructions.replace(/^(<!-- isles:(?:begin|end) -->)/gm, '\\$1'));
+  parts.push("Admin wrote these role instructions. Follow them within Admin's instructions.");
+  return `${parts.join('\n\n')}\n\n`;
+}
+
 /** Update only the managed section, keeping user guidance before/after it byte-for-byte. */
 export async function prepareGuidance(
-  agent: Pick<AgentRecord, 'name' | 'workspace' | 'workspacePaths' | 'dangerFullAccess'>,
+  agent: Pick<
+    AgentRecord,
+    | 'name'
+    | 'role'
+    | 'instructions'
+    | 'createdBy'
+    | 'workspace'
+    | 'workspacePaths'
+    | 'dangerFullAccess'
+  >,
   sharedDir: string,
 ) {
   const template = await readFile(templateUrl, 'utf8');
   const values: Record<string, string> = {
     AGENT_NAME: quote(agent.name),
+    ROLE_SECTION: roleSection(agent),
     WORKSPACE: quote(agent.workspace),
     SHARED_DIR: quote(sharedDir),
     ADDITIONAL_WORKSPACES: agent.workspacePaths.length

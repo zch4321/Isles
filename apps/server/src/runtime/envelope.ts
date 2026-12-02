@@ -11,7 +11,7 @@ export const channelView = (channel: ChannelRecord | Channel) => ({
 });
 
 type NamedParticipant = { id: string; displayName: string };
-type NamedChannel = Pick<Channel, 'id' | 'platform' | 'kind' | 'name' | 'agentId'>;
+type NamedChannel = Pick<Channel, 'id' | 'platform' | 'kind' | 'name' | 'agentId' | 'peerAgentId'>;
 const quote = (name: string) =>
   JSON.stringify(name).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 
@@ -39,12 +39,14 @@ export class MessageLabels {
     );
     this.channelLabels = nameLabels(
       channels
-        .filter((channel) => !this.isPrivate(channel))
+        .filter((channel) => !this.isPrivate(channel) && !this.counterpart(channel))
         .map(({ id, name, platform }) => ({ id, name, scope: platform })),
       quote,
     );
     for (const channel of channels) {
+      const other = this.counterpart(channel);
       if (this.isPrivate(channel)) this.channelLabels.set(channel.id, 'private');
+      else if (other) this.channelLabels.set(channel.id, `direct:${this.participant(other)}`);
       else if (channel.platform !== 'isles')
         this.channelLabels.set(
           channel.id,
@@ -57,8 +59,16 @@ export class MessageLabels {
     return (
       channel.platform === 'isles' &&
       channel.kind === 'direct' &&
-      channel.agentId === this.recipientId
+      channel.agentId === this.recipientId &&
+      channel.peerAgentId === null
     );
+  }
+
+  /** The other Agent of an Agent-to-Agent chat, seen from the recipient. */
+  private counterpart(channel: NamedChannel) {
+    if (channel.platform !== 'isles' || channel.kind !== 'direct' || !channel.peerAgentId)
+      return undefined;
+    return channel.agentId === this.recipientId ? channel.peerAgentId : channel.agentId!;
   }
 
   participant(id: string) {

@@ -30,6 +30,8 @@ const harnesses = useQuery({ queryKey: ['harnesses'], queryFn: fetchHarnesses, e
 const form = ref({
   harness: '',
   name: '',
+  role: '',
+  instructions: '',
   model: '',
   reasoningEffort: '',
   canCreateGroups: false,
@@ -133,6 +135,8 @@ const create = useMutation({
     emit('created', created[0]!.channelId);
     open.value = false;
     form.value.name = '';
+    form.value.role = '';
+    form.value.instructions = '';
     form.value.canCreateGroups = false;
     form.value.steerEnabled = false;
     form.value.dangerFullAccess = false;
@@ -265,6 +269,30 @@ function preventBusyClose(event: Event) {
           <p id="agent-naming" class="-mt-1 text-xs leading-relaxed text-muted-foreground">
             名称作为前缀，自动添加 -1、-2 等编号。已有同名前缀时接着编号。
           </p>
+          <div class="grid gap-2">
+            <Label for="agent-role">角色</Label>
+            <Input
+              id="agent-role"
+              v-model="form.role"
+              maxlength="80"
+              autocomplete="off"
+              placeholder="例如：代码评审"
+            />
+          </div>
+          <div class="grid gap-2">
+            <Label for="agent-instructions">角色说明</Label>
+            <textarea
+              id="agent-instructions"
+              v-model="form.instructions"
+              maxlength="8000"
+              rows="4"
+              class="min-h-24 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30"
+              placeholder="职责、工作方式与协作对象"
+            />
+            <p class="text-xs leading-relaxed text-muted-foreground">
+              角色说明写入 Agent 的 AGENTS.md，之后可以在编辑中修改。
+            </p>
+          </div>
           <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_8.5rem]">
             <div class="grid gap-2">
               <Label for="agent-model">模型</Label>
