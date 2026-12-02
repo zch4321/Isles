@@ -1,6 +1,6 @@
 import { expect, test, type Locator } from '@playwright/test';
 import type { Agent, Channel } from '@isles/contracts';
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,7 +13,8 @@ async function addPath(container: Locator, label: string, path: string) {
 test('edits global, Agent and group directories and preserves inherited Agent paths', async ({
   page,
 }, testInfo) => {
-  const root = await mkdtemp(join(tmpdir(), 'isles-shared-browser-'));
+  // Isles stores canonical paths; macOS temp directories sit behind a symlink.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'isles-shared-browser-')));
   const globalPath = join(root, '全局项目');
   const ownPath = join(root, 'Agent 项目');
   const groupPath = join(root, '群聊项目');
@@ -152,7 +153,8 @@ test('edits global, Agent and group directories and preserves inherited Agent pa
 test('refreshes shared settings and preserves directory drafts during incoming updates', async ({
   page,
 }) => {
-  const root = await mkdtemp(join(tmpdir(), 'isles-workspace-refresh-browser-'));
+  // Isles stores canonical paths; macOS temp directories sit behind a symlink.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'isles-workspace-refresh-browser-')));
   const globalPath = join(root, '另一窗口全局目录');
   const groupPath = join(root, '编辑期间新增群目录');
   await Promise.all([globalPath, groupPath].map((path) => mkdir(path)));
