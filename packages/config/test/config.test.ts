@@ -374,10 +374,6 @@ proxy = "https://file-proxy.example:8443"
     };
     expect(create(environment).current.platforms.telegram.proxy).toBe(fallback);
     expect(
-      create({ ...environment, ISLES_TELEGRAM_API_BASE_URL: 'http://api.example' }).current
-        .platforms.telegram.proxy,
-    ).toBe(proxy);
-    expect(
       create({ HTTPS_PROXY: 'ftp://invalid.example', ALL_PROXY: fallback }).current.platforms
         .telegram.proxy,
     ).toBe(fallback);
@@ -415,6 +411,8 @@ proxy = "https://file-proxy.example:8443"
 
   it.each([
     ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', 'ftp://api.example'],
+    ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', 'http://api.example'],
+    ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', 'http://192.168.1.5:8080'],
     ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', 'https://api.example?secret=hidden'],
     ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', 'https://user:password@api.example'],
     ['api_base_url', 'ISLES_TELEGRAM_API_BASE_URL', '//api.example'],

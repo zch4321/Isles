@@ -50,6 +50,9 @@ const messageSchema = z.object({
   document: documentSchema.optional().catch(undefined),
   new_chat_title: nonempty.optional().catch(undefined),
   message_thread_id: z.int().positive().optional().catch(undefined),
+  is_topic_message: z.boolean().optional().catch(undefined),
+  migrate_to_chat_id: z.int().optional().catch(undefined),
+  migrate_from_chat_id: z.int().optional().catch(undefined),
   reply_to_message: z
     .object({
       message_id: z.int().positive(),
@@ -60,7 +63,7 @@ const messageSchema = z.object({
 });
 const membershipSchema = z.object({
   chat: chatSchema,
-  new_chat_member: z.object({ status: z.string() }),
+  new_chat_member: z.object({ status: z.string(), is_member: z.boolean().optional() }),
 });
 export const updateIdSchema = z
   .int()
@@ -140,10 +143,13 @@ export async function processUpdate(
     }
     const conversation = externalConversation(member.data.chat);
     if (!conversation) return;
-    const { status } = member.data.new_chat_member;
-    if (['member', 'administrator', 'creator'].includes(status))
+    const { status, is_member: isMember } = member.data.new_chat_member;
+    if (
+      ['member', 'administrator', 'creator'].includes(status) ||
+      (status === 'restricted' && isMember !== false)
+    )
       await sink.conversation?.({ conversation, membership: 'joined' });
-    else if (status === 'left' || status === 'kicked')
+    else if (status === 'left' || status === 'kicked' || status === 'restricted')
       await sink.conversation?.({ conversation, membership: 'left' });
     return;
   }
@@ -157,6 +163,19 @@ export async function processUpdate(
   const message = decoded.data;
   const conversation = externalConversation(message.chat);
   if (!conversation) return;
+  const migration =
+    message.migrate_to_chat_id !== undefined
+      ? { from: message.chat.id, to: message.migrate_to_chat_id }
+      : message.migrate_from_chat_id !== undefined
+        ? { from: message.migrate_from_chat_id, to: message.chat.id }
+        : undefined;
+  if (migration) {
+    await sink.conversation?.({
+      conversation: { externalId: String(migration.from), kind: 'group' },
+      migratedTo: String(migration.to),
+    });
+    return;
+  }
   if (message.new_chat_title && conversation.kind === 'group') {
     await sink.conversation?.({ conversation: { ...conversation, name: message.new_chat_title } });
     return;
@@ -205,6 +224,7 @@ export async function processUpdate(
     parts,
     mentions: tagged,
     ...(reply && !topicRoot && { replyToExternalId: String(reply.message_id) }),
-    ...(messageThreadId !== undefined && { platformRef: { messageThreadId } }),
+    ...(messageThreadId !== undefined &&
+      message.is_topic_message === true && { platformRef: { messageThreadId } }),
   });
 }

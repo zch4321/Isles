@@ -36,6 +36,8 @@ function destinationFor(job: OutboundJob): Destination {
   return destination;
 }
 
+export type MigrationHandler = (from: string, to: string) => Promise<void>;
+
 async function sendRequest(
   transport: TelegramTransport,
   method: Method,
@@ -43,9 +45,11 @@ async function sendRequest(
   destination: Destination,
   text: TelegramText | undefined,
   payload: (formatted: Record<string, string>) => object,
+  onMigrated?: MigrationHandler,
 ): Promise<string[]> {
   let html = text?.html;
   const key = method === 'sendMessage' ? 'text' : 'caption';
+  let migrated = false;
   for (;;) {
     const formatted = text
       ? { [key]: html ?? text.plain, ...(html !== undefined && { parse_mode: 'HTML' }) }
@@ -55,10 +59,20 @@ async function sendRequest(
       const messages = sentAlbum.safeParse(method === 'sendMediaGroup' ? result : [result]);
       if (!messages.success || messages.data.length !== count)
         throw new TelegramTransportError(true, 'Telegram 返回了无效的消息标识');
+      delete destination.reply_parameters;
       return messages.data.map((message) => String(message.message_id));
     } catch (error) {
       if (!(error instanceof TelegramApiError)) throw error;
-      if (html !== undefined && error.issue === 'formatting') html = undefined;
+      if (
+        error.migrateToChatId !== undefined &&
+        error.migrateToChatId !== destination.chat_id &&
+        !migrated
+      ) {
+        migrated = true;
+        const previous = String(destination.chat_id);
+        destination.chat_id = error.migrateToChatId;
+        await onMigrated?.(previous, String(error.migrateToChatId));
+      } else if (html !== undefined && error.issue === 'formatting') html = undefined;
       else if (destination.reply_parameters && error.issue === 'reply')
         delete destination.reply_parameters;
       else throw error;
@@ -95,6 +109,7 @@ function mediaPayload(
 export async function sendTelegram(
   transport: TelegramTransport,
   job: OutboundJob,
+  onMigrated?: MigrationHandler,
 ): Promise<SendResult> {
   const externalMessageIds: string[] = [];
   try {
@@ -113,16 +128,25 @@ export async function sendTelegram(
           destination,
           caption,
           (formatted) => mediaPayload(destination, job.images, formatted),
+          onMigrated,
         )),
       );
     }
     if (!caption) {
       for (const chunk of text.chunks(textLimit)) {
         externalMessageIds.push(
-          ...(await sendRequest(transport, 'sendMessage', 1, destination, chunk, (formatted) => ({
-            ...destination,
-            ...formatted,
-          }))),
+          ...(await sendRequest(
+            transport,
+            'sendMessage',
+            1,
+            destination,
+            chunk,
+            (formatted) => ({
+              ...destination,
+              ...formatted,
+            }),
+            onMigrated,
+          )),
         );
       }
     }
@@ -133,9 +157,11 @@ export async function sendTelegram(
     if (externalMessageIds.length)
       return { status: 'unknown', reason: 'Telegram 已发送部分内容，请在目标会话核对' };
     if (error instanceof TelegramApiError) {
+      if (error.code >= 500)
+        return { status: 'unknown', reason: 'Telegram 发送结果待核对，请查看目标会话' };
       return {
         status: 'failed',
-        retryable: error.code === 429 || error.code >= 500,
+        retryable: error.code === 429,
         reason: error.message,
         ...(error.code === 429 &&
           error.retryAfterMs !== undefined && { retryAfterMs: error.retryAfterMs }),

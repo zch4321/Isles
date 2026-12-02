@@ -26,13 +26,14 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
+import { setTimeout as wait } from 'node:timers/promises';
 import { createConnection, createServer as createTcpServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
-import type { LogStream } from '../src/logging.js';
+import { silentLogger, type LogStream } from '../src/logging.js';
 import { FakePlatformAdapter } from '../src/platforms/fake/adapter.js';
 import { TelegramPlatformAdapter } from '../src/platforms/telegram/adapter.js';
 import type { InboundSink, OutboundJob, PlatformAdapter } from '../src/platforms/types.js';
@@ -213,9 +214,13 @@ function testAccount(): Account {
   });
 }
 
-async function connectAdapter(adapter: TelegramPlatformAdapter, sink: Partial<InboundSink> = {}) {
+async function connectAdapter(
+  adapter: TelegramPlatformAdapter,
+  sink: Partial<InboundSink> = {},
+  initialState?: unknown,
+) {
   const controller = new AbortController();
-  let state: unknown;
+  let state: unknown = initialState;
   const connection = await adapter.connect(
     {
       account: testAccount(),
@@ -337,7 +342,7 @@ describe('Telegram accounts and polling', () => {
     } finally {
       unblock();
     }
-    await expect.poll(state).toEqual({ lastUpdateId: 52 });
+    await expect.poll(state).toMatchObject({ lastUpdateId: 52 });
     expect(processed).toEqual(['3', '4']);
     expect(statuses).toEqual(['connected', 'disconnected', 'connected']);
     await expect.poll(() => held).toBe(true);
@@ -369,7 +374,7 @@ describe('Telegram accounts and polling', () => {
     );
     await expect
       .poll(async () => JSON.parse(await readFile(f.statePath(account), 'utf8')), { timeout: 4000 })
-      .toEqual({ lastUpdateId: 45 });
+      .toMatchObject({ lastUpdateId: 45 });
     if (process.platform !== 'win32')
       expect((await stat(f.statePath(account))).mode & 0o777).toBe(0o600);
     const [channel] = await f.channels();
@@ -387,7 +392,7 @@ describe('Telegram accounts and polling', () => {
     await f.reopen();
     await expect
       .poll(async () => JSON.parse(await readFile(f.statePath(account), 'utf8')), { timeout: 4000 })
-      .toEqual({ lastUpdateId: 46 });
+      .toMatchObject({ lastUpdateId: 46 });
     expect(mock.calls('getUpdates', tokenA)[cutoff]?.params.offset).toBe(46);
     expect((await f.history(channel!)).map(({ body }) => body)).toEqual([
       'first',
@@ -540,9 +545,18 @@ describe('Telegram inbound in Isles', () => {
     const beta = await f.create('Bob');
     const a = await f.add(alpha);
     const b = await f.add(beta, tokenB);
-    mock.enqueue(tokenA, incoming(20, 87, 'shared question', group, { message_thread_id: 30 }));
+    mock.enqueue(
+      tokenA,
+      incoming(20, 87, 'shared question', group, { message_thread_id: 30, is_topic_message: true }),
+    );
     await f.finish(alpha, 1);
-    mock.enqueue(tokenB, incoming(900, 87, 'shared question', group, { message_thread_id: 30 }));
+    mock.enqueue(
+      tokenB,
+      incoming(900, 87, 'shared question', group, {
+        message_thread_id: 30,
+        is_topic_message: true,
+      }),
+    );
     await f.finish(beta, 1);
     const [channel] = await f.channels();
     expect(await f.channels()).toHaveLength(1);
@@ -717,7 +731,7 @@ describe('Telegram inbound in Isles', () => {
     );
     await expect
       .poll(async () => JSON.parse(await readFile(f.statePath(account), 'utf8')))
-      .toEqual({ lastUpdateId: 3 });
+      .toMatchObject({ lastUpdateId: 3 });
     const [channel] = await f.channels();
     expect(await f.history(channel!)).toMatchObject([
       { body: '[图片无法读取]', images: [] },
@@ -904,7 +918,7 @@ describe('Telegram outbound', () => {
     expect(mock.calls('sendMessage')).toHaveLength(2);
   });
 
-  it('returns unknown for mid-flight resets and timeouts and treats an initial 502 as retryable', async () => {
+  it('returns unknown for mid-flight resets, timeouts, and 5xx responses', async () => {
     const mock = await mockTelegram();
     const adapter = new TelegramPlatformAdapter(
       { apiBaseUrl: mock.baseUrl },
@@ -921,8 +935,7 @@ describe('Telegram outbound', () => {
     });
     mock.handlers.set('sendMessage', ({ res }) => res.writeHead(502).end('Gateway error'));
     await expect(connection.send(job('gateway failure'))).resolves.toMatchObject({
-      status: 'failed',
-      retryable: true,
+      status: 'unknown',
     });
     expect(mock.calls('sendMessage').map(({ params }) => params.text)).toEqual([
       'connection reset',
@@ -1128,5 +1141,258 @@ describe('Telegram proxies', () => {
     await expect.poll(() => tunnel).toBeDefined();
     await connection.close();
     await expect.poll(() => closed).toBe(true);
+  });
+});
+
+const oldGroup = { id: -4242, type: 'group', title: 'Old Group' };
+const day = 24 * 60 * 60 * 1000;
+
+describe('Telegram runtime hardening', () => {
+  it('clears a stale Webhook before polling and once more after a 409 conflict', async () => {
+    const mock = await mockTelegram();
+    let conflicts = 0;
+    mock.handlers.set('getUpdates', ({ res }) => {
+      if (++conflicts > 1) return false;
+      apiError(res, 409, "Conflict: can't use getUpdates method while webhook is active");
+    });
+    const statuses: string[] = [];
+    const { connection } = await connectAdapter(
+      new TelegramPlatformAdapter(
+        { apiBaseUrl: mock.baseUrl },
+        { pollTimeoutSeconds: 1, retryDelayMs: 20 },
+      ),
+      { status: (status, reason) => statuses.push(reason ?? status) },
+    );
+    await expect.poll(() => statuses).toEqual([expect.stringContaining('其他程序'), 'connected']);
+    await connection.close();
+    const order = [...mock.calls('deleteWebhook'), ...mock.calls('getUpdates')]
+      .sort((a, b) => a.at - b.at)
+      .map(({ method }) => method);
+    expect(order.slice(0, 4)).toEqual([
+      'deleteWebhook',
+      'getUpdates',
+      'deleteWebhook',
+      'getUpdates',
+    ]);
+    for (const call of mock.calls('deleteWebhook')) expect(call.params).toEqual({});
+  });
+
+  it('migrates the channel when a group becomes a supergroup and keeps one history', async () => {
+    const mock = await mockTelegram();
+    const f = await fixture(mock);
+    const agent = await f.create('Migration');
+    await f.add(agent);
+    mock.enqueue(tokenA, incoming(1, 1, 'before upgrade', oldGroup));
+    await expect.poll(async () => (await f.channels()).length).toBe(1);
+    const [channel] = await f.channels();
+    expect(channel?.externalId).toBe(String(oldGroup.id));
+    mock.enqueue(
+      tokenA,
+      {
+        update_id: 2,
+        message: { message_id: 2, chat: oldGroup, from: person, migrate_to_chat_id: group.id },
+      },
+      {
+        update_id: 3,
+        message: { message_id: 1, chat: group, from: person, migrate_from_chat_id: oldGroup.id },
+      },
+      incoming(4, 2, 'after upgrade', group),
+    );
+    await expect.poll(async () => (await f.history(channel!)).length).toBe(2);
+    expect(await f.channels()).toMatchObject([{ id: channel!.id, externalId: String(group.id) }]);
+    expect((await f.history(channel!)).map(({ body }) => body)).toEqual([
+      'before upgrade',
+      'after upgrade',
+    ]);
+  });
+
+  it('keeps both channels and logs a warning when the new supergroup already has one', async () => {
+    const mock = await mockTelegram();
+    const f = await fixture(mock);
+    const agent = await f.create('Migration conflict');
+    await f.add(agent);
+    mock.enqueue(tokenA, incoming(1, 1, 'old', oldGroup), incoming(2, 1, 'new', group), {
+      update_id: 3,
+      message: { message_id: 2, chat: oldGroup, from: person, migrate_to_chat_id: group.id },
+    });
+    await expect.poll(() => f.logs.join('')).toContain('迁移的目标频道已存在');
+    expect((await f.channels()).map(({ externalId }) => externalId).sort()).toEqual(
+      [String(oldGroup.id), String(group.id)].sort(),
+    );
+  });
+
+  it('resends to the migrated chat after a 400 and reports the migration', async () => {
+    const mock = await mockTelegram();
+    mock.handlers.set('sendMessage', ({ params, res }) => {
+      if (params.chat_id !== oldGroup.id) return false;
+      res.writeHead(400, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          ok: false,
+          error_code: 400,
+          description: 'Bad Request: group chat was upgraded to a supergroup chat',
+          parameters: { migrate_to_chat_id: group.id },
+        }),
+      );
+    });
+    const events: unknown[] = [];
+    const { connection } = await connectAdapter(
+      new TelegramPlatformAdapter({ apiBaseUrl: mock.baseUrl }),
+      { conversation: async (event) => void events.push(event) },
+    );
+    await expect(
+      connection.send(job('hello', { externalConversationId: String(oldGroup.id) })),
+    ).resolves.toMatchObject({ status: 'sent' });
+    expect(mock.calls('sendMessage').map(({ params }) => params.chat_id)).toEqual([
+      oldGroup.id,
+      group.id,
+    ]);
+    expect(events).toEqual([
+      {
+        conversation: { externalId: String(oldGroup.id), kind: 'group' },
+        migratedTo: String(group.id),
+      },
+    ]);
+  });
+
+  it('records a topic reference only for topic messages', async () => {
+    const mock = await mockTelegram();
+    mock.enqueue(
+      tokenA,
+      incoming(1, 10, 'reply chain', group, { message_thread_id: 9 }),
+      incoming(2, 11, 'topic', group, { message_thread_id: 9, is_topic_message: true }),
+    );
+    const refs: unknown[] = [];
+    const { connection } = await connectAdapter(
+      new TelegramPlatformAdapter({ apiBaseUrl: mock.baseUrl }, { pollTimeoutSeconds: 1 }),
+      { message: async ({ platformRef }) => void refs.push(platformRef) },
+    );
+    await expect.poll(() => refs.length).toBe(2);
+    await connection.close();
+    expect(refs).toEqual([undefined, { messageThreadId: 9 }]);
+  });
+
+  it('polls without an offset or cursor filter after a week of silence', async () => {
+    const mock = await mockTelegram();
+    mock.enqueue(tokenA, incoming(7, 3, 'after reset'));
+    const processed: string[] = [];
+    const { connection, state } = await connectAdapter(
+      new TelegramPlatformAdapter({ apiBaseUrl: mock.baseUrl }, { pollTimeoutSeconds: 1 }),
+      { message: async ({ externalMessageId }) => void processed.push(externalMessageId) },
+      { lastUpdateId: 500, receivedAt: Date.now() - 7 * day },
+    );
+    await expect.poll(state).toMatchObject({ lastUpdateId: 7 });
+    await expect.poll(() => mock.calls('getUpdates').length).toBeGreaterThan(1);
+    await connection.close();
+    expect(processed).toEqual(['3']);
+    const offsets = mock.calls('getUpdates').map(({ params }) => params.offset);
+    expect(offsets[0]).toBeUndefined();
+    expect(offsets[1]).toBe(8);
+  });
+
+  it('skips an update that fails five times in a row and keeps polling', async () => {
+    const mock = await mockTelegram();
+    mock.enqueue(tokenA, incoming(1, 1, `secret body ${tokenA}`), incoming(2, 2, 'fine'));
+    const errors: string[] = [];
+    const log = {
+      ...silentLogger,
+      error: (...args: unknown[]) => errors.push(JSON.stringify(args)),
+    };
+    const processed: string[] = [];
+    let attempts = 0;
+    const { connection, state } = await connectAdapter(
+      new TelegramPlatformAdapter(
+        { apiBaseUrl: mock.baseUrl },
+        { pollTimeoutSeconds: 1, retryDelayMs: 5, log: log as never },
+      ),
+      {
+        message: async ({ externalMessageId }) => {
+          if (externalMessageId === '1') {
+            attempts++;
+            throw new Error('poison');
+          }
+          processed.push(externalMessageId);
+        },
+      },
+    );
+    await expect.poll(state, { timeout: 4000 }).toMatchObject({ lastUpdateId: 2 });
+    await connection.close();
+    expect(attempts).toBe(5);
+    expect(processed).toEqual(['2']);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('"updateId":1');
+    expect(errors[0]).not.toContain('secret body');
+    expect(errors[0]).not.toContain(tokenA);
+  });
+
+  it('scales the request timeout with the upload size', async () => {
+    const mock = await mockTelegram();
+    mock.handlers.set('sendPhoto', async () => {
+      await wait(600);
+      return false;
+    });
+    const { connection } = await connectAdapter(
+      new TelegramPlatformAdapter({ apiBaseUrl: mock.baseUrl }, { requestTimeoutMs: 300 }),
+    );
+    const image = (size: number) => ({
+      id: randomUUID(),
+      name: 'big.png',
+      mimeType: 'image/png' as const,
+      bytes: Buffer.alloc(size, 1),
+    });
+    await expect(connection.send(job('', { images: [image(1024 * 1024)] }))).resolves.toMatchObject(
+      { status: 'sent' },
+    );
+    await expect(connection.send(job('', { images: [image(1024)] }))).resolves.toMatchObject({
+      status: 'unknown',
+    });
+  });
+
+  it.each([
+    ['restricted', false, 'left'],
+    ['restricted', true, 'joined'],
+  ])('maps my_chat_member %s with is_member=%s to %s', async (status, isMember, membership) => {
+    const mock = await mockTelegram();
+    mock.enqueue(tokenA, {
+      update_id: 1,
+      my_chat_member: { chat: group, new_chat_member: { status, is_member: isMember } },
+    });
+    const events: unknown[] = [];
+    const { connection } = await connectAdapter(
+      new TelegramPlatformAdapter({ apiBaseUrl: mock.baseUrl }, { pollTimeoutSeconds: 1 }),
+      { conversation: async (event) => void events.push(event) },
+    );
+    await expect.poll(() => events.length).toBe(1);
+    await connection.close();
+    expect(events[0]).toMatchObject({ membership });
+  });
+
+  it('attaches the reply only to the first chunk of a long message', async () => {
+    const mock = await mockTelegram();
+    const { connection } = await connectAdapter(
+      new TelegramPlatformAdapter({ apiBaseUrl: mock.baseUrl }),
+    );
+    await expect(
+      connection.send(job('x'.repeat(10_000), { replyToExternalId: '5' })),
+    ).resolves.toMatchObject({ status: 'sent' });
+    const calls = mock.calls('sendMessage');
+    expect(calls).toHaveLength(3);
+    expect(calls.map(({ params }) => 'reply_parameters' in params)).toEqual([true, false, false]);
+  });
+
+  it('keeps polling when the status sink throws', async () => {
+    const mock = await mockTelegram();
+    mock.enqueue(tokenA, incoming(1, 1, 'hello'));
+    const processed: string[] = [];
+    const { connection } = await connectAdapter(
+      new TelegramPlatformAdapter({ apiBaseUrl: mock.baseUrl }, { pollTimeoutSeconds: 1 }),
+      {
+        message: async ({ externalMessageId }) => void processed.push(externalMessageId),
+        status: () => {
+          throw new Error('status sink failed');
+        },
+      },
+    );
+    await expect.poll(() => processed).toEqual(['1']);
+    await connection.close();
   });
 });

@@ -12,6 +12,7 @@ import { z } from 'zod';
 type Method =
   | 'getMe'
   | 'getUpdates'
+  | 'deleteWebhook'
   | 'getFile'
   | 'sendChatAction'
   | 'sendMessage'
@@ -23,13 +24,21 @@ const envelopeSchema = z.object({
   result: z.unknown().optional(),
   error_code: z.int().optional().catch(undefined),
   description: z.string().optional().catch(undefined),
-  parameters: z.object({ retry_after: z.int().nonnegative() }).optional().catch(undefined),
+  parameters: z
+    .object({
+      retry_after: z.int().nonnegative().optional().catch(undefined),
+      migrate_to_chat_id: z.int().optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
 });
 const fileSchema = z.object({
   file_path: z.string(),
   file_size: z.int().nonnegative().optional().catch(undefined),
 });
 const apiResponseBytes = 8 * 1024 * 1024;
+/** Each 256 KiB of request body extends the timeout by one second. */
+const uploadChunkBytes = 256 * 1024;
 const maxTimerDelay = 2 ** 31 - 1;
 const hostname = (url: URL) => url.hostname.replace(/^\[|\]$/g, '');
 const imageTooLarge = 'Telegram 图片超过 10 MiB，请发送较小的图片';
@@ -46,18 +55,21 @@ function lookupHost(host: string, family: number, signal: AbortSignal): Promise<
 export class TelegramApiError extends Error {
   readonly retryAfterMs: number | undefined;
   readonly issue: 'formatting' | 'reply' | undefined;
+  readonly migrateToChatId: number | undefined;
 
   constructor(
     readonly code: number,
     description = '',
     retryAfter?: number,
     method?: Method,
+    migrateToChatId?: number,
   ) {
     // Telegram and proxies can reflect request URLs in responses. Match known errors
     // for guidance and carry only locally defined text across this boundary.
     const issue = code === 400 ? badRequestIssue(description) : undefined;
     super(apiErrorMessage(code, description, issue, method));
     this.issue = issue;
+    this.migrateToChatId = code === 400 ? migrateToChatId : undefined;
     this.retryAfterMs =
       retryAfter === undefined ? undefined : Math.min(maxTimerDelay, retryAfter * 1000);
   }
@@ -94,7 +106,7 @@ function apiErrorMessage(
   method?: Method,
 ) {
   if (code === 401 || code === 404) return 'Telegram Bot Token 无效，请更新凭据';
-  if (code === 409) return 'Telegram Bot 已在其他位置接收消息，请停止另一处轮询或移除 Webhook';
+  if (code === 409) return 'Telegram Bot 正被其他程序接收消息，请停止另一处轮询后重试';
   if (code === 407) return 'Telegram 代理认证失败，请检查代理配置';
   if (code === 429) return 'Telegram 请求过于频繁，请稍后重试';
   if (code >= 500) return 'Telegram 服务暂时不可用，请稍后重试';
@@ -178,14 +190,14 @@ export class TelegramTransport {
     this.closeController.abort();
   }
 
-  async call(method: Method, params: object = {}, timeoutMs = this.timeoutMs): Promise<unknown> {
+  async call(method: Method, params: object = {}, timeoutMs?: number): Promise<unknown> {
     const payload = params instanceof FormData ? new Response(params) : undefined;
     const bytes = payload
       ? Buffer.from(await payload.arrayBuffer())
       : Buffer.from(JSON.stringify(params));
     return this.exchange(
       `/bot${this.botToken}/${method}`,
-      timeoutMs,
+      timeoutMs ?? this.timeoutMs + Math.floor(bytes.length / uploadChunkBytes) * 1000,
       async (response) => {
         const status = response.statusCode ?? 0;
         const success = status >= 200 && status < 300;
@@ -200,6 +212,7 @@ export class TelegramTransport {
             envelope?.description,
             envelope?.parameters?.retry_after,
             method,
+            envelope?.parameters?.migrate_to_chat_id,
           );
         if (!envelope) throw new TelegramTransportError(true, 'Telegram 返回了无效的响应');
         return envelope.result;

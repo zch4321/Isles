@@ -398,6 +398,21 @@ export class MessageService {
     this.store.change(() => {
       const account = this.currentAccount(context);
       const scope = context.identityScope;
+      if (event.migratedTo !== undefined) {
+        requireExternalId(event.migratedTo);
+        const outcome = this.platform.migrateChannel(
+          account,
+          event.conversation,
+          scope,
+          event.migratedTo,
+        );
+        if (outcome === 'conflict')
+          this.log.warn(
+            { from: event.conversation.externalId, to: event.migratedTo },
+            '平台会话迁移的目标频道已存在，已保留现有频道',
+          );
+        return;
+      }
       if (event.membership === 'left') {
         const existing = this.platform.findChannel(account, event.conversation, scope);
         if (existing) this.platform.forgetChannelAccount(existing.id, account, '已退出平台频道');

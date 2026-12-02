@@ -29,15 +29,20 @@ const defaultTelegramBaseUrl = 'https://api.telegram.org';
 const telegramBaseUrlSchema = z.string().refine(
   (value) => {
     const url = URL.parse(value.trim());
-    return (
-      /^https?:\/\/[^/\\]/i.test(value.trim()) &&
-      url?.hostname &&
-      !url.username &&
-      !url.password &&
-      !/[?#]/.test(value)
-    );
+    if (
+      !/^https?:\/\/[^/\\]/i.test(value.trim()) ||
+      !url?.hostname ||
+      url.username ||
+      url.password ||
+      /[?#]/.test(value)
+    )
+      return false;
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    return url.protocol === 'https:' || ['127.0.0.1', 'localhost', '::1'].includes(host);
   },
-  { message: '请输入 HTTP 或 HTTPS API 基础地址' },
+  {
+    message: '请输入 HTTPS API 基础地址；本机调试可使用 localhost、127.0.0.1 或 [::1] 的 HTTP 地址',
+  },
 );
 const telegramProxySchema = z
   .string()

@@ -54,6 +54,8 @@ export interface ConversationUpdate {
   conversation: ExternalConversation;
   membership?: 'joined' | 'left';
   members?: ExternalSender[];
+  /** The conversation now lives under this external ID. */
+  migratedTo?: string;
 }
 
 export interface InboundMessage {

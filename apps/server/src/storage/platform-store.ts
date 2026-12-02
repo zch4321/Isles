@@ -312,6 +312,26 @@ export class PlatformStore {
       .get();
   }
 
+  /** Keeps the existing channel when the target conversation already has one. */
+  migrateChannel(
+    account: AccountRecord,
+    conversation: ExternalConversation,
+    scope: IdentityScope,
+    newExternalId: string,
+  ): 'migrated' | 'missing' | 'conflict' {
+    const existing = this.findChannel(account, conversation, scope);
+    if (!existing) return 'missing';
+    if (this.findChannel(account, { ...conversation, externalId: newExternalId }, scope))
+      return 'conflict';
+    this.db
+      .update(channels)
+      .set({ externalId: newExternalId, updatedAt: now() })
+      .where(eq(channels.id, existing.id))
+      .run();
+    this.store.event('channel', { channelId: existing.id }, { migrated: true });
+    return 'migrated';
+  }
+
   ensureChannel(
     account: AccountRecord,
     conversation: ExternalConversation,

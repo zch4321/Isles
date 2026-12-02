@@ -19,7 +19,13 @@ import {
 import { sendTelegram, telegramChatId } from './outbound.js';
 import { TelegramApiError, TelegramTransport, TelegramTransportError } from './transport.js';
 
-const cursorSchema = z.object({ lastUpdateId: updateIdSchema });
+const staleCursorMs = 6 * 24 * 60 * 60 * 1000;
+const maxUpdateFailures = 5;
+const cursorSchema = z.object({
+  lastUpdateId: updateIdSchema,
+  receivedAt: z.int().nonnegative(),
+});
+type Cursor = z.infer<typeof cursorSchema>;
 const credentialsSchema = z.object({
   botToken: z
     .string()
@@ -92,11 +98,11 @@ export class TelegramPlatformAdapter implements PlatformAdapter {
 
   async connect(context: AccountContext, sink: InboundSink): Promise<PlatformConnection> {
     const saved = await context.readState();
-    let lastUpdateId = -1;
+    let cursor: Cursor | undefined;
     if (saved !== undefined) {
-      const cursor = cursorSchema.safeParse(saved);
-      if (!cursor.success) throw new Error('Telegram 轮询状态无效，请重新添加账号');
-      lastUpdateId = cursor.data.lastUpdateId;
+      const parsed = cursorSchema.safeParse(saved);
+      if (!parsed.success) throw new Error('Telegram 轮询状态无效，请重新添加账号');
+      cursor = parsed.data;
     }
     context.signal.throwIfAborted();
     const transport = new TelegramTransport(
@@ -105,9 +111,19 @@ export class TelegramPlatformAdapter implements PlatformAdapter {
       this.requestTimeout,
       context.signal,
     );
-    const poll = this.poll(context, sink, transport, lastUpdateId);
+    const poll = this.poll(context, sink, transport, cursor);
     return {
-      send: (job) => sendTelegram(transport, job),
+      send: (job) =>
+        sendTelegram(transport, job, async (from, to) => {
+          try {
+            await sink.conversation?.({
+              conversation: { externalId: from, kind: 'group' },
+              migratedTo: to,
+            });
+          } catch {
+            this.log.warn('Telegram 群升级后的频道更新失败，将在下次收到该群消息时同步');
+          }
+        }),
       indicate: async (conversation, state) => {
         await transport.call('sendChatAction', {
           chat_id: telegramChatId(conversation),
@@ -125,18 +141,36 @@ export class TelegramPlatformAdapter implements PlatformAdapter {
     context: AccountContext,
     sink: InboundSink,
     transport: TelegramTransport,
-    lastUpdateId: number,
+    initial: Cursor | undefined,
   ) {
     const { signal } = transport;
+    let cursor = initial;
     let state: 'connected' | 'disconnected' | undefined;
     let lastReason: string | undefined;
     let backoff = this.retryDelay;
+    let webhookCleared = false;
+    let conflictRetried = false;
+    const failures = new Map<number, number>();
+    const report = (status: 'connected' | 'disconnected', reason?: string) => {
+      try {
+        sink.status(status, reason);
+      } catch {
+        this.log.warn('Telegram 连接状态更新失败');
+      }
+    };
     while (!signal.aborted) {
       try {
+        if (!webhookCleared) {
+          await transport.call('deleteWebhook');
+          webhookCleared = true;
+        }
+        // Telegram restarts update IDs at random after a week without updates.
+        const stale = cursor !== undefined && Date.now() - cursor.receivedAt > staleCursorMs;
         const payload = await transport.call(
           'getUpdates',
           {
-            offset: lastUpdateId + 1,
+            ...(cursor && !stale && { offset: cursor.lastUpdateId + 1 }),
+            ...(!cursor && { offset: 0 }),
             timeout: this.pollTimeout,
             allowed_updates: ['message', 'my_chat_member'],
           },
@@ -146,22 +180,38 @@ export class TelegramPlatformAdapter implements PlatformAdapter {
         if (!updates.success)
           throw new TelegramTransportError(true, 'Telegram 返回了无效的更新数据');
         if (signal.aborted) break;
+        conflictRetried = false;
         if (state !== 'connected') {
-          sink.status('connected');
+          report('connected');
           state = 'connected';
         }
-        let committedUpdateId = lastUpdateId;
+        let committed: number | undefined;
         try {
           for (const update of updates.data.sort((a, b) => a.update_id - b.update_id)) {
             if (signal.aborted) break;
-            if (update.update_id <= committedUpdateId) continue;
-            await processUpdate(update, context.account, transport, sink, this.log);
-            committedUpdateId = update.update_id;
+            if (!stale && cursor && update.update_id <= cursor.lastUpdateId) continue;
+            try {
+              await processUpdate(update, context.account, transport, sink, this.log);
+              failures.delete(update.update_id);
+            } catch (error) {
+              const count = (failures.get(update.update_id) ?? 0) + 1;
+              if (signal.aborted || count < maxUpdateFailures) {
+                failures.set(update.update_id, count);
+                throw error;
+              }
+              failures.delete(update.update_id);
+              this.log.error(
+                { updateId: update.update_id, attempts: count },
+                'Telegram 更新连续处理失败，已跳过',
+              );
+            }
+            committed = update.update_id;
           }
         } finally {
-          if (committedUpdateId > lastUpdateId) {
-            await context.writeState({ lastUpdateId: committedUpdateId });
-            lastUpdateId = committedUpdateId;
+          if (committed !== undefined) {
+            const next = { lastUpdateId: committed, receivedAt: Date.now() };
+            await context.writeState(next);
+            cursor = next;
           }
         }
         backoff = this.retryDelay;
@@ -172,9 +222,13 @@ export class TelegramPlatformAdapter implements PlatformAdapter {
             ? error.message
             : 'Telegram 更新保存失败，正在重试';
         if (state !== 'disconnected' || reason !== lastReason) {
-          sink.status('disconnected', reason);
+          report('disconnected', reason);
           state = 'disconnected';
           lastReason = reason;
+        }
+        if (error instanceof TelegramApiError && error.code === 409 && !conflictRetried) {
+          conflictRetried = true;
+          webhookCleared = false;
         }
         const retryAfter = error instanceof TelegramApiError ? (error.retryAfterMs ?? 0) : 0;
         await delay(Math.max(backoff, retryAfter), undefined, { signal }).catch(() => undefined);

@@ -79,9 +79,11 @@ export async function startTelegramMock() {
       if (!res.destroyed)
         apiResult(
           res,
-          (updates.get(token!) ?? []).filter(({ update_id }) => update_id >= Number(params.offset)),
+          (updates.get(token!) ?? []).filter(
+            ({ update_id }) => params.offset === undefined || update_id >= Number(params.offset),
+          ),
         );
-    } else if (method === 'sendChatAction') apiResult(res, true);
+    } else if (method === 'sendChatAction' || method === 'deleteWebhook') apiResult(res, true);
     else if (method === 'sendMediaGroup') {
       const media = JSON.parse(params.media as string) as unknown[];
       apiResult(
