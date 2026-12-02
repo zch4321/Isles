@@ -1,4 +1,4 @@
-import type { Agent, HarnessCapabilities, MessageRef } from '@isles/contracts';
+import type { Agent, HarnessCapabilities, MessageRef, ResolveDelivery } from '@isles/contracts';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/vue-query';
 import { computed, toValue, type MaybeRefOrGetter } from 'vue';
 import { platformName } from '@/lib/channels';
@@ -17,6 +17,9 @@ import {
   fetchPlatforms,
   fetchWorkspaceSettings,
   retryOutbound,
+  confirmOutboundSent,
+  resolveDelivery,
+  resolveRun,
 } from './isles';
 
 export const useHarnesses = () => useQuery({ queryKey: ['harnesses'], queryFn: fetchHarnesses });
@@ -134,6 +137,35 @@ export function useRetryOutbound() {
   return useMutation({
     mutationFn: ({ channelId, seq }: MessageRef) => retryOutbound(channelId, seq),
     onSuccess: () => client.invalidateQueries({ queryKey: ['pending'] }),
+  });
+}
+
+/** Admin decisions for deliveries, runs and sends that need checking. */
+export function useResolvePending() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (
+      decision:
+        | { kind: 'delivery'; ref: MessageRef; agentId: string; action: ResolveDelivery['action'] }
+        | { kind: 'run'; agentId: string; runId: string }
+        | { kind: 'outbound-sent'; ref: MessageRef },
+    ) => {
+      if (decision.kind === 'delivery')
+        return resolveDelivery(
+          decision.ref.channelId,
+          decision.ref.seq,
+          decision.agentId,
+          decision.action,
+        );
+      if (decision.kind === 'run') return resolveRun(decision.agentId, decision.runId);
+      return confirmOutboundSent(decision.ref.channelId, decision.ref.seq).then(() => undefined);
+    },
+    onSuccess: () =>
+      Promise.all(
+        ['pending', 'agents', 'agent', 'channel'].map((key) =>
+          client.invalidateQueries({ queryKey: [key] }),
+        ),
+      ),
   });
 }
 

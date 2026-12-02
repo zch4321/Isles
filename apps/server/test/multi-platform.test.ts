@@ -334,7 +334,7 @@ describe('P1 multi-platform Core', () => {
     expect(histories[1]![0]!.deliveries).toHaveLength(1);
   });
 
-  it('keeps earlier messages as history when a previously discovered Agent observes a replay', async () => {
+  it('delivers a shared message once to each Agent whose account observes it', async () => {
     const f = await fixture();
     const alice = await f.create('Alice');
     const bob = await f.create('Bob');
@@ -346,9 +346,12 @@ describe('P1 multi-platform Core', () => {
     await f.receive(a, earlier);
     await f.receive(b, message('joined', 'Bob first observes the room'));
     await f.receive(b, earlier);
+    await f.receive(b, earlier);
     const [room] = await f.channels();
     const [old, current] = await f.history(room!);
-    expect(old!.deliveries!.map(({ agentId }) => agentId)).toEqual([alice.id]);
+    expect(old!.deliveries!.map(({ agentId }) => agentId).sort()).toEqual(
+      [alice.id, bob.id].sort(),
+    );
     expect(current!.deliveries!.map(({ agentId }) => agentId).sort()).toEqual(
       [alice.id, bob.id].sort(),
     );
@@ -737,8 +740,43 @@ describe('P1 multi-platform Core', () => {
       f.api('POST', `/api/channels/${room!.id}/messages/${seq}/retry`, undefined, expected);
     expect(outboundMessageSchema.parse(await retry(terminal))).toMatchObject({ seq: terminal });
     await expect.poll(async () => (await outbound(terminal))?.status).toBe('sent');
+    expect(
+      outboundMessageSchema.parse(
+        await f.api('POST', `/api/channels/${room!.id}/messages/${unknown}/confirm-sent`),
+      ),
+    ).toMatchObject({ seq: unknown, status: 'sent' });
     await retry(unknown, 409);
     expect(f.fake.jobs.filter(({ seq }) => seq === unknown)).toHaveLength(1);
+    await retry(exhausted);
+    await expect.poll(async () => (await outbound(exhausted))?.status).toBe('failed');
+    expect(f.fake.jobs.filter(({ seq }) => seq === exhausted).length).toBeGreaterThan(4);
+  });
+
+  it('records the result of a send that completes during shutdown', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice');
+    const a = await f.add(alice, 'alice-bot');
+    await f.receive(a, message('hello', 'Hello'));
+    await f.finish(alice, 1);
+    const [room] = await f.channels();
+    const mcp = await f.connect(alice);
+    let release!: () => void;
+    const started = new Promise<void>((resolve) =>
+      f.fake.setSendHandler(
+        (job) =>
+          new Promise((done) => {
+            release = () => done({ status: 'sent', externalMessageIds: [`remote-${job.seq}`] });
+            resolve();
+          }),
+      ),
+    );
+    const seq = await f.send(mcp, room!, 'In flight');
+    await started;
+    const closing = f.app.isles.runtime.outbound.close();
+    release();
+    await closing;
+    const history = await f.history(room!);
+    expect(history.find((entry) => entry.seq === seq)?.outbound).toMatchObject({ status: 'sent' });
   });
 
   it('protects credentials, locates duplicate accounts, and respects account and Agent lifecycles', async () => {

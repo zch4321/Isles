@@ -28,6 +28,7 @@ import {
   type CreateAgents,
   type CreateGroup,
   type QuestionAnswer,
+  type ResolveDelivery,
   type SendMessage,
   type UpdateAgent,
   type UpdateAccount,
@@ -221,4 +222,24 @@ export const updateAttention = (channelId: string, agentId: string, input: Atten
   api(`/channels/${channelId}/attention/${agentId}`, attentionSchema, input, 'PUT');
 export const retryOutbound = (channelId: string, seq: number) =>
   api(`/channels/${channelId}/messages/${seq}/retry`, outboundMessageSchema, undefined, 'POST');
+export const confirmOutboundSent = (channelId: string, seq: number) =>
+  api(
+    `/channels/${channelId}/messages/${seq}/confirm-sent`,
+    outboundMessageSchema,
+    undefined,
+    'POST',
+  );
+export async function resolveDelivery(
+  channelId: string,
+  seq: number,
+  agentId: string,
+  action: ResolveDelivery['action'],
+) {
+  await request(`/channels/${channelId}/messages/${seq}/deliveries/${agentId}/resolve`, {
+    action,
+  });
+}
+export async function resolveRun(agentId: string, runId: string) {
+  await request(`/agents/${agentId}/runs/${runId}/resolve`, undefined, 'POST');
+}
 export const fetchPending = () => api('/pending', pendingResponseSchema);

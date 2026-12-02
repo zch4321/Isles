@@ -15,6 +15,8 @@ import type { Store, StoredMessage } from '../storage/store.js';
 import type { AccountService } from './account-service.js';
 
 const maxAttempts = 4;
+/** In-flight sends get this long to report their platform result during shutdown. */
+const closeGraceMs = 5_000;
 const maxTimerDelay = 2 ** 31 - 1;
 const markdown = new MarkdownIt({ html: false });
 
@@ -43,10 +45,12 @@ export class OutboundDispatcher {
   private readonly platform: PlatformStore;
   private readonly log: Logger;
   private readonly lanes = new Set<string>();
+  private readonly inFlight = new Set<Promise<void>>();
   private unsubscribe: (() => void) | undefined;
   private wakeTimer: NodeJS.Timeout | undefined;
   private scheduled = false;
   private closing = false;
+  private closed = false;
 
   constructor(
     private readonly store: Store,
@@ -68,14 +72,22 @@ export class OutboundDispatcher {
     this.schedule();
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
     this.closing = true;
     this.unsubscribe?.();
     this.clearTimer();
+    // AccountService closes connections afterwards, so in-flight sends can still
+    // record their result. Sends that outlast the grace period stay for reconciliation.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.allSettled(this.inFlight),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, closeGraceMs);
+      }),
+    ]);
+    clearTimeout(timer);
+    this.closed = true;
     this.recoverUnconfirmed();
-    // Connections are closed by AccountService. Late results from closing transports
-    // are ignored, and any submitted work remains available for reconciliation.
-    return Promise.resolve();
   }
 
   private recoverUnconfirmed(): void {
@@ -89,11 +101,23 @@ export class OutboundDispatcher {
     });
   }
 
+  /** Admin confirmation that an unknown send reached the platform. */
+  confirmSent(channelId: string, seq: number): OutboundMessage {
+    return this.store.change(() => {
+      const row = this.platform.outbound(channelId, seq);
+      if (!row) throw new HttpError(404, '消息发送记录不存在');
+      if (row.status !== 'unknown') throw new HttpError(409, '请选择待核对的发送记录');
+      const sent = this.platform.transitionOutbound(row, 'sent', { error: null });
+      return outboundMessageSchema.parse(sent);
+    });
+  }
+
   retry(channelId: string, seq: number): OutboundMessage {
     return this.store.change(() => {
       const row = this.platform.outbound(channelId, seq);
       if (!row) throw new HttpError(404, '消息发送记录不存在');
-      if (row.status !== 'failed') throw new HttpError(409, '请选择已明确失败的发送记录');
+      if (row.status !== 'failed' && row.status !== 'unknown')
+        throw new HttpError(409, '请选择发送失败或待核对的记录');
       if (!this.platform.account(row.accountId)) throw new HttpError(409, '发送账号已删除');
       const queued = this.platform.transitionOutbound(row, 'queued', {
         error: null,
@@ -131,7 +155,7 @@ export class OutboundDispatcher {
         continue;
       }
       this.lanes.add(lane);
-      void this.dispatch(row, endpoint)
+      const task = this.dispatch(row, endpoint)
         .catch((error: unknown) => {
           this.log.error(
             { channelId: row.channelId, seq: row.seq, reason: endpoint.redact(error) },
@@ -140,8 +164,10 @@ export class OutboundDispatcher {
         })
         .finally(() => {
           this.lanes.delete(lane);
+          this.inFlight.delete(task);
           this.schedule();
         });
+      this.inFlight.add(task);
     }
     if (next < Infinity) {
       this.wakeTimer = setTimeout(() => this.schedule(), Math.min(maxTimerDelay, next - now));
@@ -288,7 +314,7 @@ export class OutboundDispatcher {
     } finally {
       removeAbortListener();
     }
-    if (this.closing) return;
+    if (this.closed) return;
     this.finish(sending, job, result, endpoint.redact);
   }
 

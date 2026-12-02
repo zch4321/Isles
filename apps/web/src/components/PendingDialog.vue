@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { messageKey, type MessageRef, type PendingItem } from '@isles/contracts';
-import { ArrowUpRight, Inbox, LoaderCircle, RefreshCw } from '@lucide/vue';
+import { ArrowUpRight, Check, Inbox, LoaderCircle, RefreshCw, X } from '@lucide/vue';
 import { computed } from 'vue';
 import {
   useAccountControl,
@@ -8,6 +8,7 @@ import {
   useChannels,
   useDirectory,
   usePending,
+  useResolvePending,
   useRetryOutbound,
 } from '@/api/queries';
 import { Button } from '@/components/ui/button';
@@ -35,6 +36,13 @@ const accounts = useAccounts();
 const channels = useChannels();
 const retry = useRetryOutbound();
 const reconnect = useAccountControl();
+const resolve = useResolvePending();
+const busy = computed(
+  () => retry.isPending.value || reconnect.isPending.value || resolve.isPending.value,
+);
+const actionError = computed(
+  () => retry.error.value ?? reconnect.error.value ?? resolve.error.value,
+);
 const accountNames = computed(
   () => new Map(accounts.data.value?.accounts.map(({ id, displayName }) => [id, displayName])),
 );
@@ -137,18 +145,64 @@ function jump(item: PendingItem) {
             </p>
             <div class="flex flex-wrap gap-2">
               <Button
-                v-if="item.type === 'outbound' && item.status === 'failed'"
+                v-if="item.type === 'outbound'"
                 variant="outline"
                 size="xs"
-                :disabled="retry.isPending.value"
+                :disabled="busy"
                 @click="retry.mutate(item)"
-                ><RefreshCw />重试</Button
+                ><RefreshCw />{{ item.status === 'failed' ? '重试' : '重新发送' }}</Button
+              >
+              <Button
+                v-if="item.type === 'outbound' && item.status === 'unknown'"
+                variant="outline"
+                size="xs"
+                :disabled="busy"
+                @click="resolve.mutate({ kind: 'outbound-sent', ref: item })"
+                ><Check />确认已发出</Button
+              >
+              <template v-if="item.type === 'delivery'">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  :disabled="busy"
+                  @click="
+                    resolve.mutate({
+                      kind: 'delivery',
+                      ref: item,
+                      agentId: item.agentId,
+                      action: 'redeliver',
+                    })
+                  "
+                  ><RefreshCw />重新投递</Button
+                >
+                <Button
+                  variant="outline"
+                  size="xs"
+                  :disabled="busy"
+                  @click="
+                    resolve.mutate({
+                      kind: 'delivery',
+                      ref: item,
+                      agentId: item.agentId,
+                      action: 'dismiss',
+                    })
+                  "
+                  ><X />忽略</Button
+                >
+              </template>
+              <Button
+                v-if="item.type === 'run'"
+                variant="outline"
+                size="xs"
+                :disabled="busy"
+                @click="resolve.mutate({ kind: 'run', agentId: item.agentId, runId: item.runId })"
+                ><Check />标记已结束</Button
               >
               <Button
                 v-if="item.type === 'account'"
                 variant="outline"
                 size="xs"
-                :disabled="reconnect.isPending.value"
+                :disabled="busy"
                 @click="reconnect.mutate({ id: item.accountId, action: 'enable' })"
                 ><RefreshCw />重新连接</Button
               >
@@ -166,12 +220,8 @@ function jump(item: PendingItem) {
             </div>
           </li>
         </ul>
-        <p
-          v-if="retry.error.value || reconnect.error.value"
-          role="alert"
-          class="text-xs text-st-error"
-        >
-          {{ (retry.error.value ?? reconnect.error.value)?.message }}
+        <p v-if="actionError" role="alert" class="text-xs text-st-error">
+          {{ actionError.message }}
         </p>
       </div>
     </DialogContent>

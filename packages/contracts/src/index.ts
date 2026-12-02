@@ -446,6 +446,10 @@ export const pendingItemSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export const pendingResponseSchema = z.object({ items: z.array(pendingItemSchema) });
+export const resolveDeliverySchema = z.strictObject({
+  action: z.enum(['redeliver', 'dismiss']),
+});
+export type ResolveDelivery = z.infer<typeof resolveDeliverySchema>;
 export const modelSchema = z.object({
   id: z.string(),
   model: z.string(),

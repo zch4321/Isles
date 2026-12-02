@@ -2192,6 +2192,53 @@ export class Store {
       this.deliveryEvents(finished, delivery, { runId });
     });
   }
+  /** Admin decision for a delivery whose native outcome was rejected or unknown. */
+  resolveDelivery(
+    channelId: string,
+    seq: number,
+    agentId: string,
+    action: 'redeliver' | 'dismiss',
+  ): void {
+    this.change(() => {
+      const status = action === 'redeliver' ? 'pending' : 'dropped';
+      const resolved = this.db
+        .update(deliveries)
+        .set({
+          status,
+          mode: null,
+          reason: action === 'dismiss' ? 'Admin 已处理。' : null,
+          runId: null,
+          turnId: null,
+          steerId: null,
+          updatedAt: now(),
+        })
+        .where(
+          and(
+            eq(deliveries.channelId, channelId),
+            eq(deliveries.seq, seq),
+            eq(deliveries.agentId, agentId),
+            inArray(deliveries.status, ['rejected', 'unknown']),
+          ),
+        )
+        .returning(deliveryAddress)
+        .all();
+      if (!resolved.length) throw new HttpError(409, '请选择投递失败或待核对的消息');
+      this.deliveryEvents(resolved, status);
+    });
+  }
+  /** Admin confirmation that an unknown run has ended. */
+  resolveRun(agentId: string, runId: string): void {
+    this.change(() => {
+      const resolved = this.db
+        .update(runs)
+        .set({ status: 'interrupted' })
+        .where(and(eq(runs.id, runId), eq(runs.agentId, agentId), eq(runs.status, 'unknown')))
+        .returning({ id: runs.id })
+        .get();
+      if (!resolved) throw new HttpError(409, '请选择待核对的执行');
+      this.event('run', { agentId }, { runId, status: 'interrupted' });
+    });
+  }
   getRun(id: string): Run {
     const row = this.db
       .select({

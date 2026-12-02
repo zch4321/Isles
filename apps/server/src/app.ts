@@ -16,6 +16,7 @@ import {
   sendMessageSchema,
   updateAccountSchema,
   updateAgentSchema,
+  resolveDeliverySchema,
   updateChannelSchema,
   workspaceSettingsUpdateSchema,
   type HealthResponse,
@@ -455,9 +456,29 @@ export async function buildApp(options: AppOptions) {
   app.post<{ Params: { id: string } }>('/api/channels/:id/messages', (request, reply) =>
     reply.code(201).send(runtime.send(request.params.id, sendMessageSchema.parse(request.body))),
   );
+  const messageSeq = z.coerce.number().int().positive();
   app.post<{ Params: { id: string; seq: string } }>(
     '/api/channels/:id/messages/:seq/retry',
-    ({ params }) => outbound.retry(params.id, z.coerce.number().int().positive().parse(params.seq)),
+    ({ params }) => outbound.retry(params.id, messageSeq.parse(params.seq)),
+  );
+  app.post<{ Params: { id: string; seq: string } }>(
+    '/api/channels/:id/messages/:seq/confirm-sent',
+    ({ params }) => outbound.confirmSent(params.id, messageSeq.parse(params.seq)),
+  );
+  app.post<{ Params: { id: string; seq: string; agentId: string } }>(
+    '/api/channels/:id/messages/:seq/deliveries/:agentId/resolve',
+    ({ params, body }, reply) => {
+      const { action } = resolveDeliverySchema.parse(body);
+      store.resolveDelivery(params.id, messageSeq.parse(params.seq), params.agentId, action);
+      return reply.code(204).send();
+    },
+  );
+  app.post<{ Params: { id: string; runId: string } }>(
+    '/api/agents/:id/runs/:runId/resolve',
+    ({ params }, reply) => {
+      store.resolveRun(params.id, params.runId);
+      return reply.code(204).send();
+    },
   );
 
   const sseConnections = new Set<() => void>();

@@ -891,10 +891,33 @@ describe('runtime with independent semantic harness adapters', () => {
       .toMatchObject({ health: 'ok', onlineStatus: 'needs_attention' });
     expect(a.inputs(first.id)).toHaveLength(1);
     expect(b.inputs(second.id)).toHaveLength(1);
+
+    const post = (url: string, payload?: Record<string, string>) =>
+      app.inject({ method: 'POST', url, ...(payload ? { payload } : {}) });
+    const resolveDelivery = (agent: typeof first, seq: number, action: string) =>
+      post(`/api/channels/${agent.channelId}/messages/${seq}/deliveries/${agent.id}/resolve`, {
+        action,
+      });
+    expect((await resolveDelivery(second, 1, 'dismiss')).statusCode).toBe(204);
+    const unknownRun = app.isles.store
+      .agentDetail(second.id)
+      .runs.find((run) => run.status === 'unknown')!;
+    expect((await post(`/api/agents/${second.id}/runs/${unknownRun.id}/resolve`)).statusCode).toBe(
+      204,
+    );
+    await expect.poll(() => app.isles.store.publicAgent(second.id).onlineStatus).toBe('idle');
+    expect(delivery(second)).toEqual(['dropped']);
+    expect(b.inputs(second.id)).toHaveLength(1);
+    expect((await resolveDelivery(second, 1, 'redeliver')).statusCode).toBe(409);
+    expect((await resolveDelivery(first, 1, 'redeliver')).statusCode).toBe(204);
+    await expect.poll(() => a.inputs(first.id).length).toBe(2);
+    await expect.poll(() => delivery(first)).toEqual(['seen']);
+    a.latest(first.id).complete();
+    await expect.poll(() => app.isles.store.publicAgent(first.id).onlineStatus).toBe('idle');
     a.failure = new Error('Transport uncertainty after native start');
     a.startedBeforeFailure = true;
     send(first, 'Already accepted');
-    await expect.poll(() => delivery(first)).toEqual(['rejected', 'unknown']);
+    await expect.poll(() => delivery(first)).toEqual(['seen', 'unknown']);
     expect(
       app.isles.store
         .agentDetail(first.id)

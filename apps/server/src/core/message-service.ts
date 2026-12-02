@@ -315,7 +315,6 @@ export class MessageService {
         },
         scope,
       );
-      const newRecipient = !this.store.isMember(channel.id, account.agentId);
       this.platform.observeChannelAccount(channel, account);
       if (sender.account) this.platform.observeChannelAccount(channel, sender.account);
       else this.platform.addParticipant(channel.id, sender.id);
@@ -332,11 +331,9 @@ export class MessageService {
       };
       if (known) {
         this.platform.insertReference({ ...reference, seq: known.seq });
-        if (
-          channel.kind === 'group' &&
-          newRecipient &&
-          !this.platform.outbound(channel.id, known.seq)
-        ) {
+        // This account's Agent saw the message through its own platform account.
+        // Deliver it unless the Agent already holds a delivery or sent it.
+        if (channel.kind === 'group' && !this.platform.outbound(channel.id, known.seq)) {
           const mentions = this.mentions(account, scope, channel.id, event, sender.id);
           if (mentions.includes(account.agentId))
             this.platform.mergeMentions(channel.id, known.seq, [account.agentId]);
