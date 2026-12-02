@@ -1,8 +1,8 @@
 # 多 Agent 编排设计
 
-> 日期：2026-12-02 · 状态：设计稿，待确认
+> 日期：2026-12-02 · 状态：O0–O4 已实现，第 14 节按推荐答案执行
 >
-> 本文定义 Isles 作为多 Agent 编排底座的功能模型、Agent 工具与技术边界。消息、频道与平台模型见[多平台接入设计](multi-platform-design.md)。本文确认后，同步更新[需求](requirements.md) 4.4 节的创建与协作权限。
+> 本文定义 Isles 作为多 Agent 编排底座的功能模型、Agent 工具与技术边界。消息、频道与平台模型见[多平台接入设计](multi-platform-design.md)。创建与协作权限见[需求](requirements.md) 4.4 节。
 
 ## 1. 目标与原则
 

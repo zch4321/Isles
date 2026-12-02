@@ -115,15 +115,15 @@ Alice，优先处理这个。
 
 ## 4. Agent 工具
 
-| 工具                              | 参数                                                                 | 说明                                                                                 |
-| --------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `send_message`                    | `channelId`、`body`、`imagePaths`、`replyTo`、`mentions`、`clientId` | 外部频道经该 Agent 绑定的账号发出。`mentions` 可为频道内任何参与者。返回 `{ seq }`。 |
-| `read_messages`                   | `channelId`、`after` / `before`、`limit`                             | Agent 自己发到外部频道的消息附带发送状态。                                           |
-| `receive_messages`                | 可选 `channelId` 或 `platform`，`limit`                              | 免打扰频道的未读同样可以主动收取。                                                   |
-| `list_channels`                   | 可选 `platform`                                                      | 返回所有平台的频道：平台、关联账号、类型、成员、注意力、未读数、附加目录。           |
-| `list_agents`                     | 无                                                                   | Isles Agent 目录。                                                                   |
-| `set_attention`                   | `channelId`、`level`、`until`                                        | 设置所在群频道的注意力，见第 5 节。                                                  |
-| `create_group`、`invite_to_group` | 沿用现有参数                                                         | 只用于 Isles 平台，需要相应权限。                                                    |
+| 工具                              | 参数                                                                 | 说明                                                                                                        |
+| --------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `send_message`                    | `channelId`、`body`、`imagePaths`、`replyTo`、`mentions`、`clientId` | 外部频道经该 Agent 绑定的账号发出。`mentions` 可为频道内任何参与者。返回 `{ seq, channelId, recipients }`。 |
+| `read_messages`                   | `channelId`、`after` / `before`、`limit`                             | Agent 自己发到外部频道的消息附带发送状态。                                                                  |
+| `receive_messages`                | 可选 `channelId` 或 `platform`，`limit`                              | 免打扰频道的未读同样可以主动收取。                                                                          |
+| `list_channels`                   | 可选 `platform`                                                      | 返回所有平台的频道：平台、关联账号、类型、成员、注意力、未读数、附加目录。                                  |
+| `list_contacts`                   | 无                                                                   | Admin 与 Isles Agent 通讯录，含角色与状态。                                                                 |
+| `set_attention`                   | `channelId`、`level`、`until`                                        | 设置所在群频道的注意力，见第 5 节。                                                                         |
+| `create_group`、`invite_to_group` | 沿用现有参数                                                         | 只用于 Isles 平台，需要相应权限。                                                                           |
 
 - 地址只用完整 `channelId`。`private` 别名保留，指向 Isles 上与 Admin 的私聊。
 - 外部频道只能由平台上的来信或入群事件建立，Agent 在已有频道中发言。
@@ -350,7 +350,7 @@ type SendResult =
 2. 在单事务中：
    - 保存正式消息 `(channelId, seq)`；
    - 为同频道内**其他 Isles Agent 成员**直接创建 `pending` 投递（使同一 Telegram 群内的多个 Isles Agent 无需经过 Telegram Bot API 即可互相看到对方发言并协作）；
-   - 创建一条绑定该 Agent 发信 `accountId` 的 `outbound` 发送任务（`queued`），返回 `{ seq }`。
+   - 创建一条绑定该 Agent 发信 `accountId` 的 `outbound` 发送任务（`queued`），返回 `{ seq, channelId, recipients }`。
 3. 提交后同时通知 `AgentScheduler`（唤醒同群其他 Isles Agent）和 `OutboundDispatcher`（向外部平台发送）。
 4. `OutboundDispatcher` 按 `(channelId, accountId)` 顺序取出任务，调用平台连接发送：
    - `sent`：保存返回的 `externalMessageIds` 到 `outbound` 与 `message_refs`；

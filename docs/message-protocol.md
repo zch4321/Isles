@@ -119,6 +119,6 @@ REST 消息对象包含 `channelId`、`seq` 和数字或空值的 `replyTo`，�
 
 当前数据库基线直接使用频道与序号，不转换旧消息 UUID、回复、投递或事件关联。在用户明确宣布首个 release 前，不提供旧版本兼容或旧数据迁移；阻碍启动的旧库可在停止旧服务、核验 Isles 数据范围后直接清理或覆盖并重建，无需保留旧数据或另配数据库。旧 JSON 配置及旧数据库转换不再支持。参见 [首发前数据政策](requirements.md#12-首次发布前的数据政策)。
 
-外部频道的发送确认仍为 `{ seq }`。Agent 在 `read_messages` 中查看自己的发送状态。Isles 在发送失败或结果待核对时向发信 Agent 投递系统提示。
+`send_message` 返回 `{ seq, channelId, recipients }`，外部平台的发送结果另行异步产生。Agent 在 `read_messages` 中查看自己的发送状态。Isles 在发送失败或结果待核对时向发信 Agent 投递系统提示。
 
 2026-10-02 的旧库备份与转换曾经实现并验收，事实保留在 [基础修复历史记录](foundation-repair-plan.md#8-验收记录)。该路径现已撤销，不是当前启动行为或升级保证。

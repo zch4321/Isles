@@ -421,7 +421,7 @@ M2 的 Codex adapter 不依赖原生的 MCP 热刷新：权限变更后，在该
 
 协作权限控制 Isles 的接口，不自动约束 harness 的全部 shell、文件和网络能力。若要求同机 Agent 之间具有强制隔离，需要操作系统、沙箱或容器配合。
 
-harness 自带的子代理、fork、review 等能力属于该 Agent 自己，Isles 不禁止也不接管，由 Agent 自行决定是否使用。子代理不是 Isles Agent：没有自己的频道身份，不出现在联系人中，也不受“仅用户创建 Agent”约束。固定 session 约束针对的是 Isles：只向 Agent 的当前主 session 投递消息、只恢复主 session，不为频道、消息或任务自动新建或替换它；用户显式新建会话采用独立管理入口。子代理经 Isles 工具的发言归属该 Agent。
+harness 自带的子代理、fork、review 等能力属于该 Agent 自己，Isles 不禁止也不接管，由 Agent 自行决定是否使用。子代理不是 Isles Agent：没有自己的频道身份，不出现在联系人中，也不受 Isles 的创建 Agent 权限约束。固定 session 约束针对的是 Isles：只向 Agent 的当前主 session 投递消息、只恢复主 session，不为频道、消息或任务自动新建或替换它；用户显式新建会话采用独立管理入口。子代理经 Isles 工具的发言归属该 Agent。
 
 Codex 的子代理设置沿用用户自己的 Codex 配置。子代理运行在该 Agent 的原生进程中，其 turn 事件不影响主 session 的执行状态；子代理在主 turn 执行期间提出的原生问题与主 session 的问题一样在 Web 回答。M1 曾在 Agent 配置中关闭 `features.multi_agent` 与 `features.multi_agent_v2` 并在启动规则中禁止子代理，2026-09-30 用户明确子代理属于 Agent 自身能力后取消。
 
@@ -560,7 +560,7 @@ DSH 以原生 session 与整数 turn 标识独立活动，异步子代理使用�
 
 Codex adapter 在 `thread/start` / `thread/resume` 响应的 `instructionSources` 中检查 workspace 的 AGENTS.md 路径。未发现加载证据就报错，不退回规则注入、不发起模型 turn；创建响应的 thread ID 仍先保存，以免后续恢复意外创建替代 thread。Runtime 不解析该 Codex 字段，后续 adapter 自行验证其原生加载证据。修改规则模板或段外用户说明后，下次启动/恢复进程时生效，不打断正在执行的 turn。
 
-模板首页用 Agent 名称标识自己，私聊地址写为 `private`，不再单独展示 Agent ID 或私聊 UUID。规则明确要求先用 `list_channels` / `list_agents` 查询完整 ID，再按名称选择群或提及对象；名称、显示短前缀不进入工具地址参数，改名或重名时重新查目录。内部路径仍按现有 Agent ID 定位。
+模板首页用 Agent 名称标识自己，私聊地址写为 `private`，不再单独展示 Agent ID 或私聊 UUID。规则明确要求先用 `list_channels` / `list_contacts` 查询完整 ID，再按名称选择群或提及对象；名称、显示短前缀不进入工具地址参数，改名或重名时重新查目录。内部路径仍按现有 Agent ID 定位。
 
 模板说明删除群的访问终止及其他频道仍可用，只有用户可以删除群。名称和目录值按 JSON 字符串转义，并额外转义 U+2028/U+2029，避免动态值中的 Unicode 换行符被托管段匹配误认为独立标记。
 

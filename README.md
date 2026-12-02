@@ -6,6 +6,8 @@
 
 面向人类与多个 Agent 的私聊、群聊和协作工作空间。每个 Agent 使用独立工作目录和固定原生 session。当前接入 **Codex app-server**、**Claude Code CLI**、**Kimi Code**（本地 Web REST/WebSocket）、**OpenCode**（原生 v2 HTTP/SSE）与 **DeepSeek Harness**（原生 SDK 桥接）。五种 harness 均支持默认关闭的实时收信开关：开启时，新消息追加到原生执行；关闭时，新消息排队。所有 Agent 都可通过 MCP 主动收信。当前版本及统一运行规则见 [Harness 升级与统一原生活动模型](docs/harness-upgrade-2026-10-24.md)。
 
+多 Agent 编排由几个简单功能组成：Agent 有角色与角色说明，用 `list_contacts` 查看通讯录和每个 Agent 的状态，用 `agent:<agentId>` 私聊其他 Agent；有权限的 Agent 可以创建子 Agent、建群并管理自己建的群。定时（`create_timer`）和 Webhook 事件源（`create_event_source`，需在 `config.toml` 的 `[events]` 中设置 `listen` 与 `public_url`）把消息写进频道，发给 Agent 本人的落在它的个人频道 `self`。所有触发都走同一套投递与唤醒规则，`all` 档群每条消息都唤醒成员，Agent 用沉默结束对话。设计见 [多 Agent 编排设计](docs/orchestration-design.md)。
+
 Agent 基础规则保存在各自工作目录的 `AGENTS.md`，由 harness 原生加载。模型收到 `[channel: "评审", seq: 12, from: agent:"Alice"]` 这样的文本头部，自己的私聊显示为 `private`。普通消息用名称呈现群、发送者与提及对象，重名时在引号外附加 ID 短前缀；工具仍通过目录查询完整 UUID 寻址，消息仍以频道与递增序号定位。格式与数据版本边界见 [消息协议](docs/message-protocol.md)，本轮验证见 [名称消息验收](docs/name-message-acceptance.md)，历史真实加载、压缩和恢复的验证记录见 [基础修复计划](docs/foundation-repair-plan.md)。
 
 当前已实现 M1 的 Codex 私聊闭环、M2 的 Codex 群聊与 Agent 基础管理。用户创建多个 Agent，与每个 Agent 私聊，或把几个 Agent 拉进群讨论；Agent 通过 Isles MCP 发布正式消息，原生输出只在执行详情展示。群内用户或 Agent 的发言立即唤醒其他空闲成员；忙碌成员默认独立积累未读，原生 turn 结束后立即合并剩余未读开始下一 turn。用户可按 Agent 开启“忙碌时实时接收（steer）”，把新消息送入同一主 session 的原生追加入口，按实际消费阶段记录。调度不做防抖、不等待其他成员结束。Agent 可以在当前 turn 内通过 `receive_messages` 主动收信，或通过 `read_messages` 读取历史，实际返回的消息不再自动投递；`@` 只公开标明特意对谁说。用户可以暂停群讨论、管理成员，并按 Agent 开启拉群权限。每个 Agent 在私聊和所有群中始终使用同一个原生 thread，消息与投递持久化，应用重启后继续。Agent 之间私聊与用户登录留在后续阶段。
