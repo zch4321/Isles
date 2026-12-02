@@ -1,8 +1,9 @@
 import { messageKey, MAX_MESSAGE_IMAGES } from '@isles/contracts';
-import type { Delivery, Message, Participant } from '@isles/contracts';
+import type { Delivery, Message, Participant, SourceMeta } from '@isles/contracts';
 import { and, asc, desc, eq, gt, inArray, lt, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../errors.js';
+import { SELF_CHANNEL_MESSAGE } from './channels.js';
 import { messageReferences, QUERY_CHUNK_SIZE, deliveryAddress } from './delivery-sql.js';
 import { Repository, now } from './repository.js';
 import {
@@ -27,6 +28,7 @@ export interface MessageInput {
   replyTo?: number | undefined;
   mentions?: string[] | undefined;
   imageIds?: string[] | undefined;
+  sourceMeta?: SourceMeta | undefined;
 }
 
 export class MessageRepository extends Repository {
@@ -171,6 +173,7 @@ export class MessageRepository extends Repository {
         replyTo: input.replyTo ?? null,
         mentions: input.mentions ?? [],
         imageIds: input.imageIds ?? [],
+        sourceMeta: input.sourceMeta ?? null,
         createdAt: now(),
       };
       this.db.insert(messages).values(message).run();
@@ -193,6 +196,7 @@ export class MessageRepository extends Repository {
     return this.store.change(() => {
       if (sender.type === 'admin') this.store.channels.requireIsles(channelId);
       const channel = this.store.channels.writable(channelId);
+      if (channel.kind === 'self') throw new HttpError(400, SELF_CHANNEL_MESSAGE);
       const senderId = sender.type === 'admin' ? ADMIN_ID : sender.id;
       if (sender.type === 'agent' && !this.store.channels.isMember(channelId, sender.id))
         throw new HttpError(403, '只能在自己所在的频道发言');

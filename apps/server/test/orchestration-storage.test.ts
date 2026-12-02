@@ -298,7 +298,12 @@ describe('Agent direct chats', () => {
       expect.objectContaining({ statusCode: 409 }),
     );
     expect(store.inputs.hasPendingMessages(b.id)).toBe(false);
-    expect(store.channels.labelChannels(b.id).map(({ id }) => id)).toEqual([b.channelId]);
+    expect(
+      store.channels
+        .labelChannels(b.id)
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual([b.channelId, store.channels.selfChannelId(b.id)].sort());
     expect(store.messages.list(chat.id).map(({ body }) => body)).toEqual([
       '请评审',
       'Alice 已被删除，私聊历史只读。',

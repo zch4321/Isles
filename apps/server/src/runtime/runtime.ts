@@ -5,6 +5,7 @@ import { Directory } from '../core/directory.js';
 import { AgentService } from '../core/agent-service.js';
 import { MessageService } from '../core/message-service.js';
 import { OutboundDispatcher } from '../core/outbound-dispatcher.js';
+import { TimerService, type TimerClock } from '../core/timer-service.js';
 import { HttpError } from '../errors.js';
 import type { HarnessRegistry } from '../harness/registry.js';
 import { PlatformRegistry } from '../platforms/registry.js';
@@ -28,12 +29,14 @@ export class Runtime {
   readonly agents: AgentService;
   readonly scheduler: AgentScheduler;
   readonly directory: Directory;
+  readonly timers: TimerService;
 
   constructor(
     readonly store: Store,
     readonly harnesses: HarnessRegistry,
     readonly workspace: AgentWorkspace,
     readonly platforms = new PlatformRegistry(),
+    options: { timerClock?: TimerClock } = {},
   ) {
     store.runs.recoverOnBoot();
     this.images = new MessageImages(store, workspace);
@@ -47,6 +50,7 @@ export class Runtime {
       workspace.log,
     );
     this.directory = new Directory(store);
+    this.timers = new TimerService(store, workspace.redactor, workspace.log, options.timerClock);
     this.scheduler = new AgentScheduler(store, harnesses, workspace, this.images);
     this.agents = new AgentService(store, harnesses, workspace, this.scheduler, this.accounts);
   }
@@ -54,6 +58,7 @@ export class Runtime {
   start(baseUrl: string) {
     this.scheduler.start(baseUrl);
     this.outbound.start();
+    this.timers.start();
     void this.accounts.start().catch((error: unknown) => {
       this.workspace.log.error({ err: error }, 'Restoring platform accounts failed');
     });
@@ -191,6 +196,16 @@ export class Runtime {
     return this.messages.deleteGroup(channelId, actor);
   }
 
+  createTimer(actor: Actor, input: Parameters<TimerService['create']>[1]) {
+    if (actor !== 'admin') this.scheduler.running(actor);
+    return this.timers.create(actor, input);
+  }
+
+  deleteTimer(actor: Actor, timerId: string) {
+    if (actor !== 'admin') this.scheduler.running(actor);
+    this.timers.delete(timerId, actor);
+  }
+
   private async closePlatforms() {
     try {
       await this.outbound.close();
@@ -200,6 +215,7 @@ export class Runtime {
   }
 
   async close() {
+    this.timers.close();
     const results = await Promise.allSettled([
       this.scheduler.close(),
       this.agents.close(),

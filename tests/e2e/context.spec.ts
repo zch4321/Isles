@@ -11,6 +11,7 @@ async function contextFixture(page: Page) {
     agent: {
       id: agentId,
       channelId,
+      selfChannelId: '00000000-0000-4000-8000-000000000001',
       name: '上下文 Agent',
       role: '',
       instructions: '',
@@ -49,6 +50,7 @@ async function contextFixture(page: Page) {
     channelId,
     seq,
     senderKind: 'admin',
+    sourceMeta: null,
     senderId: 'admin',
     senderName: 'Admin',
     body,
@@ -266,6 +268,7 @@ test('shows an external direct chat with its sender and membership, and keeps ch
     channelId: id,
     seq: 1,
     senderKind: person.kind,
+    sourceMeta: null,
     senderId: person.id,
     senderName: person.displayName,
     body: '外部私聊消息',

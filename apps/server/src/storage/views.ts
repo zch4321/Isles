@@ -155,6 +155,7 @@ export class ViewRepository extends Repository {
               replyTo,
               mentions,
               images,
+              sourceMeta,
               createdAt,
             }) => ({
               seq,
@@ -165,6 +166,7 @@ export class ViewRepository extends Repository {
               replyTo,
               mentions,
               images,
+              sourceMeta,
               createdAt,
             }),
           ),

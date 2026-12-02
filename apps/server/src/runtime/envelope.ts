@@ -39,13 +39,17 @@ export class MessageLabels {
     );
     this.channelLabels = nameLabels(
       channels
-        .filter((channel) => !this.isPrivate(channel) && !this.counterpart(channel))
+        .filter(
+          (channel) =>
+            !this.isPrivate(channel) && !this.counterpart(channel) && channel.kind !== 'self',
+        )
         .map(({ id, name, platform }) => ({ id, name, scope: platform })),
       quote,
     );
     for (const channel of channels) {
       const other = this.counterpart(channel);
       if (this.isPrivate(channel)) this.channelLabels.set(channel.id, 'private');
+      else if (channel.kind === 'self') this.channelLabels.set(channel.id, 'self');
       else if (other) this.channelLabels.set(channel.id, `direct:${this.participant(other)}`);
       else if (channel.platform !== 'isles')
         this.channelLabels.set(
@@ -121,6 +125,9 @@ export function formatChannelMessages(
         ? senderKind
         : `${senderKind}:${labels.participant(senderId)}`;
     const fields = [`channel: ${label}`, `seq: ${message.seq}`, `from: ${sender}`];
+    if (message.sourceMeta?.scheduledAt)
+      fields.push(`scheduled_at: ${quote(message.sourceMeta.scheduledAt)}`);
+    if (message.sourceMeta?.missed) fields.push(`missed: ${message.sourceMeta.missed}`);
     if (message.replyTo !== null) fields.push(`reply_to: ${message.replyTo}`);
     if (message.mentions.length)
       fields.push(`mentions: ${message.mentions.map((id) => labels.participant(id)).join('|')}`);

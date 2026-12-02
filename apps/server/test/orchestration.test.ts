@@ -1,4 +1,10 @@
-import { agentDetailSchema, agentSchema, channelSchema, messagePageSchema } from '@isles/contracts';
+import {
+  agentDetailSchema,
+  agentSchema,
+  channelSchema,
+  messagePageSchema,
+  timerSchema,
+} from '@isles/contracts';
 import type { Agent } from '@isles/contracts';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -10,10 +16,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { buildApp } from '../src/app.js';
+import type { TimerClock } from '../src/core/timer-service.js';
 import { agentRoot } from '../src/runtime/workspace.js';
 import { CodexAdapter } from '../src/harness/codex/adapter.js';
 import type { HarnessCatalog } from '../src/harness/types.js';
-import { MockHarness, codexAdapters, testCatalog, testConfig } from './helpers.js';
+import { MockHarness, codexAdapters, fakeClock, testCatalog, testConfig } from './helpers.js';
 
 const secondCatalog: HarnessCatalog = {
   status: testCatalog.status,
@@ -51,7 +58,7 @@ function text(result: Record<string, unknown>) {
     .join('\n');
 }
 
-async function fixture() {
+async function fixture(options: { clock?: TimerClock } = {}) {
   const temp = await mkdtempDisposable(join(tmpdir(), 'isles-orchestration-app-'));
   cleanups.push(() => temp.remove());
   const harness = new MockHarness();
@@ -65,6 +72,7 @@ async function fixture() {
   };
   const app = await buildApp({
     config: testConfig(temp.path),
+    ...(options.clock && { timerClock: options.clock }),
     adapterFactory: (workspace, config) => {
       const [codex] = codexAdapters(testCatalog, factory)(workspace, config) as [CodexAdapter];
       const second = Object.create(codex, {
@@ -929,6 +937,431 @@ describe('group management by Agents', () => {
     ).toBe(true);
     expect(() => f.app.isles.runtime.deleteGroup(mine.channel_id, alice.id)).toThrowError(
       expect.objectContaining({ statusCode: 403, message: '该 Agent 没有建群权限' }),
+    );
+  });
+});
+
+describe('personal channel', () => {
+  it('is created with every Agent, answers to self and takes no chat messages', async () => {
+    const f = await fixture();
+    const alice = await f.create('Alice');
+    const fromAlice = await f.connect(alice);
+    const self = (await f.channels()).find(({ kind }) => kind === 'self')!;
+    expect(self).toMatchObject({
+      platform: 'isles',
+      agentId: alice.id,
+      peerAgentId: null,
+      name: 'Alice · 个人频道',
+    });
+    expect(self.members.map(({ participant }) => participant.id)).toEqual([alice.id]);
+    expect(alice.selfChannelId).toBe(self.id);
+
+    const listed = JSON.parse(await f.ok(fromAlice, 'list_channels')).channels as {
+      channel_id: string;
+      kind: string;
+    }[];
+    expect(listed.find((entry) => entry.channel_id === self.id)?.kind).toBe('self');
+    expect(await f.ok(fromAlice, 'read_messages', { channelId: 'self' })).toBe('[history: empty]');
+    expect(await f.ok(fromAlice, 'receive_messages', { channelId: 'self' })).toBe('[unread: none]');
+
+    for (const channelId of ['self', self.id]) {
+      const sent = await f.tool(fromAlice, 'send_message', { channelId, body: '自言自语' });
+      expect(sent.isError).toBe(true);
+      expect(sent.text).toContain('个人频道接收定时与事件消息，请在其他频道发言');
+    }
+    const until = new Date(Date.now() + 60_000).toISOString();
+    const attention = await f.tool(fromAlice, 'set_attention', {
+      channelId: 'self',
+      level: 'mentions',
+      until,
+    });
+    expect(attention.isError).toBe(true);
+    expect(attention.text).toContain('个人频道始终接收全部消息');
+    const denied = await f.app.inject({
+      method: 'POST',
+      url: `/api/channels/${self.id}/messages`,
+      payload: { body: '我来说', clientId: randomUUID() },
+    });
+    expect(denied.statusCode).toBe(400);
+    expect(denied.json().error).toContain('个人频道接收定时与事件消息');
+
+    await f.api('PATCH', `/api/agents/${alice.id}`, { name: 'Alicia' });
+    expect((await f.channels()).find(({ id }) => id === self.id)?.name).toBe('Alicia · 个人频道');
+    expect(await f.api('PATCH', `/api/channels/${self.id}`, { paused: true })).toMatchObject({
+      paused: true,
+    });
+    await f.api('PATCH', `/api/channels/${self.id}`, { paused: false });
+
+    await f.api('DELETE', `/api/agents/${alice.id}`);
+    expect((await f.channels()).some(({ id }) => id === self.id)).toBe(false);
+    const closed = (await f.channels(true)).find(({ id }) => id === self.id)!;
+    expect(closed.deletedAt).not.toBeNull();
+    expect((await f.history(self.id)).every(({ senderKind }) => senderKind === 'system')).toBe(
+      true,
+    );
+  });
+
+  it('wakes the Agent for timer messages with the self label, scheduled_at and missed', async () => {
+    const clock = fakeClock('2026-12-02T02:00:00.000Z');
+    const f = await fixture({ clock });
+    const alice = await f.create('Alice');
+    const fromAlice = await f.connect(alice);
+    const created = JSON.parse(
+      await f.ok(fromAlice, 'create_timer', {
+        name: '检查 CI',
+        body: '看一下 PR #42',
+        after: 'PT30M',
+        timezone: 'Asia/Shanghai',
+      }),
+    ) as { timerId: string; nextFireAt: string; now: string };
+    expect(created).toMatchObject({
+      nextFireAt: '2026-12-02T10:30:00+08:00',
+      now: '2026-12-02T10:00:00+08:00',
+    });
+    clock.set('2026-12-02T02:30:00.000Z');
+    await expect.poll(() => f.harness.bodies(alice.id).length).toBe(1);
+    expect(f.input(alice)).toContain(
+      '[channel: self, seq: 1, from: timer:"检查 CI", scheduled_at: "2026-12-02T10:30:00+08:00"]\n看一下 PR #42',
+    );
+    await f.finish(alice, 1);
+
+    const polling = JSON.parse(
+      await f.ok(fromAlice, 'create_timer', {
+        name: '轮询',
+        body: '看进度',
+        every: 'PT10M',
+        timezone: 'UTC',
+      }),
+    ) as { timerId: string };
+    clock.set('2026-12-02T03:15:00.000Z');
+    await expect.poll(() => f.harness.bodies(alice.id).length).toBe(2);
+    expect(f.input(alice)).toContain(
+      '[channel: self, seq: 2, from: timer:"轮询", scheduled_at: "2026-12-02T02:40:00+00:00", missed: 3]\n看进度',
+    );
+    expect(await f.ok(fromAlice, 'read_messages', { channelId: 'self' })).toContain(
+      'from: timer:"检查 CI"',
+    );
+    await f.finish(alice, 2);
+    await f.ok(fromAlice, 'delete_timer', { timerId: polling.timerId });
+
+    const private_ = await f.ok(fromAlice, 'create_timer', {
+      name: '汇报',
+      body: '汇报进度',
+      channelId: 'private',
+      after: 'PT5M',
+    });
+    expect(JSON.parse(private_).timerId).toEqual(expect.any(String));
+    clock.set('2026-12-02T03:30:00.000Z');
+    await expect.poll(() => f.harness.bodies(alice.id).length).toBe(3);
+    expect(f.input(alice)).toContain('[channel: private, seq: ');
+    expect(f.input(alice)).toContain('from: timer:"汇报"');
+  });
+
+  it('queues timer messages while busy, stopped or paused and delivers them afterwards', async () => {
+    const clock = fakeClock('2026-12-02T02:00:00.000Z');
+    const f = await fixture({ clock });
+    const alice = await f.create('Alice');
+    const fromAlice = await f.connect(alice);
+    const wait = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+    const timer = (name: string) =>
+      f.ok(fromAlice, 'create_timer', { name, body: `${name}正文`, after: 'PT5M' });
+
+    await f.api(
+      'POST',
+      `/api/channels/${alice.channelId}/messages`,
+      {
+        body: '开始工作',
+        clientId: randomUUID(),
+      },
+      201,
+    );
+    await expect.poll(() => f.harness.bodies(alice.id).length).toBe(1);
+    await timer('忙碌时');
+    clock.set('2026-12-02T02:05:00.000Z');
+    await wait();
+    expect(f.harness.bodies(alice.id)).toHaveLength(1);
+    const native = f.harness.latest(alice.id);
+    await expect
+      .poll(async () => (await f.detail(alice)).runs.some(({ turnId }) => turnId === native.turnId))
+      .toBe(true);
+    native.complete();
+    await expect.poll(() => f.harness.bodies(alice.id).length).toBe(2);
+    expect(f.input(alice)).toContain('from: timer:"忙碌时"');
+    await f.finish(alice, 2);
+
+    await timer('停止时');
+    await f.api('POST', `/api/agents/${alice.id}/stop`);
+    clock.set('2026-12-02T02:10:00.000Z');
+    await wait();
+    expect(f.harness.bodies(alice.id)).toHaveLength(2);
+    await f.api('POST', `/api/agents/${alice.id}/resume`);
+    await expect.poll(() => f.harness.bodies(alice.id).length).toBe(3);
+    expect(f.input(alice)).toContain('from: timer:"停止时"');
+    await f.finish(alice, 3);
+
+    await timer('暂停时');
+    await f.api('PATCH', `/api/channels/${alice.selfChannelId}`, { paused: true });
+    clock.set('2026-12-02T02:15:00.000Z');
+    await wait();
+    expect(f.harness.bodies(alice.id)).toHaveLength(3);
+    expect(await f.ok(fromAlice, 'receive_messages', { channelId: 'self' })).toContain(
+      'from: timer:"暂停时"',
+    );
+    await timer('恢复后');
+    clock.set('2026-12-02T02:20:00.000Z');
+    await f.api('PATCH', `/api/channels/${alice.selfChannelId}`, { paused: false });
+    await expect.poll(() => f.harness.bodies(alice.id).length).toBe(4);
+    expect(f.input(alice)).toContain('from: timer:"恢复后"');
+  }, 30_000);
+});
+
+describe('timers over MCP', () => {
+  it('creates, lists and deletes only what the caller may, and shows channel labels', async () => {
+    const clock = fakeClock('2026-12-02T02:00:00.000Z');
+    const f = await fixture({ clock });
+    const alice = await f.create('Alice');
+    const bob = await f.create('Bob');
+    const fromAlice = await f.connect(alice);
+    const fromBob = await f.connect(bob);
+    const group = (await f.api(
+      'POST',
+      '/api/channels',
+      { name: '支付重构', memberIds: [alice.id, bob.id] },
+      201,
+    )) as { id: string };
+    const create = async (client: Client, args: Record<string, unknown>) =>
+      JSON.parse(
+        await f.ok(client, 'create_timer', { body: '正文', timezone: 'Asia/Shanghai', ...args }),
+      ) as { timerId: string };
+
+    const mine = await create(fromAlice, { name: '自己的', after: 'PT1H' });
+    const shared = await create(fromAlice, {
+      name: '每日进度',
+      channelId: group.id,
+      cron: '0 18 * * 1-5',
+      mentions: [bob.id],
+    });
+    const viaAlias = await create(fromAlice, {
+      name: '问 Bob',
+      channelId: `agent:${bob.id}`,
+      every: 'PT1H',
+      until: '2026-12-03T00:00:00+08:00',
+    }).catch((error: unknown) => error);
+    expect(String(viaAlias)).toContain('发送第一条消息后建立私聊');
+    await f.send(fromAlice, `agent:${bob.id}`, '先打个招呼');
+    const direct = await create(fromAlice, {
+      name: '问 Bob',
+      channelId: `agent:${bob.id}`,
+      every: 'PT1H',
+      until: '2026-12-03T00:00:00+08:00',
+    });
+
+    const listed = (name: string, text: string) =>
+      (JSON.parse(text) as { timers: Record<string, unknown>[] }).timers.find(
+        (entry) => entry.name === name,
+      );
+    const aliceList = await f.ok(fromAlice, 'list_timers');
+    expect(listed('自己的', aliceList)).toMatchObject({
+      id: mine.timerId,
+      createdBy: alice.id,
+      createdByName: 'Alice',
+      channelId: alice.selfChannelId,
+      channel: 'self',
+      mine: true,
+      status: 'active',
+      nextFireAt: '2026-12-02T11:00:00+08:00',
+      lastFiredAt: null,
+      rule: { kind: 'at', value: '2026-12-02T11:00:00+08:00', timezone: 'Asia/Shanghai' },
+    });
+    expect(listed('每日进度', aliceList)).toMatchObject({
+      channel: '"支付重构"',
+      rule: { kind: 'cron', value: '0 18 * * 1-5' },
+      nextFireAt: '2026-12-02T18:00:00+08:00',
+    });
+    expect(listed('问 Bob', aliceList)).toMatchObject({
+      channel: 'direct:"Bob"',
+      rule: { kind: 'every', value: 'PT1H', until: '2026-12-03T00:00:00+08:00' },
+    });
+
+    const bobList = await f.ok(fromBob, 'list_timers');
+    expect(listed('自己的', bobList)).toBeUndefined();
+    expect(listed('每日进度', bobList)).toMatchObject({ mine: false, createdBy: alice.id });
+    expect(listed('问 Bob', bobList)).toMatchObject({ channel: 'direct:"Alice"', mine: false });
+
+    for (const timerId of [shared.timerId, direct.timerId]) {
+      const denied = await f.tool(fromBob, 'delete_timer', { timerId });
+      expect(denied.isError).toBe(true);
+      expect(denied.text).toContain('只能删除自己创建的定时');
+    }
+    const outside = await f.tool(fromBob, 'create_timer', {
+      name: '越权',
+      body: 'x',
+      channelId: alice.selfChannelId,
+      after: 'PT1H',
+    });
+    expect(outside.isError).toBe(true);
+    expect(outside.text).toContain('只能为自己所在的频道创建定时');
+    const stranger = await f.create('Carol');
+    const fromCarol = await f.connect(stranger);
+    expect(
+      (
+        await f.tool(fromCarol, 'create_timer', {
+          name: '越权',
+          body: 'x',
+          channelId: group.id,
+          after: 'PT1H',
+        })
+      ).isError,
+    ).toBe(true);
+    for (const args of [
+      {},
+      { after: 'PT1H', every: 'PT1H' },
+      { every: 'PT10S' },
+      { cron: 'nope' },
+      { at: '2020-01-01T00:00:00Z' },
+    ])
+      expect(
+        (await f.tool(fromAlice, 'create_timer', { name: 'x', body: 'x', ...args })).isError,
+      ).toBe(true);
+
+    expect(JSON.parse(await f.ok(fromAlice, 'delete_timer', { timerId: mine.timerId }))).toEqual({
+      timerId: mine.timerId,
+      deleted: true,
+    });
+    expect(listed('自己的', await f.ok(fromAlice, 'list_timers'))).toBeUndefined();
+    expect((await f.tool(fromAlice, 'delete_timer', { timerId: mine.timerId })).isError).toBe(true);
+    expect(f.app.isles.store.timers.forCreator(alice.id)).toHaveLength(2);
+  });
+});
+
+describe('timers over REST', () => {
+  it('lets Admin create, pause, resume and delete timers in any Isles channel and announces changes', async () => {
+    const clock = fakeClock('2026-12-02T02:00:00.000Z');
+    const f = await fixture({ clock });
+    const alice = await f.create('Alice');
+    const group = (await f.api(
+      'POST',
+      '/api/channels',
+      { name: '支付重构', memberIds: [alice.id] },
+      201,
+    )) as { id: string };
+    const cursor = f.app.isles.store.cursor();
+    const created = timerSchema.parse(
+      await f.api(
+        'POST',
+        '/api/timers',
+        {
+          name: '每日进度',
+          channelId: group.id,
+          body: '汇报进度',
+          cron: '0 18 * * 1-5',
+          timezone: 'Asia/Shanghai',
+        },
+        201,
+      ),
+    );
+    expect(created).toMatchObject({
+      createdBy: 'admin',
+      createdByName: 'Admin',
+      scheduleKind: 'cron',
+      schedule: '0 18 * * 1-5',
+      status: 'active',
+      nextFireAt: '2026-12-02T10:00:00.000Z',
+      lastFiredAt: null,
+    });
+    expect(
+      f.app.isles.store
+        .eventsAfter(cursor)
+        .some((event) => event.type === 'timer' && event.data.timerId === created.id),
+    ).toBe(true);
+    const onSelf = timerSchema.parse(
+      await f.api(
+        'POST',
+        '/api/timers',
+        { name: '给 Alice', channelId: alice.selfChannelId, body: '检查', after: 'PT10M' },
+        201,
+      ),
+    );
+    expect((await f.api('GET', '/api/timers')).timers.map(({ id }: { id: string }) => id)).toEqual([
+      created.id,
+      onSelf.id,
+    ]);
+
+    expect(await f.api('PATCH', `/api/timers/${created.id}`, { status: 'paused' })).toMatchObject({
+      status: 'paused',
+    });
+    clock.set('2026-12-03T02:00:00.000Z');
+    expect((await f.history(group.id)).some(({ senderKind }) => senderKind === 'timer')).toBe(
+      false,
+    );
+    expect(await f.api('PATCH', `/api/timers/${created.id}`, { status: 'active' })).toMatchObject({
+      status: 'active',
+      nextFireAt: '2026-12-03T10:00:00.000Z',
+    });
+    clock.set('2026-12-03T10:00:00.000Z');
+    const fired = (await f.history(group.id)).filter(({ senderKind }) => senderKind === 'timer');
+    expect(fired).toHaveLength(1);
+    expect(fired[0]).toMatchObject({
+      senderName: '每日进度',
+      body: '汇报进度',
+      sourceMeta: { scheduledAt: '2026-12-03T18:00:00+08:00' },
+    });
+    expect(await f.api('GET', '/api/timers')).toMatchObject({
+      timers: [
+        { id: created.id, lastFiredAt: '2026-12-03T10:00:00.000Z' },
+        { id: onSelf.id, status: 'completed', completedReason: '已触发' },
+      ],
+    });
+    await f.api('PATCH', `/api/timers/${onSelf.id}`, { status: 'active' }, 409);
+    await f.api('PATCH', `/api/timers/${created.id}`, { status: 'completed' }, 400);
+    await f.api('POST', '/api/timers', { name: 'x', channelId: group.id, body: 'x' }, 400);
+    await f.api(
+      'POST',
+      '/api/timers',
+      { name: 'x', channelId: randomUUID(), body: 'x', after: 'PT5M' },
+      404,
+    );
+
+    const markdown = await f.app.inject(`/api/channels/${group.id}/export?timeZone=Asia/Shanghai`);
+    expect(markdown.body).toContain('每日进度（定时）');
+    expect(markdown.body).toContain('定时：2026-12-03T18:00:00+08:00');
+
+    expect(
+      (await f.app.inject({ method: 'DELETE', url: `/api/timers/${created.id}` })).statusCode,
+    ).toBe(204);
+    await f.api('DELETE', `/api/timers/${created.id}`, undefined, 404);
+    expect((await f.api('GET', '/api/timers')).timers).toHaveLength(1);
+    await f.api('DELETE', `/api/channels/${group.id}`);
+    expect((await f.history(group.id)).at(-1)?.senderKind).toBe('system');
+  });
+
+  it('completes a timer when its group is deleted and refuses external channels', async () => {
+    const clock = fakeClock('2026-12-02T02:00:00.000Z');
+    const f = await fixture({ clock });
+    const alice = await f.create('Alice');
+    const group = (await f.api(
+      'POST',
+      '/api/channels',
+      { name: '短命群', memberIds: [alice.id] },
+      201,
+    )) as { id: string };
+    const timer = timerSchema.parse(
+      await f.api(
+        'POST',
+        '/api/timers',
+        { name: '提醒', channelId: group.id, body: '提醒', every: 'PT5M' },
+        201,
+      ),
+    );
+    await f.api('DELETE', `/api/channels/${group.id}`);
+    expect(await f.api('GET', '/api/timers')).toMatchObject({
+      timers: [{ id: timer.id, status: 'completed', completedReason: '群聊已删除' }],
+    });
+    await f.api(
+      'POST',
+      '/api/timers',
+      { name: 'x', channelId: group.id, body: 'x', after: 'PT5M' },
+      409,
     );
   });
 });

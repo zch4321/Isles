@@ -15,6 +15,7 @@ import {
   fetchHarnesses,
   fetchPending,
   fetchPlatforms,
+  fetchTimers,
   fetchWorkspaceSettings,
   retryOutbound,
   confirmOutboundSent,
@@ -111,6 +112,7 @@ export function useAccounts(agentId?: MaybeRefOrGetter<string>) {
 
 export const useAdminIdentities = () =>
   useQuery({ queryKey: ['admin_identities'], queryFn: fetchAdminIdentities });
+export const useTimers = () => useQuery({ queryKey: ['timers'], queryFn: fetchTimers });
 export const useAttention = () => useQuery({ queryKey: ['attention'], queryFn: fetchAttention });
 export const usePending = () => useQuery({ queryKey: ['pending'], queryFn: fetchPending });
 
@@ -181,5 +183,6 @@ export const invalidateAll = (client: QueryClient) =>
       'pending',
       'admin_identities',
       'platforms',
+      'timers',
     ].map((key) => client.invalidateQueries({ queryKey: [key] })),
   );

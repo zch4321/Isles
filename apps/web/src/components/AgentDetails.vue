@@ -23,6 +23,7 @@ import {
   useHarnessCapability,
   usePending,
   usePlatformName,
+  useTimers,
   useWorkspaceSettings,
 } from '@/api/queries';
 import ParticipantAvatar from './ParticipantAvatar.vue';
@@ -39,6 +40,7 @@ import { Button } from '@/components/ui/button';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
 import { channelLabel } from '@/lib/channels';
+import { ruleLabel, timerStatusLabels } from '@/lib/timers';
 import { agentDisplayStatus } from '@/lib/format';
 import { focusSection, type AgentFocus } from '@/lib/navigation';
 
@@ -58,6 +60,10 @@ const queryClient = useQueryClient();
 const channels = useChannels();
 const directory = useDirectory();
 const pending = usePending();
+const timers = useTimers();
+const createdTimers = computed(() =>
+  (timers.data.value?.timers ?? []).filter((timer) => timer.createdBy === props.agent.id),
+);
 const platformName = usePlatformName();
 const workspaceSettings = useWorkspaceSettings();
 const harnessName = useHarnessName(() => props.agent.harness);
@@ -150,6 +156,7 @@ const memberships = computed(() =>
   (channels.data.value?.channels ?? []).filter(
     (channel) =>
       !channel.deletedAt &&
+      channel.kind !== 'self' &&
       channel.members.some(({ participant }) => participant.id === props.agent.id),
   ),
 );
@@ -291,6 +298,38 @@ watch(
           />
         </li>
       </ul>
+    </section>
+    <section class="grid gap-3 border-b border-line p-4" aria-label="个人频道与定时">
+      <h3 class="text-[13px] font-semibold">个人频道</h3>
+      <p class="text-xs leading-relaxed text-ink-3">
+        个人频道接收定时与事件消息，总是唤醒 {{ agent.name }}。
+      </p>
+      <button
+        type="button"
+        data-testid="open-self-channel"
+        class="flex w-full items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-2 text-left text-xs font-medium text-primary-ink underline-offset-2 hover:underline"
+        @click="emit('channel', agent.selfChannelId)"
+      >
+        <span class="min-w-0 flex-1 truncate">查看个人频道</span>
+        <ArrowUpRight class="size-3.5 shrink-0" aria-hidden="true" />
+      </button>
+      <template v-if="createdTimers.length">
+        <h4 class="text-xs font-medium">创建的定时</h4>
+        <ul aria-label="创建的定时" class="grid gap-1.5">
+          <li
+            v-for="timer in createdTimers"
+            :key="timer.id"
+            data-testid="agent-timer"
+            class="grid gap-0.5 rounded-lg border border-line bg-surface px-2.5 py-2 text-xs"
+          >
+            <span class="flex items-baseline gap-2">
+              <span class="min-w-0 flex-1 truncate font-medium">{{ timer.name }}</span>
+              <span class="shrink-0 text-ink-3">{{ timerStatusLabels[timer.status] }}</span>
+            </span>
+            <span class="break-all text-ink-3">{{ ruleLabel(timer) }}</span>
+          </li>
+        </ul>
+      </template>
     </section>
     <section class="border-b border-line p-4">
       <h3 class="text-[13px] font-semibold">基本信息</h3>

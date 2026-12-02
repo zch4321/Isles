@@ -73,7 +73,11 @@ export class AttentionRepository extends Repository {
       const time = Date.now();
       const expiry = until ? Date.parse(until) : NaN;
       if (level === 'mentions') {
-        if (channel.kind === 'direct') throw new HttpError(400, '私聊始终接收全部消息');
+        if (channel.kind !== 'group')
+          throw new HttpError(
+            400,
+            channel.kind === 'self' ? '个人频道始终接收全部消息' : '私聊始终接收全部消息',
+          );
         if (!Number.isFinite(expiry) || expiry <= time || expiry - time > MAX_MUTE_MS)
           throw new HttpError(400, '请设置未来 24 小时内的免打扰到期时间');
       }

@@ -44,6 +44,8 @@ const participantLabels: Record<ParticipantKind, string> = {
   person: '用户',
   bot: 'Bot',
   system: '系统',
+  timer: '定时',
+  event: '事件',
 };
 const creator = computed(() => {
   const { createdBy, platform } = props.channel;

@@ -71,18 +71,32 @@ export function chatExportFormatter(timeZone: string, imageOrigin = 'http://127.
     );
     const authorName = (message: ChatExportSnapshot['messages'][number]) =>
       labels.get(message.senderId) ?? message.senderName;
-    const roles = { agent: '（Agent）', bot: '（Bot）', system: '（系统）', admin: '', person: '' };
+    const roles = {
+      agent: '（Agent）',
+      bot: '（Bot）',
+      system: '（系统）',
+      admin: '',
+      person: '',
+      timer: '（定时）',
+      event: '（事件）',
+    };
     const author = (message: ChatExportSnapshot['messages'][number]) =>
       `${authorName(message)}${roles[message.senderKind]}`;
     const direct = channel.kind === 'direct';
+    const personal = channel.kind === 'self';
     const agentName = (id: string) => labels.get(id) ?? channel.name;
     const name = channel.peerAgentId
       ? `${agentName(channel.agentId!)} · ${agentName(channel.peerAgentId)}`
       : channel.agentId
         ? agentName(channel.agentId)
         : channel.name;
-    const title = direct && !channel.peerAgentId ? `与 ${name} 的聊天记录` : name;
-    const type = direct ? '私聊' : '群聊';
+    const title =
+      direct && !channel.peerAgentId
+        ? `与 ${name} 的聊天记录`
+        : personal
+          ? `${name} 的个人频道`
+          : name;
+    const type = personal ? '个人频道' : direct ? '私聊' : '群聊';
     const exported = dateTime(snapshot.exportedAt);
     const lines = [`# ${inline(title)}`, '', `- 类型：${type}`];
     if (channel.platform !== 'isles') lines.push(`- 平台：${inline(channel.platform)}`);
@@ -106,6 +120,11 @@ export function chatExportFormatter(timeZone: string, imageOrigin = 'http://127.
         const target = bySeq.get(message.replyTo)!;
         lines.push(`回复：#${message.replyTo}（${inline(authorName(target))}）`, '');
       }
+      if (message.sourceMeta?.scheduledAt)
+        lines.push(
+          `定时：${inline(message.sourceMeta.scheduledAt)}${message.sourceMeta.missed ? `（合并错过的 ${message.sourceMeta.missed} 次）` : ''}`,
+          '',
+        );
       if (message.mentions.length)
         lines.push(
           `提及：${message.mentions.map((id) => `@${inline(labels.get(id) ?? '未知参与者')}`).join('、')}`,

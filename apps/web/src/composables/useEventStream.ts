@@ -127,6 +127,9 @@ export function useEventStream(cursor: MaybeRefOrGetter<number | undefined>) {
         case 'admin_identity':
           invalidate('admin_identities');
           break;
+        case 'timer':
+          invalidate('timers');
+          break;
       }
 
       if (channelId && (type === 'message' || type === 'delivery' || type === 'outbound')) {

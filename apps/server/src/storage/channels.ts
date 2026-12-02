@@ -37,9 +37,14 @@ export function isAdminDirect(
   );
 }
 
+export const SELF_CHANNEL_MESSAGE = '个人频道接收定时与事件消息，请在其他频道发言';
+
 export function closedChannelMessage(channel: Pick<ChannelRecord, 'kind' | 'peerAgentId'>) {
+  if (channel.kind === 'self') return '个人频道已关闭，历史只读';
   return isAgentDirect(channel) ? '其中一方 Agent 已删除，私聊历史只读' : '群聊已删除，历史只读';
 }
+
+export const selfChannelName = (agentName: string) => `${agentName} · 个人频道`;
 
 function pair(a: string, b: string): [string, string] {
   return a < b ? [a, b] : [b, a];
@@ -55,6 +60,7 @@ export class ChannelRepository extends Repository {
   requireIsles(channelOrId: ChannelRecord | string): ChannelRecord {
     const channel = typeof channelOrId === 'string' ? this.get(channelOrId) : channelOrId;
     if (channel.platform !== 'isles') throw new HttpError(403, '请在该外部平台发言');
+    if (channel.kind === 'self') throw new HttpError(400, SELF_CHANNEL_MESSAGE);
     if (isAgentDirect(channel))
       throw new HttpError(
         403,
@@ -232,6 +238,58 @@ export class ChannelRepository extends Repository {
     });
   }
 
+  /** The Agent's own channel for timer and event messages. */
+  createSelf(agent: { id: string; name: string }, timestamp: string): string {
+    const id = randomUUID();
+    this.db
+      .insert(channels)
+      .values({
+        id,
+        platform: 'isles',
+        kind: 'self',
+        name: selfChannelName(agent.name),
+        agentId: agent.id,
+        createdBy: agent.id,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      })
+      .run();
+    this.db
+      .insert(channelMembers)
+      .values({ channelId: id, participantId: agent.id, addedBy: agent.id, joinedAt: timestamp })
+      .run();
+    this.store.event('channel', { channelId: id }, { created: true });
+    return id;
+  }
+
+  selfChannelId(agentId: string): string {
+    const channel = this.db
+      .select({ id: channels.id })
+      .from(channels)
+      .where(and(eq(channels.agentId, agentId), eq(channels.kind, 'self')))
+      .get();
+    if (!channel) throw new HttpError(404, '个人频道不存在');
+    return channel.id;
+  }
+
+  /** The personal channel becomes read-only history with its Agent. */
+  closeSelf(agentId: string) {
+    const channel = this.db
+      .select()
+      .from(channels)
+      .where(and(eq(channels.agentId, agentId), eq(channels.kind, 'self')))
+      .get();
+    if (!channel || channel.deletedAt) return;
+    this.db
+      .update(channels)
+      .set({ paused: true, deletedAt: now(), updatedAt: now() })
+      .where(eq(channels.id, channel.id))
+      .run();
+    this.db.delete(channelMembers).where(eq(channelMembers.channelId, channel.id)).run();
+    this.store.timers.completeWhere('个人频道已关闭', { channelId: channel.id });
+    this.store.event('group_deleted', { channelId: channel.id }, { paused: true });
+  }
+
   /** Existing chat only; reading never creates one. */
   requireAgentDirect(actor: string, targetId: string): ChannelRecord {
     if (actor === targetId) throw new HttpError(400, '不能与自己私聊');
@@ -262,6 +320,7 @@ export class ChannelRepository extends Repository {
         .run();
       this.db.delete(attention).where(eq(attention.channelId, id)).run();
       this.store.deliveries.drop(eq(deliveries.channelId, id), '私聊已关闭。');
+      this.store.timers.completeWhere('私聊已关闭', { channelId: id });
       this.store.event('group_deleted', { channelId: id }, { paused: true });
     }
   }
@@ -339,6 +398,7 @@ export class ChannelRepository extends Repository {
       this.db.delete(channelMembers).where(eq(channelMembers.channelId, id)).run();
       this.db.delete(attention).where(eq(attention.channelId, id)).run();
       this.store.deliveries.drop(eq(deliveries.channelId, id), '群聊已删除。');
+      this.store.timers.completeWhere('群聊已删除', { channelId: id });
       this.store.event('group_deleted', { channelId: id }, { paused: true });
       return this.public(id);
     });
@@ -415,6 +475,7 @@ export class ChannelRepository extends Repository {
         .where(and(eq(channelMembers.channelId, id), eq(channelMembers.participantId, agentId)))
         .run();
       this.store.deliveries.dropForMember(id, agentId, 'Agent 已移出群聊。');
+      this.store.timers.completeWhere('创建者已离开该频道', { channelId: id, creatorId: agentId });
       this.store.messages.system(
         id,
         `${this.actorName(actor)} 将 ${this.agentName(agentId)} 移出了群聊。`,

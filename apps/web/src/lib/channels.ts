@@ -16,6 +16,9 @@ export const agentDirectNames = (channel: Channel) => {
   return names.length === 2 ? (names as [string, string]) : null;
 };
 
+/** An Agent's personal channel for timer and event messages; Admin can read and pause it. */
+export const isSelfChannel = (channel: ChannelRef) => channel.kind === 'self';
+
 export const isIslesGroup = (channel: ChannelRef) =>
   channel.platform === 'isles' && channel.kind === 'group';
 
@@ -24,6 +27,7 @@ export const canManageGroup = (channel: Channel) => isIslesGroup(channel) && !ch
 export const channelDetailsTitle = (channel: ChannelRef) => {
   if (isIslesDirect(channel)) return 'Agent 详情';
   if (isAgentDirect(channel)) return 'Agent 私聊详情';
+  if (isSelfChannel(channel)) return '个人频道详情';
   return channel.kind === 'group' ? '群聊详情' : '频道详情';
 };
 
@@ -44,6 +48,7 @@ export const platformName = (platform: string) =>
 export const channelLabel = (channel: ChannelRef, nameOfPlatform = platformName) => {
   if (isIslesDirect(channel)) return '私聊';
   if (isAgentDirect(channel)) return `Agent 私聊 · ${channel.name}`;
+  if (isSelfChannel(channel)) return channel.name;
   return channel.platform === 'isles'
     ? channel.name
     : `${nameOfPlatform(channel.platform)} · ${channel.name}`;
@@ -94,6 +99,7 @@ export function preview(channel: Channel) {
       .trim() || (message.images.length ? '[图片]' : '');
   if (
     channel.kind === 'group' ||
+    channel.kind === 'self' ||
     channel.platform !== 'isles' ||
     channel.peerAgentId !== null ||
     message.senderKind === 'admin'

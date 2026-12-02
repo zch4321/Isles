@@ -21,12 +21,15 @@ import {
   outboundMessageSchema,
   pendingResponseSchema,
   platformListSchema,
+  timerListSchema,
+  timerSchema,
   workspaceSettingsSchema,
   type AttentionInput,
   type CreateAccount,
   type CreateAgent,
   type CreateAgents,
   type CreateGroup,
+  type CreateTimer,
   type QuestionAnswer,
   type ResolveDelivery,
   type SendMessage,
@@ -246,3 +249,11 @@ export async function resolveRun(agentId: string, runId: string) {
   await request(`/agents/${agentId}/runs/${runId}/resolve`, undefined, 'POST');
 }
 export const fetchPending = () => api('/pending', pendingResponseSchema);
+
+export const fetchTimers = () => api('/timers', timerListSchema);
+export const createTimer = (input: CreateTimer) => api('/timers', timerSchema, input);
+export const updateTimerStatus = (id: string, status: 'active' | 'paused') =>
+  api(`/timers/${id}`, timerSchema, { status }, 'PATCH');
+export async function deleteTimer(id: string) {
+  await request(`/timers/${id}`, undefined, 'DELETE');
+}

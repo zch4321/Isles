@@ -15,9 +15,13 @@ import {
   MAX_MESSAGE_IMAGES,
   participantIdSchema,
   platformIdSchema,
+  timerBodySchema,
+  timerNameSchema,
   workspacePathsSchema,
   type Channel,
 } from '@isles/contracts';
+import { formatInZone } from '../core/timer-rules.js';
+import { SELF_CHANNEL_MESSAGE } from '../storage/channels.js';
 import { takeMessagesWithinImageBudget } from '../storage/images.js';
 import type { ClaimedChannel } from '../storage/store.js';
 import { agentRoot } from '../runtime/workspace.js';
@@ -34,9 +38,9 @@ import type { Runtime } from '../runtime/runtime.js';
 const agentIds = z.array(z.uuid()).max(50).describe('Full Agent IDs from list_contacts.');
 const agentAlias = /^agent:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const messageChannel = z
-  .union([z.literal('private'), z.uuid(), z.string().regex(agentAlias)])
+  .union([z.literal('private'), z.literal('self'), z.uuid(), z.string().regex(agentAlias)])
   .describe(
-    'Full channel ID from list_channels, private for your Isles chat with Admin, or agent:<agentId> for your direct chat with another Agent.',
+    'Full channel ID from list_channels, private for your Isles chat with Admin, self for your personal channel, or agent:<agentId> for your direct chat with another Agent.',
   );
 const toolCallSchema = z.looseObject({
   method: z.literal('tools/call'),
@@ -81,6 +85,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
       // agent:<id> opens the direct chat with another Agent; only sending may create it.
       const resolveChannel = (channelId: string, create = false) => {
         if (channelId === 'private') return agent.channelId;
+        if (channelId === 'self') return store.channels.selfChannelId(id);
         const target = agentAlias.exec(channelId)?.[1]?.toLowerCase();
         if (!target) return channelId;
         return create
@@ -99,6 +104,11 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
           );
         if (!store.channels.isMember(channelId, id))
           throw new HttpError(403, '只能访问自己所在的频道');
+      };
+      // Personal channels only receive timer and event messages.
+      const speakable = (channelId: string) => {
+        if (store.channels.get(channelId).kind === 'self')
+          throw new HttpError(400, SELF_CHANNEL_MESSAGE);
       };
       const result = (value: unknown) => ({
         content: [{ type: 'text' as const, text: JSON.stringify(value) }],
@@ -158,7 +168,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         'send_message',
         {
           description:
-            'Publish a text or image message in a channel you belong to. Pass agent:<agentId> to message another Agent directly; the chat is created on first send. External channels use your bound platform account. Use replyTo for a sequence in the same channel and a stable clientId to deduplicate retries. Returns { seq, channelId, recipients }: the saved sequence, the actual channel, and the other Isles Agents in it with their status. Check read_messages for the external send result.',
+            'Publish a text or image message in a channel you belong to. Pass agent:<agentId> to message another Agent directly; the chat is created on first send. Your personal channel (self) takes timer and event messages only. External channels use your bound platform account. Use replyTo for a sequence in the same channel and a stable clientId to deduplicate retries. Returns { seq, channelId, recipients }: the saved sequence, the actual channel, and the other Isles Agents in it with their status. Check read_messages for the external send result.',
           inputSchema: {
             channelId: messageChannel,
             body: z.string().trim().max(32_000).default(''),
@@ -210,6 +220,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
               return resolveChannel(channelId, true);
             });
             member(channelId);
+            speakable(channelId);
             recipients = recipientsOf();
             message = await runtime.publishImages(id, channelId, input, imagePaths);
           } else {
@@ -218,6 +229,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
               runtime.scheduler.running(id);
               channelId = resolveChannel(channelId, true);
               member(channelId);
+              speakable(channelId);
               recipients = recipientsOf();
               return runtime.publish(id, channelId, input);
             });
@@ -229,7 +241,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         'read_messages',
         {
           description:
-            'Read channel history and inline images, including paused channels. A channelId of agent:<agentId> reads your existing chat with that Agent. The latest page is the default. Use next_after or next_before to continue. Your outgoing messages in external channels show their send status. Returned messages count as seen.',
+            'Read channel history and inline images, including paused channels. A channelId of agent:<agentId> reads your existing chat with that Agent, and self reads your personal channel. The latest page is the default. Use next_after or next_before to continue. Your outgoing messages in external channels show their send status. Returned messages count as seen.',
           inputSchema: {
             channelId: messageChannel,
             after: z.number().int().min(0).optional(),
@@ -276,7 +288,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         'receive_messages',
         {
           description:
-            'Receive unread messages and inline images immediately, including paused channels and channels with mentions-only attention. Pass channelId (agent:<agentId> for a direct chat with an Agent) or platform to filter, or omit both for all channels. Call again on [has_more: true]. Returned messages count as seen. Folded history is available through read_messages.',
+            'Receive unread messages and inline images immediately, including paused channels and channels with mentions-only attention. Pass channelId (self for your personal channel, agent:<agentId> for a direct chat with an Agent) or platform to filter, or omit both for all channels. Call again on [has_more: true]. Returned messages count as seen. Folded history is available through read_messages.',
           inputSchema: {
             channelId: messageChannel.optional(),
             platform: platformIdSchema.optional(),
@@ -303,7 +315,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         'list_channels',
         {
           description:
-            'List your channels, optionally by platform, with full channel IDs, associated accounts, members, attention, unread counts, pause state, and workspace_paths. Use full channel IDs for chat tools and participant IDs for mentions.',
+            'List your channels, including your personal channel (self), optionally by platform, with full channel IDs, associated accounts, members, attention, unread counts, pause state, and workspace_paths. Use full channel IDs for chat tools and participant IDs for mentions.',
           inputSchema: { platform: platformIdSchema.optional() },
           annotations: { readOnlyHint: true, openWorldHint: false },
         },
@@ -320,7 +332,7 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
         'set_attention',
         {
           description:
-            'Choose what wakes you in a group. all wakes on every regular message. mentions wakes on Admin messages, mentions of you, and replies to you. Set an ISO 8601 until time within the next 24 hours for mentions. Direct chats use all.',
+            'Choose what wakes you in a group. all wakes on every regular message. mentions wakes on Admin messages, mentions of you, and replies to you. Set an ISO 8601 until time within the next 24 hours for mentions. Direct chats and your personal channel use all.',
           inputSchema: { channelId: messageChannel, ...attentionInputSchema.shape },
           annotations: { destructiveHint: false, openWorldHint: false },
         },
@@ -338,6 +350,95 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
           annotations: { readOnlyHint: true, openWorldHint: false },
         },
         () => result({ contacts: runtime.directory.contacts(id) }),
+      );
+      server.registerTool(
+        'create_timer',
+        {
+          description:
+            'Schedule a message that Isles writes into a channel you belong to. channelId defaults to self, your personal channel, which always wakes you; use private, agent:<agentId>, a group ID or self. Choose exactly one of at (ISO 8601 time with offset), after (ISO 8601 duration such as PT30M), every (repeating duration, at least PT1M) or cron (5 fields: minute hour day month weekday). timezone (IANA, default the server zone) applies to cron. until ends a repeating timer. The message body is what you will read when it fires. Returns { timerId, nextFireAt, now }.',
+          inputSchema: {
+            name: timerNameSchema.describe('Shown as the sender of the message.'),
+            channelId: messageChannel.default('self'),
+            body: timerBodySchema,
+            mentions: z
+              .array(participantIdSchema)
+              .max(50)
+              .optional()
+              .describe('Participant IDs of channel members to mention.'),
+            at: z.string().max(64).optional().describe('Example: 2026-12-02T18:00:00+08:00'),
+            after: z.string().max(64).optional().describe('Example: PT30M, P1D, P1DT2H30M, P1W'),
+            every: z.string().max(64).optional().describe('Example: PT1H'),
+            cron: z.string().max(200).optional().describe('Example: 0 18 * * 1-5'),
+            timezone: z.string().max(64).optional().describe('Example: Asia/Shanghai'),
+            until: z.string().max(64).optional().describe('ISO 8601 time with offset.'),
+          },
+          annotations: { destructiveHint: false, openWorldHint: false },
+        },
+        ({ channelId, ...input }) => {
+          const { timer, now } = runtime.createTimer(id, {
+            ...input,
+            channelId: resolveChannel(channelId),
+          });
+          return result({
+            timerId: timer.id,
+            nextFireAt: formatInZone(timer.nextFireAt!, timer.timezone),
+            now: formatInZone(now, timer.timezone),
+          });
+        },
+      );
+      server.registerTool(
+        'list_timers',
+        {
+          description:
+            'List the timers you created and the timers that write into channels you belong to, with channel labels, rules, next and last trigger times, status and mine. Times carry the timer zone offset.',
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        },
+        () => {
+          const labels = messageLabelsFor(store, id);
+          const label = (channelId: string) => {
+            try {
+              return labels.channel(channelId);
+            } catch {
+              return store.channels.get(channelId).name;
+            }
+          };
+          const local = (value: string | null, timezone: string) =>
+            value === null ? null : formatInZone(value, timezone);
+          return result({
+            timers: store.timers.listFor(id).map((timer) => ({
+              id: timer.id,
+              name: timer.name,
+              createdBy: timer.createdBy,
+              createdByName: store.timers.public(timer).createdByName,
+              channelId: timer.channelId,
+              channel: label(timer.channelId),
+              body: timer.body,
+              rule: {
+                kind: timer.scheduleKind,
+                value: timer.schedule,
+                timezone: timer.timezone,
+                until: local(timer.until, timer.timezone),
+              },
+              nextFireAt: local(timer.nextFireAt, timer.timezone),
+              lastFiredAt: local(timer.lastFiredAt, timer.timezone),
+              status: timer.status,
+              ...(timer.completedReason !== null && { completedReason: timer.completedReason }),
+              mine: timer.createdBy === id,
+            })),
+          });
+        },
+      );
+      server.registerTool(
+        'delete_timer',
+        {
+          description: 'Delete a timer you created.',
+          inputSchema: { timerId: z.uuid() },
+          annotations: { destructiveHint: true, openWorldHint: false },
+        },
+        ({ timerId }) => {
+          runtime.deleteTimer(id, timerId);
+          return result({ timerId, deleted: true });
+        },
       );
       if (agent.permissions.createGroups) {
         server.registerTool(

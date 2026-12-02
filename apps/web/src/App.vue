@@ -11,6 +11,7 @@ import CreateAgentDialog from '@/components/CreateAgentDialog.vue';
 import GroupDialog from '@/components/GroupDialog.vue';
 import InspectorPanel from '@/components/InspectorPanel.vue';
 import PendingDialog from '@/components/PendingDialog.vue';
+import TimersDialog from '@/components/TimersDialog.vue';
 import WelcomeView from '@/components/WelcomeView.vue';
 import WorkspaceSettingsDialog from '@/components/WorkspaceSettingsDialog.vue';
 import { useEventStream } from '@/composables/useEventStream';
@@ -29,6 +30,7 @@ const pendingAgent = ref<string>();
 const identitiesOpen = ref(false);
 const identityPlatform = ref<string>();
 const workspaceSettingsOpen = ref(false);
+const timersOpen = ref(false);
 const creating = ref<'agent' | 'group'>();
 const bulkDeleting = ref<'agent' | 'group'>();
 const bulkDeleteOpen = computed({
@@ -50,7 +52,9 @@ const subscribeToMessages = useEventStream(() => {
 
 const current = computed(() => channels.data.value?.channels.find((c) => c.id === selected.value));
 watch(channels.data, (data) => {
-  if (data && !current.value) selected.value = data.channels.toSorted(byActivity)[0]?.id ?? '';
+  if (data && !current.value)
+    selected.value =
+      data.channels.filter((channel) => channel.kind !== 'self').toSorted(byActivity)[0]?.id ?? '';
 });
 watch(selected, (id) => {
   writeStorage('isles.channel', id);
@@ -122,6 +126,7 @@ const groupDialog = dialogOpen('group');
       @create="creating = $event"
       @bulk-delete="bulkDeleting = $event"
       @workspaces="workspaceSettingsOpen = true"
+      @timers="timersOpen = true"
       @pending="openPending()"
       @identities="openIdentities()"
     />
@@ -163,6 +168,7 @@ const groupDialog = dialogOpen('group');
     <GroupDialog v-model:open="groupDialog" @done="choose" />
     <BulkDeleteDialog v-model:open="bulkDeleteOpen" :kind="bulkDeleting ?? 'agent'" />
     <WorkspaceSettingsDialog v-model:open="workspaceSettingsOpen" />
+    <TimersDialog v-if="timersOpen" v-model:open="timersOpen" />
     <PendingDialog
       v-if="pendingOpen"
       v-model:open="pendingOpen"

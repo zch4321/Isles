@@ -1295,10 +1295,14 @@ describe('durable runtime with simulated Codex', () => {
       response.json().deletedAt,
     );
     expect(restored.isles.store.views.channelDetail(removed.id).messages).toEqual(history);
-    expect(restored.isles.store.channels.forAgent(agent.id).map((channel) => channel.id)).toEqual([
-      agent.channelId,
-      retained.id,
-    ]);
+    expect(
+      restored.isles.store.channels
+        .forAgent(agent.id)
+        .map((channel) => channel.id)
+        .sort(),
+    ).toEqual(
+      [agent.channelId, restored.isles.store.channels.selfChannelId(agent.id), retained.id].sort(),
+    );
   });
 
   it('revokes all MCP access to a deleted group while keeping the same Agent able to send and read its private chat', async () => {
@@ -1333,7 +1337,9 @@ describe('durable runtime with simulated Codex', () => {
     const ids = JSON.parse((listed.content as { text: string }[])[0]!.text).channels.map(
       (channel: { channel_id: string }) => channel.channel_id,
     );
-    expect(ids).toEqual([agent.channelId, retained.id]);
+    expect(ids.sort()).toEqual(
+      [agent.channelId, app.isles.store.channels.selfChannelId(agent.id), retained.id].sort(),
+    );
     expect(
       (
         await client.callTool({
@@ -1428,7 +1434,7 @@ describe('durable runtime with simulated Codex', () => {
     const list = (await app.inject('/api/channels')).json<{
       channels: { id: string; kind: string; lastMessage: { senderKind: string; body: string } }[];
     }>();
-    expect(list.channels.map((c) => c.kind)).toEqual(['direct', 'direct', 'group']);
+    expect(list.channels.map((c) => c.kind)).toEqual(['direct', 'self', 'direct', 'self', 'group']);
     expect(list.channels.at(-1)!.lastMessage).toMatchObject({ senderKind: 'system' });
     expect(list.channels.at(-1)!.lastMessage.body).toContain('新名字');
   });
@@ -1475,8 +1481,11 @@ describe('durable runtime with simulated Codex', () => {
       (await client.listTools()).tools.map((t) => t.name).sort();
     let client = await connect();
     expect(await tools(client)).toEqual([
+      'create_timer',
+      'delete_timer',
       'list_channels',
       'list_contacts',
+      'list_timers',
       'read_messages',
       'receive_messages',
       'send_message',
@@ -1507,7 +1516,7 @@ describe('durable runtime with simulated Codex', () => {
     });
     const channels = JSON.parse((await call(client, 'list_channels', {})).text).channels;
     expect(channels.map((c: { channel_id: string }) => c.channel_id).sort()).toEqual(
-      [agent.channelId, shared.id].sort(),
+      [agent.channelId, app.isles.store.channels.selfChannelId(agent.id), shared.id].sort(),
     );
     expect((await call(client, 'create_group', { name: '私建', memberIds: [] })).isError).toBe(
       true,

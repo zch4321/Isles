@@ -40,6 +40,7 @@ import {
   directAgent,
   isAgentDirect,
   isIslesDirect,
+  isSelfChannel,
   workingIn,
 } from '@/lib/channels';
 import { errorMessage } from '@/lib/format';
@@ -75,6 +76,11 @@ const members = computed(() =>
 );
 const ready = computed(() => channel.value && (!isIslesDirect(channel.value) || agent.value));
 const agentChat = computed(() => Boolean(channel.value && isAgentDirect(channel.value)));
+const selfChat = computed(() => Boolean(channel.value && isSelfChannel(channel.value)));
+const selfChatNotice = computed(() => {
+  const owner = channel.value?.agentId ? directory.value.get(channel.value.agentId)?.name : '';
+  return `这是${owner ? ` ${owner} 的` : '该 Agent 的'}个人频道，接收定时与事件消息。`;
+});
 const agentChatNotice = computed(() => {
   const names = channel.value && agentDirectNames(channel.value);
   return names
@@ -85,6 +91,7 @@ const canSend = computed(
   () =>
     channel.value?.platform === 'isles' &&
     !agentChat.value &&
+    !selfChat.value &&
     !channel.value.deletedAt &&
     agent.value?.lifecycle !== 'deleted',
 );
@@ -235,7 +242,9 @@ const notice = computed(() => {
           ? '群聊已删除，聊天历史和工作文件已保留。'
           : agentChat.value
             ? '其中一方 Agent 已删除，私聊历史仅供查看。'
-            : '频道已归档，聊天历史可查看。',
+            : selfChat.value
+              ? 'Agent 已删除，个人频道历史仅供查看。'
+              : '频道已归档，聊天历史可查看。',
     };
   if (channel.value?.paused)
     return { held: true, text: '讨论已暂停。新消息继续保存，恢复后处理。' };
@@ -373,6 +382,13 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
           class="rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-ink-2 sm:px-4"
         >
           {{ agentChatNotice }}
+        </p>
+        <p
+          v-else-if="selfChat"
+          data-testid="self-chat-notice"
+          class="rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-ink-2 sm:px-4"
+        >
+          {{ selfChatNotice }}
         </p>
         <div
           v-else-if="channel.platform !== 'isles' && !channel.deletedAt"

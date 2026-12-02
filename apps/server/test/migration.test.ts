@@ -212,6 +212,7 @@ describe('database baseline', () => {
         'run_items',
         'runs',
         'steer_batches',
+        'timers',
       ].map((name) => ({ name })),
     );
     expect(sqlite.prepare('SELECT count(*) AS count FROM __drizzle_migrations').get()).toEqual({

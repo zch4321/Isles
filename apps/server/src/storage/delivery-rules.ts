@@ -2,7 +2,7 @@
  * Attention and floor rules for automatic input (docs/multi-platform-design.md, section 5).
  *
  * An Agent wakes for a pending message when its channel is live and unpaused and either the
- * message is a priority message (direct chat, Admin or system sender, mention, or reply to the
+ * message is a priority message (direct or personal channel, Admin or system sender, mention, or reply to the
  * Agent) or the Agent has not muted the channel. Each channel contributes its latest unread
  * messages plus every priority message; older unread messages fold into a count.
  */
@@ -36,7 +36,7 @@ export function attentionSetting(agentId: string) {
 
 export function priorityMessage(db: Store['db'], agentId: string) {
   return sql<boolean>`(
-      ${channels.kind} = 'direct'
+      ${channels.kind} in ('direct', 'self')
       or ${messages.senderId} in (${ADMIN_ID}, ${SYSTEM_ID})
       or exists (select 1 from json_each(${messages.mentions}) where value = ${agentId})
       or ${exists(

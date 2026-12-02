@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "c262b342-8035-4c41-a1eb-2354c2ee0149",
+  "id": "b66e9a61-59a3-4a3b-bb36-99c69c5c9af7",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "accounts": {
@@ -761,6 +761,12 @@
           "isUnique": true,
           "where": "\"channels\".\"platform\" = 'isles' and \"channels\".\"kind\" = 'direct' and \"channels\".\"peer_agent_id\" is null"
         },
+        "channels_self": {
+          "name": "channels_self",
+          "columns": ["agent_id"],
+          "isUnique": true,
+          "where": "\"channels\".\"kind\" = 'self'"
+        },
         "channels_agent_direct": {
           "name": "channels_agent_direct",
           "columns": ["agent_id", "peer_agent_id"],
@@ -822,7 +828,7 @@
       "checkConstraints": {
         "channels_kind_shape": {
           "name": "channels_kind_shape",
-          "value": "(\"channels\".\"platform\" = 'isles' and \"channels\".\"account_id\" is null and \"channels\".\"external_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"agent_id\" is not null\n          and (\"channels\".\"peer_agent_id\" is null or \"channels\".\"agent_id\" < \"channels\".\"peer_agent_id\"))\n          or (\"channels\".\"kind\" = 'group' and \"channels\".\"agent_id\" is null and \"channels\".\"peer_agent_id\" is null)))\n        or (\"channels\".\"platform\" <> 'isles' and \"channels\".\"external_id\" is not null and \"channels\".\"agent_id\" is null\n        and \"channels\".\"peer_agent_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"account_id\" is not null) or \"channels\".\"kind\" = 'group'))"
+          "value": "(\"channels\".\"platform\" = 'isles' and \"channels\".\"account_id\" is null and \"channels\".\"external_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"agent_id\" is not null\n          and (\"channels\".\"peer_agent_id\" is null or \"channels\".\"agent_id\" < \"channels\".\"peer_agent_id\"))\n          or (\"channels\".\"kind\" = 'group' and \"channels\".\"agent_id\" is null and \"channels\".\"peer_agent_id\" is null)\n          or (\"channels\".\"kind\" = 'self' and \"channels\".\"agent_id\" is not null and \"channels\".\"peer_agent_id\" is null)))\n        or (\"channels\".\"platform\" <> 'isles' and \"channels\".\"external_id\" is not null and \"channels\".\"agent_id\" is null\n        and \"channels\".\"peer_agent_id\" is null\n        and ((\"channels\".\"kind\" = 'direct' and \"channels\".\"account_id\" is not null) or \"channels\".\"kind\" = 'group'))"
         }
       }
     },
@@ -1375,6 +1381,13 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'[]'"
+        },
+        "source_meta": {
+          "name": "source_meta",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "created_at": {
           "name": "created_at",
@@ -1973,6 +1986,190 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
+    },
+    "timers": {
+      "name": "timers",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "participant_id": {
+          "name": "participant_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "channel_id": {
+          "name": "channel_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "mentions": {
+          "name": "mentions",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'[]'"
+        },
+        "schedule_kind": {
+          "name": "schedule_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "schedule": {
+          "name": "schedule",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "timezone": {
+          "name": "timezone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "until": {
+          "name": "until",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "next_fire_at": {
+          "name": "next_fire_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_fired_at": {
+          "name": "last_fired_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "completed_reason": {
+          "name": "completed_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "timers_participant_id_unique": {
+          "name": "timers_participant_id_unique",
+          "columns": ["participant_id"],
+          "isUnique": true
+        },
+        "timers_due": {
+          "name": "timers_due",
+          "columns": ["status", "next_fire_at"],
+          "isUnique": false
+        },
+        "timers_channel": {
+          "name": "timers_channel",
+          "columns": ["channel_id"],
+          "isUnique": false
+        },
+        "timers_creator": {
+          "name": "timers_creator",
+          "columns": ["created_by"],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "timers_participant_id_participants_id_fk": {
+          "name": "timers_participant_id_participants_id_fk",
+          "tableFrom": "timers",
+          "tableTo": "participants",
+          "columnsFrom": ["participant_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "timers_created_by_participants_id_fk": {
+          "name": "timers_created_by_participants_id_fk",
+          "tableFrom": "timers",
+          "tableTo": "participants",
+          "columnsFrom": ["created_by"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "timers_channel_id_channels_id_fk": {
+          "name": "timers_channel_id_channels_id_fk",
+          "tableFrom": "timers",
+          "tableTo": "channels",
+          "columnsFrom": ["channel_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "timers_next_shape": {
+          "name": "timers_next_shape",
+          "value": "(\"timers\".\"status\" = 'completed') = (\"timers\".\"next_fire_at\" is null)"
+        }
+      }
     }
   },
   "views": {},

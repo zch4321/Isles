@@ -11,6 +11,7 @@ import {
   createAgentsSchema,
   cliConfigurationUpdateSchema,
   createGroupSchema,
+  createTimerSchema,
   MAX_IMAGE_BYTES,
   platformIdSchema,
   sendMessageSchema,
@@ -18,6 +19,7 @@ import {
   updateAgentSchema,
   resolveDeliverySchema,
   updateChannelSchema,
+  updateTimerSchema,
   workspaceSettingsUpdateSchema,
   type HealthResponse,
   type PendingResponse,
@@ -31,6 +33,7 @@ import { z } from 'zod';
 import { HttpError, Redactor } from './errors.js';
 import { chatExportFormatter } from './chat/markdown.js';
 import { AccountConflictError } from './core/account-service.js';
+import type { TimerClock } from './core/timer-service.js';
 import { defaultAdapters } from './harness/defaults.js';
 import { HarnessRegistry } from './harness/registry.js';
 import type { HarnessAdapter } from './harness/types.js';
@@ -53,6 +56,8 @@ export interface AppOptions {
   adapterFactory?: (workspace: AgentWorkspace, config: ConfigManager) => HarnessAdapter[];
   platformAdapters?: readonly PlatformAdapter[];
   runtimeUrl?: string;
+  /** Replaces the system clock that drives timers. */
+  timerClock?: TimerClock;
 }
 
 export async function buildApp(options: AppOptions) {
@@ -102,6 +107,7 @@ export async function buildApp(options: AppOptions) {
           }),
         ],
       ),
+      { ...(options.timerClock && { timerClock: options.timerClock }) },
     );
   } catch (error) {
     database.sqlite.close();
@@ -433,6 +439,25 @@ export async function buildApp(options: AppOptions) {
   app.delete<{ Params: AttentionParams }>('/api/channels/:id/attention/:agentId', ({ params }) =>
     runtime.setAttention(params.agentId, params.id, { level: 'all' }, 'admin'),
   );
+  app.get('/api/timers', () => ({
+    timers: store.timers.list().map((timer) => store.timers.public(timer)),
+  }));
+  app.post('/api/timers', (request, reply) => {
+    const { timer } = runtime.createTimer(
+      ADMIN_PARTICIPANT_ID,
+      createTimerSchema.parse(request.body),
+    );
+    return reply.code(201).send(store.timers.public(timer));
+  });
+  app.patch<{ Params: { id: string } }>('/api/timers/:id', (request) =>
+    store.timers.public(
+      runtime.timers.setStatus(request.params.id, updateTimerSchema.parse(request.body).status),
+    ),
+  );
+  app.delete<{ Params: { id: string } }>('/api/timers/:id', (request, reply) => {
+    runtime.deleteTimer(ADMIN_PARTICIPANT_ID, request.params.id);
+    return reply.code(204).send();
+  });
   const pageSchema = z
     .object({
       after: z.coerce.number().int().min(0).optional(),

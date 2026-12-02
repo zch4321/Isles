@@ -171,7 +171,7 @@ describe('Agent batch creation', () => {
     const visibleCounts: number[] = [];
     const unsubscribe = store.subscribe(() => visibleCounts.push(store.agents.list().length));
     store.agents.createMany(storedInput, 3);
-    expect(visibleCounts).toEqual([3, 3, 3, 3, 3, 3]);
+    expect(visibleCounts).toEqual(Array(9).fill(3));
     unsubscribe();
     const cursor = store.cursor();
     const listener = vi.fn();
@@ -185,7 +185,7 @@ describe('Agent batch creation', () => {
       'batch insert rejected',
     );
     expect(store.agents.list()).toHaveLength(3);
-    expect(store.channels.list()).toHaveLength(3);
+    expect(store.channels.list()).toHaveLength(6);
     expect(store.cursor()).toBe(cursor);
     expect(listener).not.toHaveBeenCalled();
   });

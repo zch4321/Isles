@@ -3,6 +3,7 @@ import type { Channel } from '@isles/contracts';
 import { useQueryClient } from '@tanstack/vue-query';
 import {
   CircleAlert,
+  Clock3,
   FolderOpen,
   Inbox,
   Link2,
@@ -35,6 +36,7 @@ import {
   isAgentDirect,
   isIslesDirect,
   isIslesGroup,
+  isSelfChannel,
 } from '@/lib/channels';
 
 defineProps<{ selectedId: string }>();
@@ -45,6 +47,7 @@ defineEmits<{
   workspaces: [];
   pending: [];
   identities: [];
+  timers: [];
 }>();
 
 const queryClient = useQueryClient();
@@ -101,7 +104,10 @@ const tree = computed(() => {
 });
 const sections = computed(() => {
   const query = search.value.trim().toLowerCase();
-  const all = (channels.data.value?.channels ?? []).toSorted(byActivity);
+  // Personal channels open from Agent details.
+  const all = (channels.data.value?.channels ?? [])
+    .filter((channel) => !isSelfChannel(channel))
+    .toSorted(byActivity);
   const deleted = (channel: Channel) =>
     channel.deletedAt !== null || directAgent(channel, directory.value)?.lifecycle === 'deleted';
   const active = all.filter((channel) => !deleted(channel));
@@ -361,6 +367,15 @@ async function refresh() {
           <Link2 />
         </Button>
       </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        class="w-full justify-start"
+        @click="$emit('timers')"
+      >
+        <Clock3 />定时与事件
+      </Button>
       <Button
         type="button"
         variant="ghost"

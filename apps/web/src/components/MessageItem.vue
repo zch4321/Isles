@@ -67,6 +67,12 @@ const selectedImage = ref<MessageImage>();
     >
       <div v-if="!continued" class="flex items-baseline gap-2">
         <span class="font-semibold">{{ senderName }}</span>
+        <span
+          v-if="message.senderKind === 'timer' || message.senderKind === 'event'"
+          data-testid="source-badge"
+          class="shrink-0 self-center rounded bg-surface-2 px-1.5 text-[10px] leading-4 font-semibold text-ink-2"
+          >{{ message.senderKind === 'timer' ? '定时' : '事件' }}</span
+        >
         <time
           :datetime="message.createdAt"
           :title="formatDateTime(message.createdAt)"
@@ -74,6 +80,16 @@ const selectedImage = ref<MessageImage>();
           >{{ formatTime(message.createdAt) }}</time
         >
       </div>
+      <p
+        v-if="message.sourceMeta?.scheduledAt"
+        data-testid="source-meta"
+        class="mt-0.5 text-xs text-ink-3"
+      >
+        预定 {{ formatDateTime(message.sourceMeta.scheduledAt)
+        }}<template v-if="message.sourceMeta.missed">
+          · 合并错过的 {{ message.sourceMeta.missed }} 次</template
+        >
+      </p>
       <button
         v-if="reply"
         type="button"

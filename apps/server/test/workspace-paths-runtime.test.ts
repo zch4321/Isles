@@ -514,7 +514,9 @@ describe('workspace paths through HTTP and native runtime', () => {
     ).toBe(200);
     expect(f.paths(a)).toEqual([own, first, second, third]);
     expect(f.paths(b)).toEqual([first, second]);
-    expect((await list()).map((value) => value.channel_id)).toEqual([a.channelId]);
+    expect((await list()).map((value) => value.channel_id).sort()).toEqual(
+      [a.channelId, f.app.isles.store.channels.selfChannelId(a.id)].sort(),
+    );
     expect(f.app.isles.store.agents.public(a.id)).toMatchObject({
       threadId: a.threadId,
       workspace: a.workspace,

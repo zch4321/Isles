@@ -1,4 +1,4 @@
-import type { AgentPermissions } from '@isles/contracts';
+import type { AgentPermissions, SourceMeta } from '@isles/contracts';
 import { sql } from 'drizzle-orm';
 import {
   check,
@@ -16,7 +16,9 @@ export const SYSTEM_ID = 'system';
 
 export const participants = sqliteTable('participants', {
   id: text().primaryKey(),
-  kind: text({ enum: ['admin', 'agent', 'person', 'bot', 'system'] }).notNull(),
+  kind: text({
+    enum: ['admin', 'agent', 'person', 'bot', 'system', 'timer', 'event'],
+  }).notNull(),
   displayName: text('display_name').notNull(),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
@@ -134,7 +136,7 @@ export const channels = sqliteTable(
   {
     id: text().primaryKey(),
     platform: text().notNull(),
-    kind: text({ enum: ['direct', 'group'] }).notNull(),
+    kind: text({ enum: ['direct', 'group', 'self'] }).notNull(),
     name: text().notNull(),
     accountId: text('account_id').references(() => accounts.id),
     externalId: text('external_id'),
@@ -160,6 +162,9 @@ export const channels = sqliteTable(
     uniqueIndex('channels_isles_direct')
       .on(t.agentId)
       .where(sql`${t.platform} = 'isles' and ${t.kind} = 'direct' and ${t.peerAgentId} is null`),
+    uniqueIndex('channels_self')
+      .on(t.agentId)
+      .where(sql`${t.kind} = 'self'`),
     uniqueIndex('channels_agent_direct')
       .on(t.agentId, t.peerAgentId)
       .where(sql`${t.peerAgentId} is not null`),
@@ -172,7 +177,8 @@ export const channels = sqliteTable(
       sql`(${t.platform} = 'isles' and ${t.accountId} is null and ${t.externalId} is null
         and ((${t.kind} = 'direct' and ${t.agentId} is not null
           and (${t.peerAgentId} is null or ${t.agentId} < ${t.peerAgentId}))
-          or (${t.kind} = 'group' and ${t.agentId} is null and ${t.peerAgentId} is null)))
+          or (${t.kind} = 'group' and ${t.agentId} is null and ${t.peerAgentId} is null)
+          or (${t.kind} = 'self' and ${t.agentId} is not null and ${t.peerAgentId} is null)))
         or (${t.platform} <> 'isles' and ${t.externalId} is not null and ${t.agentId} is null
         and ${t.peerAgentId} is null
         and ((${t.kind} = 'direct' and ${t.accountId} is not null) or ${t.kind} = 'group'))`,
@@ -253,6 +259,8 @@ export const messages = sqliteTable(
     replyTo: integer('reply_to'),
     mentions: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
     imageIds: text('image_ids', { mode: 'json' }).$type<string[]>().notNull().default([]),
+    // Header fields of timer and event messages.
+    sourceMeta: text('source_meta', { mode: 'json' }).$type<SourceMeta>(),
     createdAt: text('created_at').notNull(),
   },
   (t) => [
@@ -453,6 +461,42 @@ export const questions = sqliteTable('questions', {
   createdAt: text('created_at').notNull(),
 });
 
+export const timers = sqliteTable(
+  'timers',
+  {
+    id: text().primaryKey(),
+    participantId: text('participant_id')
+      .notNull()
+      .unique()
+      .references(() => participants.id),
+    name: text().notNull(),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => participants.id),
+    channelId: text('channel_id')
+      .notNull()
+      .references(() => channels.id),
+    body: text().notNull(),
+    mentions: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
+    scheduleKind: text('schedule_kind', { enum: ['at', 'every', 'cron'] }).notNull(),
+    schedule: text().notNull(),
+    timezone: text().notNull(),
+    until: text(),
+    nextFireAt: text('next_fire_at'),
+    lastFiredAt: text('last_fired_at'),
+    status: text({ enum: ['active', 'paused', 'completed'] }).notNull(),
+    completedReason: text('completed_reason'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    index('timers_due').on(t.status, t.nextFireAt),
+    index('timers_channel').on(t.channelId),
+    index('timers_creator').on(t.createdBy),
+    check('timers_next_shape', sql`(${t.status} = 'completed') = (${t.nextFireAt} is null)`),
+  ],
+);
+
 export const events = sqliteTable('events', {
   id: integer().primaryKey({ autoIncrement: true }),
   type: text({
@@ -468,6 +512,7 @@ export const events = sqliteTable('events', {
       'attention',
       'outbound',
       'admin_identity',
+      'timer',
     ],
   }).notNull(),
   agentId: text('agent_id').references(() => agents.id),
@@ -495,5 +540,6 @@ export const schema = {
   steerBatches,
   runItems,
   questions,
+  timers,
   events,
 };

@@ -175,6 +175,13 @@ app.post<{
 }>('/api/__test/agents/:id/created-agents', ({ params, body }) =>
   app.isles.runtime.agents.createAgentFor(params.id, body),
 );
+app.post<{
+  Params: { id: string };
+  Body: Parameters<typeof app.isles.runtime.createTimer>[1];
+}>('/api/__test/agents/:id/timers', ({ params, body }) => {
+  const { timer } = app.isles.runtime.createTimer(params.id, body);
+  return { timerId: timer.id };
+});
 const backgroundScenarios = new Map<string, () => void>();
 app.post<{ Params: { id: string } }>(
   '/api/__test/agents/:id/background/finish',

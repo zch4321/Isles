@@ -51,6 +51,7 @@ const message = (extra: Partial<StoredMessage> = {}): StoredMessage => ({
   clientId: 'test',
   replyTo: 10,
   mentions: ['agent-a'],
+  sourceMeta: null,
   createdAt: '2026-10-02T00:00:00.000Z',
   deliveries: [],
   ...extra,
@@ -269,6 +270,60 @@ describe('native workspace guidance and text protocol', () => {
     expect(content).toContain('`remove_from_group` and `delete_group` for groups you created');
     expect(content).toContain('`update_agent` and `delete_agent` for Agents you created directly');
     expect(content).not.toContain('Admin manages Agent creation');
+  });
+
+  it('documents the personal channel, timers and source message headers', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'isles-guidance-'));
+    directories.push(root);
+    await prepareGuidance(agentAt(root), join(root, 'shared'));
+    const content = await readFile(join(root, 'AGENTS.md'), 'utf8');
+    for (const text of [
+      '## Personal channel and timers',
+      '`self` is your personal channel',
+      '`create_timer`',
+      '`after`',
+      '"now"',
+      'from: timer:"Check CI"',
+      '`scheduled_at`',
+      '`missed: N`',
+      '`list_contacts`',
+    ])
+      expect(content).toContain(text);
+  });
+
+  it('labels the personal channel self and renders timer headers with scheduled_at and missed', () => {
+    const personal = {
+      ...channel,
+      id: 'personal',
+      kind: 'self' as const,
+      name: 'Alice · 个人频道',
+      agentId: 'agent-a',
+    };
+    const labels = new MessageLabels(
+      'agent-a',
+      [
+        { id: 'agent-a', displayName: 'Alice' },
+        { id: 'timer-1', displayName: '检查 CI' },
+        { id: 'timer-2', displayName: '检查 CI' },
+      ],
+      [personal],
+    );
+    expect(labels.channel(personal)).toBe('self');
+    const text = formatChannelMessages(labels, personal, [
+      message({
+        channelId: 'personal',
+        senderKind: 'timer',
+        senderId: 'timer-1',
+        senderName: '检查 CI',
+        mentions: [],
+        replyTo: null,
+        body: '看一下',
+        sourceMeta: { scheduledAt: '2026-12-02T10:30:00+08:00', missed: 2 },
+      }),
+    ]);
+    expect(text).toMatch(
+      /^\[channel: self, seq: 12, from: timer:"检查 CI"#[0-9a-f]{8}, scheduled_at: "2026-12-02T10:30:00\+08:00", missed: 2\]\n看一下$/,
+    );
   });
 
   it('scopes project paths to their group and keeps empty history empty', () => {

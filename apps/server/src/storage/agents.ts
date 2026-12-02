@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { HttpError } from '../errors.js';
 import { mergeWorkspacePaths } from '../runtime/workspace-paths.js';
+import { selfChannelName } from './channels.js';
 import { PROBLEM_DELIVERY_STATUSES } from './delivery-sql.js';
 import { Repository, now } from './repository.js';
 import {
@@ -85,7 +86,9 @@ export class AgentRepository extends Repository {
     const channel = this.db
       .select()
       .from(channels)
-      .where(and(eq(channels.agentId, id), isNull(channels.peerAgentId)))
+      .where(
+        and(eq(channels.agentId, id), eq(channels.kind, 'direct'), isNull(channels.peerAgentId)),
+      )
       .get();
     if (!agent || !channel) throw new HttpError(404, 'Agent 不存在');
     const creator = this.db
@@ -101,6 +104,7 @@ export class AgentRepository extends Repository {
     const onlineStatus = this.onlineStatus(agent);
     return agentSchema.parse({
       ...agent,
+      selfChannelId: this.store.channels.selfChannelId(id),
       onlineStatus,
       activeChannels: onlineStatus === 'busy' ? this.activeChannels(id) : [],
     });
@@ -299,6 +303,7 @@ export class AgentRepository extends Repository {
         })),
       )
       .run();
+    this.store.channels.createSelf({ id, name: input.name }, timestamp);
     this.store.event(
       'agent',
       { agentId: id },
@@ -353,6 +358,17 @@ export class AgentRepository extends Repository {
           .where(eq(channels.id, agent.channelId))
           .run();
         this.store.event('channel', { channelId: agent.channelId }, { name: record.name });
+        const selfChannelId = this.store.channels.selfChannelId(id);
+        this.db
+          .update(channels)
+          .set({ name: selfChannelName(record.name), updatedAt: timestamp })
+          .where(eq(channels.id, selfChannelId))
+          .run();
+        this.store.event(
+          'channel',
+          { channelId: selfChannelId },
+          { name: selfChannelName(record.name) },
+        );
         // The creator's name appears in each created Agent's role instructions.
         for (const child of this.children(id))
           this.store.event('agent', { agentId: child.id }, { creatorName: record.name });
@@ -564,6 +580,9 @@ export class AgentRepository extends Repository {
         .all())
         this.store.steers.settlePending(batch.runId, 'dropped', reason);
       this.store.channels.closeAgentDirects(id, `${agent.name} 已被删除，私聊历史只读。`);
+      this.store.channels.closeSelf(id);
+      this.store.timers.removeForCreator(id);
+      this.store.timers.completeWhere('Agent 已删除', { channelId: agent.channelId });
       this.store.event('agent', { agentId: id }, update);
       for (const channel of joined) {
         if (channel.platform === 'isles' && channel.kind === 'group')

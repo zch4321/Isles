@@ -1,3 +1,4 @@
+import type { TimerClock } from '../src/core/timer-service.js';
 import { ConfigManager } from '@isles/config';
 import type { HarnessCatalog } from '../src/harness/types.js';
 import { CodexAdapter, type CodexClientFactory } from '../src/harness/codex/adapter.js';
@@ -185,6 +186,30 @@ export class MockClient implements NativeClient {
     for (const reject of this.pendingSteers) reject(new Error('native connection closed'));
   }
 }
+/** A manual clock for timers: `set` moves time and runs the waits that came due. */
+export function fakeClock(start: string) {
+  let current = Date.parse(start);
+  const waiting = new Set<{ at: number; delay: number; run: () => void }>();
+  const clock: TimerClock & { set(time: string): void; delays(): number[] } = {
+    now: () => current,
+    schedule(run, delay) {
+      const entry = { at: current + delay, delay, run };
+      waiting.add(entry);
+      return () => waiting.delete(entry);
+    },
+    set(time) {
+      current = Date.parse(time);
+      for (const entry of [...waiting])
+        if (entry.at <= current) {
+          waiting.delete(entry);
+          entry.run();
+        }
+    },
+    delays: () => [...waiting].map((entry) => entry.delay),
+  };
+  return clock;
+}
+
 export interface Envelope {
   type: string;
   channels: {
@@ -197,6 +222,8 @@ export interface Envelope {
       sender: { type: string; id: string; name?: string };
       body: string;
       mentions_you: boolean;
+      scheduled_at?: string;
+      missed?: number;
     }[];
   }[];
 }
@@ -354,7 +381,11 @@ export function parseMessageText(
           })()
         : channelLabel === 'private'
           ? undefined
-          : resolveLabel(external?.[2] ?? channelLabel, available);
+          : channelLabel === 'self'
+            ? directory.channels.find(
+                (entry) => entry.kind === 'self' && entry.agentId === recipientId,
+              )
+            : resolveLabel(external?.[2] ?? channelLabel, available);
       const id = resolved?.id ?? privateChannelId;
       const channel: Envelope['channels'][number] = channels.get(id) ?? {
         channel_id: id,
@@ -369,6 +400,7 @@ export function parseMessageText(
       if (fields.next_before) result.nextBefore = Number(fields.next_before);
       if (!fields.seq) continue;
       const sender = fields.from!;
+      const source = /^(timer|event):(".*")$/.exec(sender);
       const senderParts = /^(agent|person|bot):(".*)$/.exec(sender);
       const names = [...participants.values()];
       const author = senderParts ? resolveLabel(senderParts[2]!, names) : undefined;
@@ -379,9 +411,13 @@ export function parseMessageText(
         seq: Number(fields.seq),
         sender: author
           ? { type: senderParts![1]!, id: author.id, name: author.name! }
-          : { type: sender, id: sender },
+          : source
+            ? { type: source[1]!, id: source[2]!, name: JSON.parse(source[2]!) as string }
+            : { type: sender, id: sender },
         body: '',
         mentions_you: mentions.includes(recipientId),
+        ...(fields.scheduled_at && { scheduled_at: JSON.parse(fields.scheduled_at) as string }),
+        ...(fields.missed && { missed: Number(fields.missed) }),
       };
       channel.messages.push(current);
     } else if (current)

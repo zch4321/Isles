@@ -153,8 +153,13 @@ describe('group logical deletion', () => {
     });
     expect(store.channels.list().map((c) => c.id)).not.toContain(group.id);
     expect(store.channels.list(true).map((c) => c.id)).toContain(group.id);
-    expect(store.channels.forAgent(a.id).map((c) => c.id)).toEqual([a.channelId, outside.id]);
-    expect(store.channels.forAgent(b.id).map((c) => c.id)).toEqual([b.channelId, outside.id]);
+    for (const agent of [a, b])
+      expect(
+        store.channels
+          .forAgent(agent.id)
+          .map((c) => c.id)
+          .sort(),
+      ).toEqual([agent.channelId, store.channels.selfChannelId(agent.id), outside.id].sort());
     expect(store.channels.public(a.channelId).deletedAt).toBeNull();
     expect(store.agents.list(true)).toEqual(beforeAgents);
     expect(store.runs.get(run.id)).toEqual(beforeRun);
@@ -320,7 +325,12 @@ describe('group logical deletion', () => {
     reopened.database.db.delete(events).run();
     expect(reopened.channels.deletedAt(group.id)).toBe(deleted.deletedAt);
     expect(reopened.channels.list().map((c) => c.id)).not.toContain(group.id);
-    expect(reopened.channels.forAgent(a.id).map((c) => c.id)).toEqual([a.channelId]);
+    expect(
+      reopened.channels
+        .forAgent(a.id)
+        .map((c) => c.id)
+        .sort(),
+    ).toEqual([a.channelId, reopened.channels.selfChannelId(a.id)].sort());
     expect(reopened.inputs.hasPendingMessages(a.id)).toBe(false);
     expect(reopened.runs.start(a.id, a.threadId!)).toBeUndefined();
     expect(reopened.deliveries.receive(a.id, { limit: 10 })).toEqual({ input: [], hasMore: false });

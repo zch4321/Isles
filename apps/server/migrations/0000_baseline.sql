@@ -118,13 +118,15 @@ CREATE TABLE `channels` (
 	CONSTRAINT "channels_kind_shape" CHECK(("channels"."platform" = 'isles' and "channels"."account_id" is null and "channels"."external_id" is null
         and (("channels"."kind" = 'direct' and "channels"."agent_id" is not null
           and ("channels"."peer_agent_id" is null or "channels"."agent_id" < "channels"."peer_agent_id"))
-          or ("channels"."kind" = 'group' and "channels"."agent_id" is null and "channels"."peer_agent_id" is null)))
+          or ("channels"."kind" = 'group' and "channels"."agent_id" is null and "channels"."peer_agent_id" is null)
+          or ("channels"."kind" = 'self' and "channels"."agent_id" is not null and "channels"."peer_agent_id" is null)))
         or ("channels"."platform" <> 'isles' and "channels"."external_id" is not null and "channels"."agent_id" is null
         and "channels"."peer_agent_id" is null
         and (("channels"."kind" = 'direct' and "channels"."account_id" is not null) or "channels"."kind" = 'group')))
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `channels_isles_direct` ON `channels` (`agent_id`) WHERE "channels"."platform" = 'isles' and "channels"."kind" = 'direct' and "channels"."peer_agent_id" is null;--> statement-breakpoint
+CREATE UNIQUE INDEX `channels_self` ON `channels` (`agent_id`) WHERE "channels"."kind" = 'self';--> statement-breakpoint
 CREATE UNIQUE INDEX `channels_agent_direct` ON `channels` (`agent_id`,`peer_agent_id`) WHERE "channels"."peer_agent_id" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX `channels_external_platform` ON `channels` (`platform`,`external_id`) WHERE "channels"."account_id" is null;--> statement-breakpoint
 CREATE UNIQUE INDEX `channels_external_account` ON `channels` (`platform`,`account_id`,`external_id`);--> statement-breakpoint
@@ -215,6 +217,7 @@ CREATE TABLE `messages` (
 	`reply_to` integer,
 	`mentions` text DEFAULT '[]' NOT NULL,
 	`image_ids` text DEFAULT '[]' NOT NULL,
+	`source_meta` text,
 	`created_at` text NOT NULL,
 	PRIMARY KEY(`channel_id`, `seq`),
 	FOREIGN KEY (`channel_id`) REFERENCES `channels`(`id`) ON UPDATE no action ON DELETE no action,
@@ -308,4 +311,32 @@ CREATE TABLE `steer_batches` (
 );
 --> statement-breakpoint
 CREATE INDEX `steer_batches_run` ON `steer_batches` (`run_id`);--> statement-breakpoint
-CREATE INDEX `steer_batches_pending` ON `steer_batches` (`status`,`agent_id`);
+CREATE INDEX `steer_batches_pending` ON `steer_batches` (`status`,`agent_id`);--> statement-breakpoint
+CREATE TABLE `timers` (
+	`id` text PRIMARY KEY NOT NULL,
+	`participant_id` text NOT NULL,
+	`name` text NOT NULL,
+	`created_by` text NOT NULL,
+	`channel_id` text NOT NULL,
+	`body` text NOT NULL,
+	`mentions` text DEFAULT '[]' NOT NULL,
+	`schedule_kind` text NOT NULL,
+	`schedule` text NOT NULL,
+	`timezone` text NOT NULL,
+	`until` text,
+	`next_fire_at` text,
+	`last_fired_at` text,
+	`status` text NOT NULL,
+	`completed_reason` text,
+	`created_at` text NOT NULL,
+	`updated_at` text NOT NULL,
+	FOREIGN KEY (`participant_id`) REFERENCES `participants`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`created_by`) REFERENCES `participants`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`channel_id`) REFERENCES `channels`(`id`) ON UPDATE no action ON DELETE no action,
+	CONSTRAINT "timers_next_shape" CHECK(("timers"."status" = 'completed') = ("timers"."next_fire_at" is null))
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `timers_participant_id_unique` ON `timers` (`participant_id`);--> statement-breakpoint
+CREATE INDEX `timers_due` ON `timers` (`status`,`next_fire_at`);--> statement-breakpoint
+CREATE INDEX `timers_channel` ON `timers` (`channel_id`);--> statement-breakpoint
+CREATE INDEX `timers_creator` ON `timers` (`created_by`);

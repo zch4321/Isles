@@ -60,6 +60,7 @@ const snapshot = (): ChatExportSnapshot => ({
       images: [],
       replyTo: null,
       mentions: ['kimi'],
+      sourceMeta: null,
       createdAt: '2026-10-09T03:00:00.000Z',
     },
     {
@@ -71,6 +72,7 @@ const snapshot = (): ChatExportSnapshot => ({
       images: [],
       replyTo: 12,
       mentions: [],
+      sourceMeta: null,
       createdAt: '2026-10-09T03:02:10.000Z',
     },
   ],

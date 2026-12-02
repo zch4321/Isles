@@ -14,6 +14,7 @@ import { QuestionRepository } from './questions.js';
 import { RunRepository } from './runs.js';
 import { events } from './schema.js';
 import { SteerRepository } from './steers.js';
+import { TimerRepository } from './timers.js';
 import { ViewRepository } from './views.js';
 
 export { ADMIN_ID, SYSTEM_ID } from './schema.js';
@@ -21,6 +22,7 @@ export { mergePermissions, NO_PERMISSIONS } from './agents.js';
 export type { AgentRecord, NewAgent } from './agents.js';
 export type { AttentionNotice } from './attention.js';
 export type { ChannelRecord } from './channels.js';
+export type { NewTimer, TimerRecord } from './timers.js';
 export type { ImageRecord } from './images.js';
 export type { ClaimedChannel } from './inputs.js';
 export type { Actor, MessageInput, Sender, StoredMessage } from './messages.js';
@@ -48,6 +50,7 @@ export class Store {
   readonly runs = new RunRepository(this);
   readonly steers = new SteerRepository(this);
   readonly questions = new QuestionRepository(this);
+  readonly timers = new TimerRepository(this);
   readonly views = new ViewRepository(this);
   readonly platform = new PlatformStore(this);
   private eventQueue: IslesEvent[] = [];

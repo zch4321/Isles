@@ -85,7 +85,15 @@ export const participantIdSchema = z.union([
   z.literal(ADMIN_PARTICIPANT_ID),
   z.literal(SYSTEM_PARTICIPANT_ID),
 ]);
-export const participantKindSchema = z.enum(['admin', 'agent', 'person', 'bot', 'system']);
+export const participantKindSchema = z.enum([
+  'admin',
+  'agent',
+  'person',
+  'bot',
+  'system',
+  'timer',
+  'event',
+]);
 export const participantSchema = z.object({
   id: participantIdSchema,
   kind: participantKindSchema,
@@ -132,7 +140,7 @@ export const adminLinkCodeSchema = z.object({
   expiresAt: z.string(),
 });
 
-export const channelKindSchema = z.enum(['direct', 'group']);
+export const channelKindSchema = z.enum(['direct', 'group', 'self']);
 export const channelMemberSchema = z.object({
   participant: participantSchema,
   accountId: z.string().uuid().nullable(),
@@ -305,6 +313,8 @@ export const agentSchema = z.object({
   reasoningEffort: z.string(),
   /** The Agent's Isles direct chat with Admin. */
   channelId: z.string().uuid(),
+  /** The Agent's personal channel for timer and event messages. */
+  selfChannelId: z.string().uuid(),
   workspace: z.string(),
   workspacePaths: workspacePathsSchema,
   threadId: z.string().nullable(),
@@ -340,6 +350,11 @@ export const readSummarySchema = z.object({
   total: z.number().int().nonnegative(),
   needsAttention: z.number().int().nonnegative(),
 });
+/** Header fields of messages written by a timer or event source. */
+export const sourceMetaSchema = z.object({
+  scheduledAt: z.string().optional(),
+  missed: z.number().int().positive().optional(),
+});
 export const messageSchema = messageRefSchema.extend({
   senderId: participantIdSchema,
   senderKind: participantKindSchema,
@@ -349,6 +364,7 @@ export const messageSchema = messageRefSchema.extend({
   clientId: z.string(),
   replyTo: z.number().int().positive().nullable(),
   mentions: z.array(participantIdSchema),
+  sourceMeta: sourceMetaSchema.nullable(),
   createdAt: z.string(),
   readSummary: readSummarySchema.optional(),
   deliveries: z.array(deliverySchema).optional(),
@@ -502,6 +518,50 @@ export const cliConfigurationSchema = cliConfigurationUpdateSchema.extend({
   environmentBinaryPath: z.string().nullable(),
   configFilePath: z.string(),
 });
+
+export const timerScheduleKindSchema = z.enum(['at', 'every', 'cron']);
+export const timerStatusSchema = z.enum(['active', 'paused', 'completed']);
+export const timerSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  /** Admin or the Agent that created the timer. */
+  createdBy: participantIdSchema,
+  createdByName: z.string(),
+  channelId: z.string().uuid(),
+  body: z.string(),
+  mentions: z.array(participantIdSchema),
+  scheduleKind: timerScheduleKindSchema,
+  /** An ISO time for at, an ISO 8601 duration for every, a cron expression for cron. */
+  schedule: z.string(),
+  timezone: z.string(),
+  until: z.string().nullable(),
+  nextFireAt: z.string().nullable(),
+  lastFiredAt: z.string().nullable(),
+  status: timerStatusSchema,
+  completedReason: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export const timerListSchema = z.object({ timers: z.array(timerSchema) });
+export const timerNameSchema = z.string().trim().min(1).max(80);
+export const timerBodySchema = z.string().trim().min(1).max(32_000);
+export const timerRuleSchema = z.object({
+  at: z.string().trim().min(1).max(64).optional(),
+  after: z.string().trim().min(1).max(64).optional(),
+  every: z.string().trim().min(1).max(64).optional(),
+  cron: z.string().trim().min(1).max(200).optional(),
+  timezone: z.string().trim().min(1).max(64).optional(),
+  until: z.string().trim().min(1).max(64).optional(),
+});
+export const createTimerSchema = timerRuleSchema
+  .extend({
+    name: timerNameSchema,
+    channelId: z.string().uuid(),
+    body: timerBodySchema,
+    mentions: z.array(participantIdSchema).max(50).optional(),
+  })
+  .strict();
+export const updateTimerSchema = z.object({ status: z.enum(['active', 'paused']) }).strict();
 export const eventSchema = z.object({
   id: z.number().int(),
   type: z.enum([
@@ -516,6 +576,7 @@ export const eventSchema = z.object({
     'attention',
     'outbound',
     'admin_identity',
+    'timer',
   ]),
   agentId: z.string().uuid().nullable(),
   channelId: z.string().uuid().nullable(),
@@ -526,6 +587,7 @@ export const eventSchema = z.object({
     runId: z.string().uuid().optional(),
     questionId: z.string().uuid().optional(),
     identityId: z.string().uuid().optional(),
+    timerId: z.string().uuid().optional(),
   }),
   createdAt: z.string(),
 });
@@ -556,6 +618,12 @@ export type ChannelMember = z.infer<typeof channelMemberSchema>;
 export type ChannelRef = z.infer<typeof channelRefSchema>;
 export type Channel = z.infer<typeof channelSchema>;
 export type Message = z.infer<typeof messageSchema>;
+export type SourceMeta = z.infer<typeof sourceMetaSchema>;
+export type Timer = z.infer<typeof timerSchema>;
+export type TimerStatus = z.infer<typeof timerStatusSchema>;
+export type TimerScheduleKind = z.infer<typeof timerScheduleKindSchema>;
+export type CreateTimer = z.input<typeof createTimerSchema>;
+export type UpdateTimer = z.infer<typeof updateTimerSchema>;
 export type ReadSummary = z.infer<typeof readSummarySchema>;
 export type Attention = z.infer<typeof attentionSchema>;
 export type AttentionInput = z.infer<typeof attentionInputSchema>;
