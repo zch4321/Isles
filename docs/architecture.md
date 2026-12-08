@@ -127,7 +127,7 @@ apps/
         codex/           # Codex adapter、app-server 协议、模型目录及环境
         claude/          # Claude adapter、stream-json 协议、模型目录及环境
         acp/             # 通用 ACP v1 客户端、adapter 与模型目录
-        kimi/            # Kimi Code 本地 web REST/WebSocket、模型目录与事件转换
+        kimi/            # Kimi Code 本地 web（KAP）REST/WebSocket、模型目录与事件转换
         opencode/        # OpenCode v2 HTTP/SSE、已提交事件流、模型 variant 与原生表单
         dsh/             # DSH 原生 SDK 桥接、模型目录、输入消费与执行身份
       logging.ts         # 服务日志输出、文件分段与保留
@@ -470,13 +470,13 @@ Codex 的可执行文件发现与平台协议分开处理：先按显式配置�
 
 当前注册 Codex、Claude Code CLI、Kimi Code、OpenCode 与 DSH，通过各自 adapter 复用 Runtime、存储、权限和聊天业务。Claude 采用本机 CLI 的常驻双向 stream-json，保持原生配置与同一 UUID；Kimi 使用本地 `kimi web` 的 REST/WebSocket；OpenCode 使用原生 v2 HTTP/SSE；DSH 使用 SDK 原生桥接。五种 harness 均支持按 Agent 默认关闭的 steer，关闭时忙碌排队。
 
-| Harness     | 接入接口                                | 已查明的接口边界                                                                           |
-| ----------- | --------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Codex       | `codex app-server`，优先 stdio JSON-RPC | 已接入；协议和事件转换封装在 Codex adapter 内，保持固定 thread、MCP 与原生规则加载。       |
-| Kimi Code   | `kimi web`，本地 REST/WebSocket         | 固定 session；主 turn 与原生子代理事件分别关联，工作区 MCP、原生问答与 steer。             |
-| Claude Code | `claude -p`，双向 `stream-json`         | 已接入；中性用户消息使 session 落盘，按 UUID 恢复；MCP、原生问答和混合群聊已验证。         |
-| OpenCode    | `opencode serve --stdio`，v2 HTTP/SSE   | 已接入；空 session 可恢复；原生 inbox 和 execution 事件确认输入及 steer，支持 MCP 与问题。 |
-| DSH         | `dsh --profile sdk`，原生 JSON-RPC 桥接 | 已接入；固定 session、同步 turn CAS steer、原生消费回执、MCP 与问答，复用桌面登录。        |
+| Harness     | 接入接口                                   | 已查明的接口边界                                                                           |
+| ----------- | ------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| Codex       | `codex app-server`，优先 stdio JSON-RPC    | 已接入；协议和事件转换封装在 Codex adapter 内，保持固定 thread、MCP 与原生规则加载。       |
+| Kimi Code   | `kimi web --json`，本地 KAP REST/WebSocket | 固定 session；主 turn 与原生子代理事件分别关联，工作区 MCP、原生问答与 steer。             |
+| Claude Code | `claude -p`，双向 `stream-json`            | 已接入；中性用户消息使 session 落盘，按 UUID 恢复；MCP、原生问答和混合群聊已验证。         |
+| OpenCode    | `opencode serve --stdio`，v2 HTTP/SSE      | 已接入；空 session 可恢复；原生 inbox 和 execution 事件确认输入及 steer，支持 MCP 与问题。 |
+| DSH         | `dsh --profile sdk`，原生 JSON-RPC 桥接    | 已接入；固定 session、同步 turn CAS steer、原生消费回执、MCP 与问答，复用桌面登录。        |
 
 Claude adapter 封装 executable 发现、共享原生 home、认证和模型/effort 目录、CLI 控制消息以及执行事件。`CLAUDE.md` 的托管段仅导入 `@AGENTS.md`，用户内容保留；`get_context_usage.memoryFiles` 通过规范化真实路径确认两个文件已加载，`mcp_status` 确认 Isles 已连接。仅以启动参数追加带环境变量 token 的 HTTP MCP，用户配置文件保持原生所有权。
 
@@ -514,13 +514,13 @@ Agent 记录创建时所用的 Codex 目录；当前目录与之不同时拒绝�
 
 ### 9.3.1 Kimi Code 本地 web adapter
 
-2026-10-10 用户确认将 Kimi 从 ACP 切换为本地 `kimi web`。每位 Agent 启动独立的 loopback 服务，共用 `KIMI_CODE_HOME` 中的登录与原生 session；通过 REST 配置、提交输入和回答问题，通过 WebSocket 订阅主 Agent 与原生子代理事件。恢复只使用原 session ID，并核对保存的工作目录。原生模型和 thinking 选择保持精确，原生子代理继续使用 Kimi 自己的 profile 设置。
+2026-10-10 用户确认将 Kimi 从 ACP 切换为本地 `kimi web`，2026-12-08 迁移至 Kimi Agent Protocol（KAP）1.0（Kimi Code 2.4 及以上）。每位 Agent 启动独立的 `kimi web --port 0 --json` loopback 服务，共用 `KIMI_CODE_HOME` 中的登录与原生 session；通过 REST 配置工作区与 profile、提交输入和回答交互，通过 WebSocket 订阅主 agent 与原生子代理。恢复只使用原 session ID，沿用其工作区并核对工作目录。原生模型和 thinking 选择保持精确，原生子代理继续使用 Kimi 自己的 profile 设置。
 
-每个 Agent 的 Isles MCP 入口写入其工作目录下 `.kimi-code/mcp.json` 的 `isles` 项，token 使用 `bearerTokenEnvVar` 从独立进程环境读取；其他工作区 MCP 项保留，用户全局配置保持原生所有权。adapter 通过原生 workspace trust 接口加载该工作区 MCP。规则继续由 Kimi 原生发现 `AGENTS.md`，不额外拼接到用户消息中。
+每个 Agent 的 Isles MCP 入口写入其工作目录下 `.kimi-code/mcp.json` 的 `isles` 项，token 使用 `bearerTokenEnvVar` 从独立进程环境读取；其他工作区 MCP 项保留，用户全局配置保持原生所有权。adapter 以 Agent ID 作为 `idempotency_key` 注册工作区，写入附加目录并 trust，原生随之加载该工作区 MCP。规则继续由 Kimi 原生发现 `AGENTS.md`，不额外拼接到用户消息中。
 
-Kimi 的主阶段、后台和子代理活动按原生身份分别记录 run，阶段之间独立开始与结束。主阶段结束后，原生后续活动及异步子代理继续发布各自事件；子代理用量保持在其原生范围，主会话上下文来自独立状态事件及合并后的轻量 status 查询。上下文按原生窗口和估算标记展示。
+Kimi 的每个原生 turn 独立记录 run，主 agent、续接 turn 与子代理分别开始与结束。带 `agent_refs` 的工具调用标识子代理，adapter 随即按 agent 订阅，回放该调用之后开始的子代理 turn。原生帧投递顺序并不严格，adapter 串行处理并容忍乱序；turn 结束时读取原生 turns 接口取得权威条目后再发布完成。主会话上下文来自主 agent 的 `context` 帧，按原生窗口和估算标记展示。
 
-Kimi 输入使用稳定 `prompt_id`。steer 先提交排队输入，再请求原生追加；adapter 以 `prompt.steered` 或自有 prompt 的 `turn.started` 回报实际消费阶段。后续阶段独立 run，收到确切回执后绑定该活动；入队后的 `40402` 或状态变化继续等待消费结果。`40931` 在原生接收前拒绝被其他客户端占用的写入，保留其所有权，稍后可重试。问题和审批按阶段过期，停止先撤销未消费输入，再取消原生 prompt。当前版本与验证见 [本轮升级记录](harness-upgrade-2026-10-24.md)，此前记录见 [Kimi Web 接入](kimi-web-acceptance.md)。
+Kimi 输入使用稳定 `prompt_id`，`prompt_ids` 包含该 ID 的 `user_message` 确认消费并给出实际 turn。steer 调用原生 `/steer`：原生以 `continuation: turn` 结束当前 turn，并以该 steer 开启续接 turn，steer 结果返回续接 turn。`40931` 在原生接收前拒绝被其他 Kimi 进程占用的写入，稍后可重试。问题与审批统一为原生 interaction，按选项 ID 或决定回交，原生结束或同一 agent 开始新 turn 时过期。停止先撤销未消费的自有输入，再以 `:cancel` 取消当前 turn。实现与验证见 [Kimi Web 接入](kimi-web-acceptance.md)。
 
 ### 9.4 OpenCode 原生 v2 adapter
 
@@ -681,7 +681,7 @@ Codex、Claude CLI、Kimi Code（本地 Web）、OpenCode 与 DSH 适配层及�
 
 - [Codex App Server 官方文档](https://learn.chatgpt.com/docs/app-server)：原生协议、thread/turn 生命周期、事件及审批。
 - [Agent Client Protocol](https://agentclientprotocol.com/)：ACP v1 的初始化、session、prompt、update 与权限请求。
-- [Kimi Code 文档](https://moonshotai.github.io/kimi-code/)：`kimi web` REST/WebSocket、登录与配置目录。
+- [Kimi Code 文档](https://moonshotai.github.io/kimi-code/)：`kimi web`、登录与配置目录；KAP 以运行中服务的 `/api/v1/kap.md`、`/openapi.json` 与 `/asyncapi.json` 为准。
 - [Claude Code CLI 参考](https://code.claude.com/docs/en/cli-reference)：官方公开命令、`stream-json`、指定 session 与恢复参数。
 - [Claude Agent SDK 概览](https://code.claude.com/docs/en/agent-sdk)：SDK 与 Claude Code 原生进程的关系及能力范围。
 - [Claude Agent SDK Streaming Input](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode)：持续交互、队列输入、取消和 MCP。

@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { buildApp } from '../../apps/server/src/app.js';
 import type { Store } from '../../apps/server/src/storage/store.js';
 import { claudeFixture } from '../../apps/server/test/claude-fixture.js';
-import { kimiFixture } from '../../apps/server/test/acp-fixture.js';
+import { kimiWebFixture } from '../../apps/server/test/kimi-web-fixture.js';
 import { claudeBrowserAdapter } from './claude.js';
 import { kimiBrowserAdapter } from './kimi.js';
 import { opencodeBrowserAdapter } from './opencode.js';
@@ -45,7 +45,7 @@ const config = new ConfigManager({
 const { dataDir } = config.current;
 const claude = await claudeFixture(root);
 await config.configureCliBinary('claude', claude.binary);
-const kimi = await kimiFixture(root);
+const kimi = await kimiWebFixture(root);
 await config.configureCliBinary('kimi', kimi.binary);
 const opencode = await opencodeConfig(root);
 await config.configureCliBinary('opencode', opencode.binary);

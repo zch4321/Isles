@@ -1,18 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { stripVTControlCharacters } from 'node:util';
 import { z } from 'zod';
 import type { Redactor } from '../../errors.js';
 import type { Logger } from '../../logging.js';
 import type { CliCommand } from '../shared/executable.js';
 import { stopProcessTree } from '../shared/process.js';
 import { MAX_NATIVE_FRAME_LENGTH } from '../shared/native-limits.js';
+import { KIMI_PROTOCOL_MAJOR, kimiReadySchema } from './web-protocol.js';
 
 export type KimiWebMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
-export interface KimiWebCursor {
-  seq: number;
-  epoch?: string;
-}
 export interface KimiWebHandlers {
   event(frame: unknown): void;
   exit(error: Error): void;
@@ -20,7 +16,8 @@ export interface KimiWebHandlers {
 export interface KimiWebConnection {
   start(): Promise<void>;
   request(method: KimiWebMethod, path: string, body?: unknown): Promise<unknown>;
-  subscribe(sessionId: string, cursor?: KimiWebCursor): Promise<void>;
+  /** Start receiving the session's main agent, or the listed agents of that session. */
+  subscribe(sessionId: string, agentIds?: string[]): Promise<void>;
   close(): Promise<void>;
 }
 export type KimiWebClientFactory = (
@@ -46,28 +43,14 @@ export class KimiWebError extends Error {
 
 const envelopeSchema = z.object({ code: z.number().int(), msg: z.string(), data: z.unknown() });
 const frameSchema = z.object({ type: z.string().min(1) }).passthrough();
-const ackSchema = z.object({
-  type: z.literal('ack'),
-  id: z.string(),
+const responseSchema = z.object({
+  type: z.literal('response'),
+  request_id: z.string(),
   code: z.number().int(),
-  msg: z.string(),
-  payload: z.unknown().optional(),
-});
-const helloSchema = z.object({
-  type: z.literal('server_hello'),
-  payload: z.object({ protocol_version: z.literal(2) }),
-});
-const heartbeatSchema = z.object({
-  type: z.enum(['ping', 'pong']),
-  payload: z.object({ nonce: z.string() }),
-});
-const subscriptionSchema = z.object({
-  accepted: z.array(z.string()),
-  not_found: z.array(z.string()),
-  resync_required: z.array(z.string()),
+  msg: z.string().optional(),
 });
 
-/** One owned local web server. Its access URL and token never leave the client. */
+/** One owned local KAP server. Its access origin and ephemeral token never leave the client. */
 export class KimiWebClient implements KimiWebConnection {
   private child?: ChildProcessWithoutNullStreams;
   private terminated?: Promise<void>;
@@ -81,7 +64,7 @@ export class KimiWebClient implements KimiWebConnection {
   private nextId = 0;
   private readonly pending = new Map<
     string,
-    { resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout }
+    { resolve(): void; reject(error: Error): void; timer: NodeJS.Timeout }
   >();
   constructor(
     private command: CliCommand,
@@ -102,26 +85,23 @@ export class KimiWebClient implements KimiWebConnection {
 
   private async launch() {
     if (this.abort.signal.aborted) throw new Error('Kimi Code 连接已关闭');
-    const child = spawn(
-      this.command.file,
-      [...this.command.args, 'web', '--no-open', '--host', '127.0.0.1', '--port', '0'],
-      {
-        cwd: this.cwd,
-        env: { ...process.env, ...this.env },
-        stdio: ['pipe', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
-        windowsHide: true,
-      },
-    );
+    // --json binds loopback with an in-memory token and prints one ready line on stdout.
+    const child = spawn(this.command.file, [...this.command.args, 'web', '--port', '0', '--json'], {
+      cwd: this.cwd,
+      env: { ...process.env, ...this.env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
     this.child = child;
     this.log.debug({ pid: child.pid }, 'Kimi Code web started');
     const stdout = createInterface({ input: child.stdout });
-    const stderr = createInterface({ input: child.stderr });
+    // Server logs go to stderr; consume them locally without forwarding.
+    child.stderr.resume();
     let rejectStart: (error: Error) => void = () => {};
     this.terminated = new Promise((resolve) => {
       child.once('close', (code, signal) => {
         stdout.close();
-        stderr.close();
         const error = new Error(`Kimi Code 已退出（${code ?? signal ?? 'unknown'}）`);
         rejectStart(error);
         this.fail(error);
@@ -143,26 +123,37 @@ export class KimiWebClient implements KimiWebConnection {
       rejectStart = finish;
       this.abort.signal.addEventListener('abort', onAbort, { once: true });
       child.once('error', () => finish(new Error('无法启动 Kimi Code，请检查 CLI 路径')));
-      const line = (value: string) => {
-        // Native banners print the bearer token both in a URL and on its own line.
-        // Consume stdio locally; logging even an early banner could expose a token.
+      stdout.on('line', (line) => {
         if (this.origin || this.abort.signal.aborted) return;
-        const plain = stripVTControlCharacters(value);
-        const match = plain.match(/http:\/\/127\.0\.0\.1:\d+\/?#token=[A-Za-z0-9._~%-]+/);
-        if (!match) return;
-        const url = new URL(match[0]);
-        const token = new URLSearchParams(url.hash.slice(1)).get('token');
-        if (!token || Number(url.port) <= 0 || Number(url.port) > 65535) {
+        let ready: z.infer<typeof kimiReadySchema>;
+        let url: URL;
+        try {
+          ready = kimiReadySchema.parse(JSON.parse(line));
+          url = new URL(ready.origin);
+        } catch {
+          finish(new Error('Kimi Code web 启动信息无效，请升级到 2.4 或更高版本'));
+          return;
+        }
+        this.redactor.add(ready.token);
+        if (ready.kimi_agent_protocol_version.split('.')[0] !== KIMI_PROTOCOL_MAJOR) {
+          finish(
+            new Error(
+              `Kimi Code 协议版本 ${ready.kimi_agent_protocol_version} 不受支持，请使用 KAP ${KIMI_PROTOCOL_MAJOR}.x`,
+            ),
+          );
+          return;
+        }
+        if (
+          url.protocol !== 'http:' ||
+          !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+        ) {
           finish(new Error('Kimi Code web 返回了无效本机地址'));
           return;
         }
-        this.redactor.add(token);
         this.origin = url.origin;
-        this.token = token;
+        this.token = ready.token;
         finish();
-      };
-      stdout.on('line', line);
-      stderr.on('line', line);
+      });
     });
     if (this.abort.signal.aborted) throw new Error('Kimi Code 连接已关闭');
     await this.connectSocket();
@@ -182,42 +173,38 @@ export class KimiWebClient implements KimiWebConnection {
         else resolve();
       };
       const onAbort = () => finish(new Error('Kimi Code 连接已关闭'));
-      const timer = setTimeout(() => finish(new Error('Kimi Code WebSocket 握手超时')), 30_000);
+      const timer = setTimeout(() => finish(new Error('Kimi Code WebSocket 连接超时')), 30_000);
       this.abort.signal.addEventListener('abort', onAbort, { once: true });
+      socket.addEventListener('open', () => {
+        ready = true;
+        finish();
+      });
       socket.addEventListener('message', (event) => {
-        if (this.abort.signal.aborted) return;
+        if (this.abort.signal.aborted || !ready) return;
         try {
           if (typeof event.data !== 'string' || event.data.length > MAX_NATIVE_FRAME_LENGTH)
             throw new Error('Kimi Code WebSocket 消息无效');
           const frame = frameSchema.parse(JSON.parse(event.data));
-          if (frame.type === 'server_hello') {
-            helloSchema.parse(frame);
-            ready = true;
-            finish();
-          } else if (frame.type === 'ping' || frame.type === 'pong') {
-            if (!ready) throw new Error('Kimi Code WebSocket 尚未完成握手');
-            const heartbeat = heartbeatSchema.parse(frame);
-            if (heartbeat.type === 'ping')
-              socket.send(JSON.stringify({ type: 'pong', payload: heartbeat.payload }));
-          } else if (frame.type === 'ack') {
-            const ack = ackSchema.parse(frame);
-            const pending = this.pending.get(ack.id);
+          if (frame.type === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
+          else if (frame.type === 'response') {
+            const response = responseSchema.parse(frame);
+            const pending = this.pending.get(response.request_id);
             if (!pending) return;
-            this.pending.delete(ack.id);
+            this.pending.delete(response.request_id);
             clearTimeout(pending.timer);
-            if (ack.code !== 0)
+            if (response.code !== 0)
               pending.reject(
-                new KimiWebError(ack.code, this.redactor.text(ack.msg), ack.payload, 200),
+                new KimiWebError(
+                  response.code,
+                  this.redactor.text(response.msg ?? 'Kimi Code 请求被拒绝'),
+                  undefined,
+                  200,
+                ),
               );
-            else pending.resolve(ack.payload);
-          } else {
-            if (!ready) throw new Error('Kimi Code WebSocket 尚未完成握手');
-            this.handlers.event(frame);
-          }
+            else pending.resolve();
+          } else this.handlers.event(frame);
         } catch {
-          const error = new Error('Kimi Code WebSocket 消息无效，连接已关闭');
-          finish(error);
-          this.fail(error);
+          this.fail(new Error('Kimi Code WebSocket 消息无效，连接已关闭'));
         }
       });
       socket.addEventListener('error', () => {
@@ -259,12 +246,12 @@ export class KimiWebClient implements KimiWebConnection {
     return envelope.data;
   }
 
-  async subscribe(sessionId: string, cursor?: KimiWebCursor): Promise<void> {
+  async subscribe(sessionId: string, agentIds?: string[]): Promise<void> {
     await this.start();
     if (this.abort.signal.aborted || this.socket?.readyState !== WebSocket.OPEN)
       throw new Error('Kimi Code WebSocket 已关闭');
-    const id = String(++this.nextId);
-    const result = await new Promise<unknown>((resolve, reject) => {
+    const id = `isles-${++this.nextId}`;
+    await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error('Kimi Code 事件订阅超时'));
@@ -274,11 +261,9 @@ export class KimiWebClient implements KimiWebConnection {
         this.socket!.send(
           JSON.stringify({
             type: 'subscribe',
-            id,
-            payload: {
-              session_ids: [sessionId],
-              ...(cursor ? { cursors: { [sessionId]: cursor } } : {}),
-            },
+            request_id: id,
+            session_id: sessionId,
+            ...(agentIds ? { agent_ids: agentIds } : {}),
           }),
         );
       } catch {
@@ -287,13 +272,6 @@ export class KimiWebClient implements KimiWebConnection {
         reject(new Error('Kimi Code 事件订阅失败'));
       }
     });
-    const subscription = subscriptionSchema.parse(result);
-    if (subscription.not_found.includes(sessionId))
-      throw new KimiWebError(40401, 'Kimi Code 原 session 不存在', result, 200);
-    if (subscription.resync_required.includes(sessionId))
-      throw new Error('Kimi Code 事件游标需要重新同步');
-    if (!subscription.accepted.includes(sessionId))
-      throw new Error('Kimi Code 未确认原 session 的事件订阅');
   }
 
   private fail(error: Error) {

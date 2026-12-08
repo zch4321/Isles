@@ -383,7 +383,7 @@ Isles Runtime 负责新消息触发、排队、固定 session 恢复和停止；
 
 Claude CLI 接入保持每位 Agent 的固定 UUID。创建发送中性用户消息使会话落盘，初始化由 adapter 内部处理；规则由 CLAUDE.md 导入工作目录 AGENTS.md，并校验原生上下文目录与 MCP。恢复使用原 UUID，路径保存到 `[claude].binary_path`，原生配置、认证、插件与记忆共用。默认 `acceptEdits`，完整访问开启时使用 bypass 权限模式；原生授权与提问进入 Web。steer 的确切消费回执关联实际原生回合，每回合独立 run，后台和自主活动继续记录。停止取消尚未消费的自有输入。当前基线 `2.1.310` 与验证状态见 [升级记录](harness-upgrade-2026-10-24.md)。
 
-Kimi Code 当前通过本地 `kimi web` 的 REST/WebSocket 接入，保持独立工作目录与固定原生 session；目录、模型与 effort 来自原生 API，共用原生 home、登录、配置和记忆。工作区 `.kimi-code/mcp.json` 管理 Isles MCP 项，token 通过进程环境传入。支持默认关闭的 steer、原生问答和子代理，按每个实际消费阶段独立记录 run；`40931` 表示写入在原生接收前因其他客户端占用而被拒绝。路径和 home 保持现有优先级。历史 ACP 接入见 [Kimi ACP 验收](kimi-acp-acceptance.md)，当前基线和复验见 [升级记录](harness-upgrade-2026-10-24.md)。
+Kimi Code 当前通过本地 `kimi web` 的 Kimi Agent Protocol（KAP）1.0 接入，要求 Kimi Code 2.4 或更高版本，保持独立工作目录与固定原生 session；目录、模型与 effort 来自原生 API，共用原生 home、登录、配置和记忆。工作区 `.kimi-code/mcp.json` 管理 Isles MCP 项，token 通过进程环境传入。支持默认关闭的 steer、原生问答、计划确认和子代理，每个原生 turn 独立记录 run，steer 进入原生续接 turn；`40931` 表示写入在原生接收前因其他 Kimi 进程占用而被拒绝。路径和 home 保持现有优先级。历史 ACP 接入见 [Kimi ACP 验收](kimi-acp-acceptance.md)，当前实现与验证见 [Kimi Web 接入](kimi-web-acceptance.md)。
 
 ### 8.2 协作工具
 

@@ -56,6 +56,12 @@ export class KimiWebEnvironment {
   executable(refresh = false) {
     return this.native.executable(refresh);
   }
+  /** The local Web protocol (KAP) ships with Kimi Code 2.4 and later. */
+  requireProtocol(command: { version: string }) {
+    const [major = 0, minor = 0] = command.version.split('.').map(Number);
+    if (major < 2 || (major === 2 && minor < 4))
+      throw new Error(`当前 Kimi Code 为 ${command.version}，请升级到 2.4 或更高版本`);
+  }
   invalidate() {
     this.native.invalidate();
   }

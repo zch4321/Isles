@@ -39,6 +39,7 @@ export class KimiWebCatalog extends CachedCatalog {
     try {
       const command = await this.environment.executable(true);
       version = command.version;
+      this.environment.requireProtocol(command);
       await this.environment.learnSecrets();
       const cwd = join(this.environment.dataDir, 'kimi-web-catalog');
       await mkdir(cwd, { recursive: true });

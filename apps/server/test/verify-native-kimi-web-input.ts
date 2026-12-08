@@ -9,11 +9,9 @@ import { KimiWebAdapter } from '../src/harness/kimi/web-adapter.js';
 import { KimiWebClient, KimiWebError } from '../src/harness/kimi/web-client.js';
 import { KimiWebEnvironment } from '../src/harness/kimi/web-environment.js';
 import {
-  kimiEventSchema,
   kimiPromptSchema,
   kimiPromptsSchema,
-  kimiSnapshotSchema,
-  type KimiWebEvent,
+  kimiSessionSchema,
 } from '../src/harness/kimi/web-protocol.js';
 import {
   HarnessImageInputUnsupported,
@@ -29,7 +27,7 @@ await mkdir(nativeHome);
 const report: Record<string, unknown> = { root, checkedAt: new Date().toISOString() };
 const events: HarnessEvent[] = [];
 const frames: unknown[] = [];
-const competitorFrames: KimiWebEvent[] = [];
+const competitorFrames: Record<string, unknown>[] = [];
 const failures: string[] = [];
 interface ModelRequest {
   body: { stream?: boolean; messages?: unknown[] };
@@ -199,7 +197,8 @@ try {
   check(agent.threadId, 'Native session missing');
   const executable = await environment!.executable();
   report.version = executable.version;
-  check(/\b2\.3\.1\b/.test(executable.version), `Expected Kimi 2.3.1: ${executable.version}`);
+  const [major = 0, minor = 0] = executable.version.split('.').map(Number);
+  check(major > 2 || (major === 2 && minor >= 4), `Expected Kimi 2.4+: ${executable.version}`);
   const sessionId = agent.threadId;
   const input = (text: string) => ({
     sessionId,
@@ -257,26 +256,33 @@ try {
     batchId,
     text: 'KIMI_INPUT_STEER_ADDED',
   });
-  // Admission is explicit before releasing the in-flight model request.
-  await until('native prompt.steered receipt', () =>
-    frames.find((value) => {
-      const frame = kimiEventSchema.parse(value);
+  // A steer during a model request ends that request; the native user_message of the
+  // continuation turn confirms consumption and names the consuming turn.
+  const steered = await steering;
+  check(steered.turnId !== second.turnId, 'Steer did not open a continuation turn');
+  check(
+    frames.some((value) => {
+      const frame = value as { type?: string; item?: { prompt_ids?: string[] } };
       return (
-        frame.type === 'prompt.steered' &&
-        JSON.stringify(frame.payload.promptIds).includes(`isles-${agent.id}-${batchId}`)
+        frame.type?.startsWith('item.') &&
+        frame.item?.prompt_ids?.includes(`isles-${agent.id}-${batchId}`)
       );
     }),
+    'Native steer receipt missing',
   );
-  release(1, 'KIMI_STEER_INITIAL_OK');
-  const steered = await steering;
-  check(steered.turnId === second.turnId, 'Steer changed the public turn identity');
+  const steerOrigin = await completed(second.turnId);
+  check(
+    steerOrigin.type === 'turn_completed' && steerOrigin.status === 'completed',
+    'Steered origin turn failed',
+  );
+  release(1, 'KIMI_STEER_INITIAL_LATE');
   const continuation = await until('steered continuation request', () => requests[2]);
   check(
     JSON.stringify(continuation.body.messages).includes('KIMI_INPUT_STEER_ADDED'),
     'Steered input missing from continuation',
   );
   release(2, 'KIMI_STEER_ADDED_OK');
-  const steerCompletion = await completed(second.turnId);
+  const steerCompletion = await completed(steered.turnId);
   check(
     steerCompletion.type === 'turn_completed' && steerCompletion.status === 'completed',
     'Steered turn failed',
@@ -284,18 +290,18 @@ try {
   check(
     events.some(
       (event) =>
-        (event.type === 'item' || event.type === 'item_delta') &&
-        event.turnId === second.turnId &&
+        event.type === 'item' &&
+        event.turnId === steered.turnId &&
         event.item.text.includes('KIMI_STEER_ADDED_OK'),
     ),
-    'Steered continuation response missing from the original adapter turn',
+    'Steered continuation response missing from the continuation turn',
   );
   check(
-    events.filter((event) => event.type === 'turn_started' && event.turnId === second.turnId)
+    events.filter((event) => event.type === 'turn_started' && event.turnId === steered.turnId)
       .length === 1,
-    'Steered run published more than one turn start',
+    'Continuation turn published more than one turn start',
   );
-  report.sameRunSteer = true;
+  report.continuationSteer = true;
 
   // The second native server reads the same session before its owner starts a
   // held turn, then attempts a write while the first process holds the lease.
@@ -304,14 +310,14 @@ try {
     agent.workspace,
     environment!.env,
     {
-      event: (frame) => competitorFrames.push(kimiEventSchema.parse(frame)),
+      event: (frame) => competitorFrames.push(frame as Record<string, unknown>),
       exit: (error) => failures.push(error.message),
     },
     environment!.redactor,
     environment!.log,
   );
   await competitor.start();
-  await competitor.request('GET', `${path}snapshot`);
+  await competitor.request('GET', `/api/v1/sessions/${sessionId}`);
   const interrupted = await session!.submit(input('KIMI_INPUT_INTERRUPT_OWNER'));
   await until('held interruption model request', () => requests[3]);
   const refusedId = `native-lock-check-${randomUUID()}`;
@@ -320,8 +326,6 @@ try {
     await competitor.request('POST', `${path}prompts`, {
       prompt_id: refusedId,
       content: [{ type: 'text', text: 'KIMI_INPUT_LOCK_MUST_NOT_RUN' }],
-      model: agent.model,
-      thinking: agent.reasoningEffort,
     });
   } catch (error) {
     check(error instanceof KimiWebError, `Unexpected lock error: ${String(error)}`);
@@ -340,11 +344,13 @@ try {
     'Interrupt did not finish with interrupted status',
   );
   release(3, 'KIMI_INTERRUPT_LATE_RESPONSE');
-  const snapshot = kimiSnapshotSchema.parse(await client!.request('GET', `${path}snapshot`));
+  const nativeSession = kimiSessionSchema.parse(
+    await client!.request('GET', `/api/v1/sessions/${sessionId}`),
+  );
   const wirePath = join(
     nativeHome,
     'sessions',
-    snapshot.session.workspace_id,
+    nativeSession.workspace_id,
     sessionId,
     'agents/main/wire.jsonl',
   );
@@ -362,19 +368,11 @@ try {
   // A normal owner shutdown releases the lease. Reusing the refused prompt ID
   // then establishes that the failed POST did not reserve or consume that ID.
   await app.isles.runtime.scheduler.stop(id);
-  const retrySnapshot = kimiSnapshotSchema.parse(
-    await competitor.request('GET', `${path}snapshot`),
-  );
-  await competitor.subscribe(sessionId, {
-    seq: retrySnapshot.as_of_seq,
-    epoch: retrySnapshot.epoch,
-  });
+  await competitor.subscribe(sessionId);
   const retried = kimiPromptSchema.parse(
     await competitor.request('POST', `${path}prompts`, {
       prompt_id: refusedId,
       content: [{ type: 'text', text: 'KIMI_INPUT_LOCK_RELEASED_RETRY' }],
-      model: agent.model,
-      thinking: agent.reasoningEffort,
     }),
   );
   check(retried.prompt_id === refusedId, 'Retry changed the refused prompt ID');
@@ -387,7 +385,10 @@ try {
   const retryCompletion = await until('retry completion', () =>
     competitorFrames.find((frame) => frame.type === 'turn.ended'),
   );
-  check(retryCompletion.payload.reason === 'completed', 'Retry failed after owner released');
+  check(
+    (retryCompletion.turn as { outcome?: string } | undefined)?.outcome === 'completed',
+    'Retry failed after owner released',
+  );
   check(requests.length === 5, `Expected five total model requests, got ${requests.length}`);
   const textOnlyCreated = await app.inject({
     method: 'POST',

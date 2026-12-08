@@ -8,7 +8,7 @@ import { AcpAdapter } from '../src/harness/acp/adapter.js';
 import { KimiWebAdapter } from '../src/harness/kimi/web-adapter.js';
 import { KimiWebClient, type KimiWebClientFactory } from '../src/harness/kimi/web-client.js';
 import { KimiWebEnvironment } from '../src/harness/kimi/web-environment.js';
-import { kimiSnapshotSchema } from '../src/harness/kimi/web-protocol.js';
+import { kimiSessionSchema } from '../src/harness/kimi/web-protocol.js';
 import { KimiAcpHarness } from './kimi-acp-harness.js';
 
 // Exercise the installed Kimi server with an isolated home and a local provider.
@@ -103,8 +103,8 @@ try {
   const agent = await ready((response.json() as { id: string }).id);
   check(agent.threadId, 'Native session is missing');
   const client = clients.get(agent.workspace)!;
-  const snapshot = kimiSnapshotSchema.parse(
-    await client.request('GET', `/api/v1/sessions/${agent.threadId}/snapshot`),
+  const session = kimiSessionSchema.parse(
+    await client.request('GET', `/api/v1/sessions/${agent.threadId}`),
   );
   const tools = (await client.request('GET', '/api/v1/tools')) as {
     tools: { name: string }[];
@@ -114,13 +114,7 @@ try {
     'Isles MCP missing',
   );
   const wire = await readFile(
-    join(
-      nativeHome,
-      'sessions',
-      snapshot.session.workspace_id,
-      agent.threadId,
-      'agents/main/wire.jsonl',
-    ),
+    join(nativeHome, 'sessions', session.workspace_id, agent.threadId, 'agents/main/wire.jsonl'),
     'utf8',
   );
   const records = wire

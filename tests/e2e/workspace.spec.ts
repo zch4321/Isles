@@ -1538,7 +1538,7 @@ test('creates Kimi Code, queues busy input and answers a native multi-select que
   expect(errors).toEqual([]);
 });
 
-test('steers Kimi within its original run and displays child progress and questions', async ({
+test('steers Kimi into a continuation run and displays child progress and questions', async ({
   page,
 }) => {
   await page.goto('/');
@@ -1569,14 +1569,25 @@ test('steers Kimi within its original run and displays child progress and questi
     await expect(page.locator('[data-sender="agent"]').last()).toContainText(
       'Kimi MCP 回复：Kimi 忙碌追加消息',
     );
+    // Native steer ends the held turn and opens a continuation turn with the new message.
     await expect
       .poll(async () => (await (await page.request.get(`/api/agents/${agent.id}`)).json()).runs)
       .toMatchObject([
-        { id: before.id, turnId: before.turnId, threadId: before.threadId, status: 'completed' },
+        {
+          threadId: before.threadId,
+          status: 'completed',
+          inputs: [{ channelId: agent.channelId, messageSeqs: [2] }],
+        },
+        {
+          id: before.id,
+          turnId: before.turnId,
+          threadId: before.threadId,
+          status: 'completed',
+          inputs: [{ channelId: agent.channelId, messageSeqs: [1] }],
+        },
       ]);
     const detail = await (await page.request.get(`/api/agents/${agent.id}`)).json();
-    expect(detail.runs).toHaveLength(1);
-    expect(detail.runs[0].inputs).toEqual([{ channelId: agent.channelId, messageSeqs: [1, 2] }]);
+    expect(detail.runs).toHaveLength(2);
 
     await page.reload();
     expect(
@@ -1588,7 +1599,6 @@ test('steers Kimi within its original run and displays child progress and questi
     const inspector = page.getByTestId('inspector');
     await expect(inspector).toContainText('子代理 页面助手 (agent-browser) · test-kimi-model');
     await expect(inspector).toContainText('正在检查页面结构');
-    await expect(inspector).not.toContainText('已读取页面，等待范围确认');
     await page.getByRole('checkbox', { name: '文档', exact: true }).check();
     await page.getByRole('checkbox', { name: '测试', exact: true }).check();
     const [answered] = await Promise.all([
@@ -1607,6 +1617,7 @@ test('steers Kimi within its original run and displays child progress and questi
       .poll(async () => (await (await page.request.get(`/api/agents/${agent.id}`)).json()).runs)
       .toMatchObject([
         { threadId: `${before.threadId}/agents/agent-browser`, status: 'completed', inputs: [] },
+        { status: 'completed' },
         { status: 'completed' },
         { status: 'completed' },
       ]);

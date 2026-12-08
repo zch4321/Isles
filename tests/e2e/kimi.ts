@@ -16,19 +16,34 @@ interface BrowserPrompt {
   prompt_id: string;
   status: 'running' | 'queued';
   content: { type: 'text'; text: string }[];
+  steer?: boolean;
+}
+interface BrowserTurn {
+  turn_id: string;
+  agent_id: string;
+  status: 'running' | 'ended';
+  outcome?: string;
+  continuation?: string;
+  started_at: string;
+  items: Record<string, unknown>[];
 }
 interface BrowserSession {
   id: string;
   workspace_id: string;
-  metadata: { cwd: string };
-  seq: number;
-  epoch: string;
-  turn: number;
-  active: BrowserPrompt | null;
+  workspace_root: string;
+  counter: number;
+  active: (BrowserPrompt & { turn_id: string }) | null;
   queued: BrowserPrompt[];
+  turns: BrowserTurn[];
+  interactions: Record<string, unknown>[];
 }
 
-/** Browser-only Kimi web simulation. REST, SSE, database and Isles MCP remain real. */
+const CHILD = 'agent-browser';
+const omit = (value: object, ...keys: string[]) =>
+  Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
+const OPTIONS = ['代码', '文档', '测试'];
+
+/** Browser-only KAP simulation of Kimi Code. REST, SSE, database and Isles MCP remain real. */
 export function kimiBrowserAdapter(
   workspace: AgentWorkspace,
   config: ConfigManager,
@@ -37,29 +52,15 @@ export function kimiBrowserAdapter(
   const persisted = new Map<string, BrowserSession>();
   const factory: KimiWebClientFactory = (_command, cwd, env, handlers) => {
     let closed = false;
-    let subscribed = false;
     let session: BrowserSession | undefined;
     let mcp: { url: string };
-    let pendingQuestion: { id: string; text: string; child: boolean } | undefined;
+    const agents = new Set<string>();
     const timers = new Set<NodeJS.Timeout>();
-    const emit = (type: string, fields: Record<string, unknown> = {}) => {
+    const now = () => new Date().toISOString();
+    const emit = (frame: Record<string, unknown>) => {
       const current = session!;
-      current.seq++;
-      if (!closed && subscribed)
-        handlers.event({
-          type,
-          session_id: current.id,
-          seq: current.seq,
-          epoch: current.epoch,
-          timestamp: new Date().toISOString(),
-          payload: {
-            type,
-            sessionId: current.id,
-            agentId: 'main',
-            turnId: current.turn,
-            ...fields,
-          },
-        });
+      const value = { session_id: current.id, agent_id: 'main', event_created_at: now(), ...frame };
+      if (!closed && agents.has(value.agent_id)) handlers.event(value);
     };
     const schedule = (work: () => Promise<void> | void, delay: number) => {
       const timer = setTimeout(() => {
@@ -69,13 +70,60 @@ export function kimiBrowserAdapter(
       }, delay);
       timers.add(timer);
     };
-    const finish = (reason = 'completed') => {
-      const prompt = session?.active;
-      if (!prompt) return;
+    const turn = (agentId: string) => {
+      const value: BrowserTurn = {
+        turn_id: `t_${++session!.counter}`,
+        agent_id: agentId,
+        status: 'running',
+        started_at: now(),
+        items: [],
+      };
+      session!.turns.push(value);
+      return value;
+    };
+    const item = (target: BrowserTurn, value: Record<string, unknown>, ended = true) => {
+      const index = target.items.findIndex((entry) => entry.item_id === value.item_id);
+      if (index >= 0) target.items[index] = value;
+      else target.items.push(value);
+      emit({
+        type: ended ? 'item.ended' : 'item.started',
+        agent_id: target.agent_id,
+        turn_id: target.turn_id,
+        item: value,
+      });
+    };
+    const publicTurn = (target: BrowserTurn) => omit(target, 'items', 'agent_id');
+    const end = (target: BrowserTurn, outcome: string, continuation = 'none') => {
+      Object.assign(target, { status: 'ended', outcome, continuation });
+      emit({ type: 'turn.ended', agent_id: target.agent_id, turn: publicTurn(target) });
+    };
+    const begin = (prompt: BrowserPrompt) => {
+      const current = turn('main');
+      session!.active = { ...prompt, status: 'running', turn_id: current.turn_id };
+      emit({ type: 'turn.started', turn: publicTurn(current) });
+      item(current, {
+        type: 'user_message',
+        item_id: prompt.prompt_id,
+        status: 'ended',
+        prompt_ids: [prompt.prompt_id],
+        placement: 'opener',
+        text: prompt.content.map((part) => part.text).join(''),
+      });
+      return current;
+    };
+    const active = () => session!.turns.find((entry) => entry.turn_id === session!.active?.turn_id);
+    const finish = (outcome = 'completed') => {
+      const current = active();
+      if (!current) return;
       session!.active = null;
-      pendingQuestion = undefined;
-      emit('turn.ended', { reason });
-      emit('prompt.completed', { promptId: prompt.prompt_id, reason });
+      const next = session!.queued.shift();
+      end(current, outcome, next ? 'turn' : 'none');
+      emit({ type: 'context', context_tokens: 1000, max_context_tokens: 262144 });
+      if (next) {
+        begin(next);
+        const text = next.content.map((part) => part.text).join('');
+        schedule(() => (next.steer ? complete(text) : output(text)), 250);
+      }
     };
     const reply = async (text: string, answer?: string) => {
       const database = store();
@@ -116,59 +164,96 @@ export function kimiBrowserAdapter(
     };
     const complete = async (text: string, answer?: string) => {
       await reply(text, answer);
-      if (closed) return;
-      emit('assistant.delta', { delta: 'Kimi 原生执行详情' });
+      const current = active();
+      if (closed || !current) return;
+      item(current, {
+        type: 'assistant_message',
+        item_id: `${randomUUID()}:0`,
+        status: 'ended',
+        outcome: 'completed',
+        text: 'Kimi 原生执行详情',
+      });
       finish();
     };
     const ask = (text: string, child: boolean) => {
-      const id = `question-${randomUUID()}`;
-      pendingQuestion = { id, text, child };
-      emit('event.question.requested', {
-        agentId: child ? 'agent-browser' : 'main',
-        agent_id: child ? 'agent-browser' : 'main',
-        turnId: child ? 41 : session!.turn,
-        turn_id: child ? 41 : session!.turn,
-        question_id: id,
-        questions: [
-          {
-            id: 'scope',
-            header: '执行范围',
-            question: '选择需要处理的内容',
-            multi_select: true,
-            allow_other: false,
-            options: ['代码', '文档', '测试'].map((label, index) => ({ id: String(index), label })),
-          },
-        ],
-      });
+      const interaction = {
+        agent_id: child ? CHILD : 'main',
+        interaction_id: `question_${randomUUID()}`,
+        status: 'pending',
+        tool_call_id: child ? 'child-ask' : 'main-ask',
+        kind: 'question',
+        text,
+        request: {
+          questions: [
+            {
+              id: 'scope',
+              header: '执行范围',
+              question: '选择需要处理的内容',
+              multi_select: true,
+              allow_other: false,
+              options: OPTIONS.map((label, index) => ({ id: String(index), label })),
+            },
+          ],
+        },
+      };
+      session!.interactions.push(interaction);
+      emit({ type: 'interaction', ...omit(interaction, 'text') });
+    };
+    const spawn = (text: string) => {
+      const parent = active()!;
+      const tool = {
+        type: 'tool_call',
+        item_id: 'call_agent',
+        status: 'running',
+        created_at: now(),
+        name: 'Agent',
+        stage: 'executing',
+        input: { description: '检查页面并询问执行范围', prompt: text },
+        agent_refs: [{ agent_id: CHILD, role: 'child' }],
+        fields: { task: { kind: 'agent', subagentType: '页面助手', model: 'test-kimi-model' } },
+      };
+      item(parent, tool, false);
+      const child = turn(CHILD);
+      child.items.push(
+        {
+          type: 'reasoning',
+          item_id: 'child-think',
+          status: 'ended',
+          outcome: 'completed',
+          text: '正在检查页面结构',
+        },
+        {
+          type: 'tool_call',
+          item_id: 'child-read',
+          status: 'running',
+          name: 'Read',
+          input: { path: 'index.html' },
+        },
+      );
+      ask(text, true);
     };
     const output = async (text: string) => {
       if (text.includes('保持执行以验证 Kimi steer')) return;
-      if (text.includes('Kimi 子代理提问')) {
-        emit('subagent.spawned', {
-          subagentId: 'agent-browser',
-          subagentName: '页面助手',
-          parentAgentId: 'main',
-          model: 'test-kimi-model',
-          description: '检查页面并询问执行范围',
-        });
-        emit('turn.started', { agentId: 'agent-browser', turnId: 41 });
-        emit('thinking.delta', { agentId: 'agent-browser', turnId: 41, delta: '正在检查页面结构' });
-        emit('tool.call.started', {
-          agentId: 'agent-browser',
-          turnId: 41,
-          toolCallId: 'child-read',
-          name: 'Read',
-          args: { path: 'index.html' },
-        });
-        emit('tool.progress', {
-          agentId: 'agent-browser',
-          turnId: 41,
-          toolCallId: 'child-read',
-          update: { text: '已读取页面，等待范围确认' },
-        });
-        ask(text, true);
-      } else if (text.includes('Kimi 多选提问')) ask(text, false);
+      if (text.includes('Kimi 子代理提问')) spawn(text);
+      else if (text.includes('Kimi 多选提问')) ask(text, false);
       else await complete(text);
+    };
+    const snapshot = (agentId: string) => {
+      const base = { agent_id: agentId };
+      emit({ ...base, type: 'agent', status: 'idle', model: 'test-kimi-model' });
+      emit({ ...base, type: 'context', context_tokens: 1000, max_context_tokens: 262144 });
+      emit({
+        ...base,
+        type: 'turns',
+        turns: session!.turns
+          .filter((entry) => entry.agent_id === agentId)
+          .map((entry) => omit(entry, 'agent_id')),
+        has_more: false,
+      });
+      for (const interaction of session!.interactions)
+        if (interaction.agent_id === agentId && interaction.status === 'pending') {
+          emit({ type: 'interaction', ...omit(interaction, 'text') });
+        }
     };
     return {
       start: async () => {
@@ -177,124 +262,146 @@ export function kimiBrowserAdapter(
         };
         mcp = content.mcpServers.isles;
       },
-      subscribe: async (id) => {
+      subscribe: async (id, agentIds = ['main']) => {
         session = persisted.get(id);
         if (!session) throw new KimiWebError(40401, 'Unknown session', null, 200);
-        subscribed = true;
+        const added = agentIds.filter((agentId) => !agents.has(agentId));
+        for (const agentId of added) agents.add(agentId);
+        queueMicrotask(() => {
+          for (const agentId of added) snapshot(agentId);
+        });
       },
       request: async (method, path, body) => {
         const value = body as Record<string, unknown> | undefined;
         const root = path.split('?')[0]!;
-        if (root === '/api/v1/workspaces') return { id: `wd-${cwd}`, root: cwd };
-        if (root.includes('/workspaces/') && root.endsWith('/trust')) return { trusted: true };
-        if (root.includes('/workspaces/') && root.endsWith('/add-dir')) {
-          if (method !== 'POST' || value?.path !== workspace.sharedDir || value.persist !== false)
+        const directories = () => {
+          const dirs = value?.additional_dirs as string[] | undefined;
+          if (!dirs?.includes(workspace.sharedDir))
             throw new Error('Browser Kimi shared directory configuration is invalid');
-          return { path: workspace.sharedDir };
-        }
+          return dirs;
+        };
+        if (root === '/api/v1/workspaces' && method === 'POST')
+          return { id: `wm-${cwd}`, root: cwd, additional_dirs: directories() };
+        if (root.startsWith('/api/v1/workspaces/') && root.endsWith('/trust'))
+          return { trusted: true };
+        if (root.startsWith('/api/v1/workspaces/') && method === 'PATCH')
+          return { id: `wm-${cwd}`, root: cwd, additional_dirs: directories() };
         if (root === '/api/v1/models')
           return { items: [{ model: 'test-kimi-model', max_context_size: 262144 }] };
         if (root === '/api/v1/sessions' && method === 'POST') {
           session = {
             id: `session_${randomUUID()}`,
-            workspace_id: `wd-${cwd}`,
-            metadata: { cwd },
-            seq: 0,
-            epoch: `epoch-${randomUUID()}`,
-            turn: 0,
+            workspace_id: `wm-${cwd}`,
+            workspace_root: cwd,
+            counter: 0,
             active: null,
             queued: [],
+            turns: [],
+            interactions: [],
           };
           persisted.set(session.id, session);
-          return session;
+          return { id: session.id, workspace_id: session.workspace_id, workspace_root: cwd };
         }
-        const match = root.match(/^\/api\/v1\/sessions\/([^/]+)(.*)$/);
+        const match = root.match(/^\/api\/v1\/sessions\/([^/:]+)(.*)$/);
         if (!match) throw new KimiWebError(40401, 'Unknown route', null, 200);
         session = persisted.get(decodeURIComponent(match[1]!));
         if (!session) throw new KimiWebError(40401, 'Unknown session', null, 200);
         const tail = match[2]!;
-        if (!tail || tail === '/profile') return session;
-        if (tail === '/snapshot')
+        if (!tail)
           return {
-            session: { ...session, usage: { context_tokens: 1000, context_limit: 262144 } },
-            as_of_seq: session.seq,
-            epoch: session.epoch,
-            in_flight_turn: null,
+            id: session.id,
+            workspace_id: session.workspace_id,
+            workspace_root: session.workspace_root,
+            activity: session.active ? 'turn' : 'idle',
           };
-        if (tail === '/status')
-          return {
-            busy: Boolean(session.active),
-            model: 'test-kimi-model',
-            context_tokens: 1000,
-            max_context_tokens: 262144,
-          };
+        if (tail === '/profile') return {};
+        if (tail === ':cancel') {
+          const running = Boolean(session.active);
+          finish('interrupted');
+          return { cancelled: running };
+        }
         if (tail === '/prompts' && method === 'GET')
-          return { active: session.active, queued: session.queued };
-        if (tail === '/prompts' && method === 'POST') {
-          const prompt = {
+          return { active: null, queued: session.queued };
+        if ((tail === '/prompts' || tail === '/steer') && method === 'POST') {
+          const prompt: BrowserPrompt = {
             prompt_id: value!.prompt_id as string,
-            status: 'queued' as const,
+            status: 'queued',
             content: value!.content as BrowserPrompt['content'],
           };
           const text = prompt.content.map((part) => part.text).join('');
-          if (session.active) session.queued.push(prompt);
-          else {
-            session.active = { ...prompt, status: 'running' };
-            session.turn++;
-            emit('turn.started', { promptId: prompt.prompt_id });
-            schedule(() => output(text), text.includes('保持执行以验证 Kimi 排队') ? 1500 : 250);
+          if (tail === '/steer' && session.active) {
+            // A steer during a model request ends it and opens a continuation turn.
+            session.queued.unshift({ ...prompt, steer: true });
+            schedule(() => finish(), 100);
+            return { ...prompt, status: 'running' };
           }
-          return session.active?.prompt_id === prompt.prompt_id ? session.active : prompt;
+          if (session.active) {
+            session.queued.push(prompt);
+            return prompt;
+          }
+          begin(prompt);
+          schedule(() => output(text), text.includes('保持执行以验证 Kimi 排队') ? 1500 : 250);
+          return { ...prompt, status: 'running' };
         }
-        const action = tail.match(/^\/prompts\/([^/]+):(steer|abort)$/);
-        if (action) {
-          const id = decodeURIComponent(action[1]!);
-          const prompt = session.queued.find((entry) => entry.prompt_id === id);
+        const abort = tail.match(/^\/prompts\/([^/]+):abort$/);
+        if (abort) {
+          const id = decodeURIComponent(abort[1]!);
+          if (!session.queued.some((entry) => entry.prompt_id === id))
+            throw new KimiWebError(40402, 'Prompt not found', null, 200);
           session.queued = session.queued.filter((entry) => entry.prompt_id !== id);
-          if (action[2] === 'steer') {
-            if (!session.active || !prompt)
-              throw new KimiWebError(40402, 'Prompt not pending', null, 200);
-            emit('prompt.steered', { activePromptId: session.active.prompt_id, promptIds: [id] });
-            schedule(() => complete(prompt.content.map((part) => part.text).join('')), 250);
-            return { steered: true, prompt_ids: [id] };
-          }
-          emit('prompt.aborted', { promptId: id });
-          if (session.active?.prompt_id === id) finish('cancelled');
           return { aborted: true };
         }
-        if (tail.startsWith('/questions/')) {
-          const question = pendingQuestion;
-          if (!question || !tail.includes(question.id))
-            throw new KimiWebError(40909, 'Question ended', null, 200);
-          if (tail.endsWith(':dismiss')) {
-            finish('cancelled');
-            return { dismissed: true };
+        const turns = tail.match(/^\/agents\/([^/]+)\/turns$/);
+        if (turns)
+          return {
+            turns: session.turns
+              .filter((entry) => entry.agent_id === turns[1])
+              .map((entry) => omit(entry, 'agent_id')),
+            has_more: false,
+          };
+        const answer = tail.match(/^\/interactions\/([^/]+)$/);
+        if (answer) {
+          const interaction = session.interactions.find(
+            (entry) => entry.interaction_id === answer[1] && entry.status === 'pending',
+          );
+          if (!interaction) throw new KimiWebError(40902, 'Interaction already ended', null, 200);
+          interaction.status = 'ended';
+          const child = interaction.agent_id === CHILD;
+          const { text, ...frame } = interaction as typeof interaction & { text: string };
+          if (value!.dismissed) {
+            emit({ type: 'interaction', ...frame, outcome: 'dismissed' });
+            finish('interrupted');
+            return { outcome: 'dismissed' };
           }
+          emit({ type: 'interaction', ...frame, outcome: 'answered' });
           const selected = (value!.answers as { scope: { option_ids: string[] } }).scope.option_ids;
-          const labels = selected.map((id) => ['代码', '文档', '测试'][Number(id)]).join('、');
-          emit('event.question.answered', {
-            agentId: question.child ? 'agent-browser' : 'main',
-            question_id: question.id,
-          });
-          if (question.child) {
-            emit('tool.result', {
-              agentId: 'agent-browser',
-              turnId: 41,
-              toolCallId: 'child-read',
+          const labels = selected.map((id) => OPTIONS[Number(id)]).join('、');
+          if (child) {
+            const childTurn = session.turns.find((entry) => entry.agent_id === CHILD)!;
+            item(childTurn, {
+              type: 'tool_call',
+              item_id: 'child-read',
+              status: 'ended',
+              outcome: 'completed',
+              name: 'Read',
+              input: { path: 'index.html' },
               output: '页面检查完成',
             });
-            emit('turn.ended', { agentId: 'agent-browser', turnId: 41, reason: 'completed' });
-            emit('subagent.completed', {
-              subagentId: 'agent-browser',
-              resultSummary: '页面检查完成',
+            end(childTurn, 'completed');
+            const parent = active()!;
+            item(parent, {
+              type: 'tool_call',
+              item_id: 'call_agent',
+              status: 'ended',
+              outcome: 'completed',
+              name: 'Agent',
+              input: { description: '检查页面并询问执行范围' },
+              agent_refs: [{ agent_id: CHILD, role: 'child' }],
+              output: '页面检查完成',
             });
           }
-          schedule(
-            () =>
-              complete(question.text, `Kimi ${question.child ? '子代理' : '多选'}回答：${labels}`),
-            100,
-          );
-          return { resolved: true };
+          schedule(() => complete(text, `Kimi ${child ? '子代理' : '多选'}回答：${labels}`), 100);
+          return { outcome: 'answered' };
         }
         throw new KimiWebError(40401, 'Unknown route', null, 200);
       },
@@ -316,7 +423,7 @@ export function kimiBrowserAdapter(
       status: async () => ({
         available: true,
         authenticated: true,
-        version: '2.3.1',
+        version: '2.9.0',
         binaryPath: config.current.cli.kimi.binaryPath,
         error: null,
       }),

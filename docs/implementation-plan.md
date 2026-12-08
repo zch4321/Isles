@@ -45,7 +45,7 @@ Isles 和 Telegram 多平台接入已完成 P1–P3 自动化验收。产品规�
 | 群聊基础管理             | 创建/查询/改名/成员管理及保留历史的删除，成员继续使用同一 session。        | 本轮检查与真实 Codex 验证见 [群聊管理验收](group-management-acceptance.md)。                                    |
 | Harness 适配层           | 通用契约、注册目录、规范化生命周期与事件；完整抽出既有 Codex 行为。        | 128 项测试、13 项浏览器测试与两套真实 Codex 回归通过，见 [独立验收](harness-adapter-acceptance.md)。            |
 | Agent 实时收信开关       | 默认关闭的 steer 偏好、同 turn 追加、批次结算与 Web 创建/编辑入口。        | 实现完成；完整检查、浏览器与真实原生证据待汇总，见 [Steer 投递验收](steer-delivery-acceptance.md)。             |
-| M3 Kimi Code（本地 Web） | Kimi 原生 Web adapter、steer、子代理进度与固定 session 协作。              | 协议与浏览器回归、本机无模型协议验证见 [记录](kimi-web-acceptance.md)；此前 ACP 验收保留。                      |
+| M3 Kimi Code（本地 Web） | Kimi 原生 Web adapter、steer、子代理进度与固定 session 协作。              | 2026-12-08 迁移至 KAP；协议与浏览器回归、本机真实检查见 [记录](kimi-web-acceptance.md)；此前 ACP 验收保留。     |
 | M4 Claude CLI 接入       | 独立 adapter、固定 session、MCP、原生问答与 Codex 混合协作。               | 已接入；自动化和真实原生验收见 [记录](claude-cli-acceptance.md)。                                               |
 | M5 完整体验与长期运行    | 完善文件共享、生命周期、历史检索、备份和长时间运行体验。                   | 细分范围待讨论。                                                                                                |
 | P1–P3 多平台接入         | Core 多平台模型、Telegram Bot API 适配器、Web 多平台客户端与控制台。       | 自动化验收通过，778 项测试和 56 项 Chromium 端到端用例通过。                                                    |
@@ -60,7 +60,7 @@ Isles 和 Telegram 多平台接入已完成 P1–P3 自动化验收。产品规�
 
 ### 2.1 2026-10-24：版本升级与统一原生活动模型
 
-- 基线为 Codex `0.164.0`、Claude `2.1.310`、Kimi `2.3.1`、OpenCode `2.1.4` 与用户指定的 DSH `0.2.1-rc.3`；通用 ACP 保持官方 v1 Latest。2026-12-08 复查后为 Codex `0.174.0`、OpenCode `2.4.5` 与 DSH `0.2.2-rc.5`，Kimi `2.4` 及之后的 KAP 协议待接入，见 [升级记录](harness-upgrade-2026-10-24.md#6-2026-12-08版本复查)。
+- 基线为 Codex `0.164.0`、Claude `2.1.310`、Kimi `2.3.1`、OpenCode `2.1.4` 与用户指定的 DSH `0.2.1-rc.3`；通用 ACP 保持官方 v1 Latest。2026-12-08 复查后为 Codex `0.174.0`、OpenCode `2.4.5`、DSH `0.2.2-rc.5` 与 Kimi `2.9.0`（KAP 1.0），见 [升级记录](harness-upgrade-2026-10-24.md#6-2026-12-08版本复查)。
 - 保留状态显示；每个原生阶段独立 run，持续记录后台、自主和异步子代理，无 Isles 输入时 `inputs=[]`。
 - 投递与活动完成独立。确切消费标记 `accepted`（已送达），运行结束与停止保留送达事实；迟到 ACK 只订正仍绑定原尝试的消费记录。
 - steer 按实际消费活动归属；固定主 session、停止意愿和原 session 恢复保持。
@@ -194,7 +194,7 @@ Isles 和 Telegram 多平台接入已完成 P1–P3 自动化验收。产品规�
 
 ### 6.2 M3：Kimi Code 本地 Web 与 ACP 接入历史
 
-Kimi 当前使用本地 `kimi web` REST/WebSocket，基线 `2.3.1`，保持固定 session、原生模型与共享登录，支持 steer、问题及子代理活动。2026-10-24 起每个原生阶段独立 run，消费回执关联实际阶段，后台和自主阶段持续记录。当前验证见 [升级记录](harness-upgrade-2026-10-24.md)，此前 Web 接入见 [Kimi Web 验收](kimi-web-acceptance.md)。以下保留 2026-10-08 的 ACP 接入事实。
+Kimi 当前使用本地 `kimi web` 的 KAP 1.0 REST/WebSocket，基线 `2.9.0`（要求 2.4 及以上），保持固定 session、原生模型与共享登录，支持 steer、问题、计划确认及子代理活动。每个原生 turn 独立 run，消费回执关联实际 turn，steer 进入原生续接 turn，后台和自主 turn 持续记录。当前实现与验证见 [Kimi Web 验收](kimi-web-acceptance.md)。以下保留 2026-10-08 的 ACP 接入事实。
 
 2026-10-08 用户确认接入 Kimi Code，并先实现通用 ACP adapter，后续采用 ACP 的 agent 只需新增 harness 配置；DSH 的本轮接入采用原生桥接以保留 steer。
 
