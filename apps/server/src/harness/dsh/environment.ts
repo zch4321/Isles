@@ -144,10 +144,6 @@ export class DshEnvironment {
         name: fileURLToPath(new URL('../../../resources/dsh-bridge.mjs', import.meta.url)),
         config: { additionalDirs },
       },
-      {
-        id: 'isles-user-question-tool',
-        name: '@deepseek-ai/dsh-tool-ask-user',
-      },
     ];
     const env: Record<string, string> = { DSH_HOME: this.home };
     if (agent && baseUrl) {

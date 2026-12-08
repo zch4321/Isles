@@ -96,8 +96,26 @@ async function bridgeFixture(options: { output?: Writable } = {}) {
     whenIdle: vi.fn(async () => {}),
     followup: vi.fn(),
     steer: vi.fn(),
+    model: {
+      select: vi.fn(),
+      current: vi.fn((): { provider: string; model: string } | undefined => ({
+        provider: 'fixture',
+        model: 'model',
+      })),
+    },
   };
   const children = new Map<typeof agent, typeof agent>();
+  // Native subagents resolve a live tree root; a detached or unknown agent is unauthorized.
+  const rootOf = (caller: typeof agent) => {
+    let current = caller;
+    while (children.has(current)) current = children.get(current)!;
+    if (current !== agent)
+      throw Object.assign(new Error('no runtime owner'), {
+        name: 'SubagentError',
+        code: 'UNAUTHORIZED',
+      });
+    return current;
+  };
   const setPermissions = vi.fn();
   let measured = { totalTokens: 600, baseline: { kind: 'usage' }, surfaceDeltaTokens: 0 };
   const measure = vi.fn(() => measured);
@@ -108,7 +126,7 @@ async function bridgeFixture(options: { output?: Writable } = {}) {
     get(name: string) {
       if (name === 'loader') return { await: async () => {} };
       if (name === 'tokenMeter') return { measure };
-      if (name === 'subagents') return { drainDescendants };
+      if (name === 'subagents') return { drainDescendants, rootOf };
       if (name === 'attachments') return { saveImages };
       return undefined;
     },
@@ -150,8 +168,6 @@ async function bridgeFixture(options: { output?: Writable } = {}) {
     agents: {
       get: (id: string) => [agent, ...children.keys()].find((entry) => entry.id === id),
       list: () => [agent, ...children.keys()],
-      isOwnedBy: (id: string, parent: typeof agent) =>
-        [...children].some(([child, owner]) => child.id === id && owner === parent),
       resume: async ({ setup }: { setup: (ctx: unknown, agent: unknown) => void }) => {
         setup(ctx, agent);
         return { dispose: async () => {} };
@@ -214,7 +230,6 @@ async function bridgeFixture(options: { output?: Writable } = {}) {
     childApproval(params: Record<string, unknown>) {
       const child = { ...agent, id: 'child-session', session: { ...session, id: 'child-session' } };
       children.set(child, agent);
-      listeners.get('agent/created')!({ agent: child });
       listeners.get('subagent/start')!.call(agent, {
         runId: 'child-epoch',
         id: child.id,
@@ -226,7 +241,6 @@ async function bridgeFixture(options: { output?: Writable } = {}) {
     child(id: string, parent = agent) {
       const child = { ...agent, id, session: { ...session, id } };
       children.set(child, parent);
-      listeners.get('agent/created')!({ agent: child });
       return child;
     },
     subagent(type: 'start' | 'end', info: Record<string, unknown>, parent = agent) {
@@ -444,6 +458,37 @@ describe('DSH bridge', () => {
       expect.objectContaining({ content: [{ type: 'text', text: steer.text }] }),
     );
     expect(f.saveImages).toHaveBeenCalledOnce();
+  });
+
+  it('records the model at resume and each submitted selection before the input is queued', async () => {
+    const f = await bridgeFixture();
+    await f.request('isles/session/resume', {
+      sessionId: f.session.id,
+      cwd: f.root,
+      dangerFullAccess: false,
+      selection: { provider: 'fixture', model: 'model', reasoningEffort: 'high' },
+    });
+    expect(f.agent.model.select).toHaveBeenCalledWith({
+      provider: 'fixture',
+      model: 'model',
+      reasoningEffort: 'high',
+    });
+    await expect(
+      f.request('isles/session/submit', {
+        sessionId: f.session.id,
+        messageId: 'input-1',
+        text: 'Continue',
+        selection: { provider: 'fixture', model: 'other', reasoningEffort: 'low' },
+      }),
+    ).resolves.toEqual({ sessionId: f.session.id, messageId: 'input-1' });
+    expect(f.agent.model.select).toHaveBeenLastCalledWith({
+      provider: 'fixture',
+      model: 'other',
+      reasoningEffort: 'low',
+    });
+    expect(f.agent.model.select.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      f.agent.followup.mock.invocationCallOrder[0]!,
+    );
   });
 
   it('validates image admission before enqueue and rechecks the turn after storage', async () => {
@@ -669,15 +714,12 @@ describe('DSH bridge native permissions', () => {
     f.emit(f.session, { type: 'turn/start', seq: 1, data: { turn: 'turn-1' } });
   }
 
-  it('pins Isles mode for restored root and spawned children independently of native defaults', async () => {
+  it('pins Isles mode for the restored root and leaves child policy to native delegation', async () => {
     const f = await bridgeFixture();
     await open(f, true);
     expect(f.setPermissions).toHaveBeenCalledWith(f.session, 'danger-full-access');
     const pending = f.childApproval({ toolName: 'write' });
-    expect(f.setPermissions).toHaveBeenLastCalledWith(
-      expect.objectContaining({ id: 'child-session' }),
-      'danger-full-access',
-    );
+    expect(f.setPermissions).toHaveBeenCalledOnce();
     const frame = f.frames.find((entry) => entry.method === 'isles/permission')!;
     await f.request('isles/permission/reject', {
       sessionId: 'child-session',

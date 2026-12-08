@@ -101,7 +101,8 @@ export function apply(ctx, config = {}) {
           label: 'Scripted child',
           signal: new globalThis.AbortController().signal,
           delivery: 'parent',
-          request: { parent: agent, prompt: [{ type: 'text', text: 'child task' }] },
+          parent: agent,
+          prompt: [{ type: 'text', text: 'child task' }],
         });
       }
       return next();

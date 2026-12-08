@@ -11,7 +11,7 @@ import { buildApp } from '../src/app.js';
 import { DshAdapter } from '../src/harness/dsh/adapter.js';
 import { DshEnvironment } from '../src/harness/dsh/environment.js';
 
-// Persist real rc3 root turns and asynchronous subagent epochs through the full
+// Persist real root turns and asynchronous subagent epochs through the full
 // Isles runtime. Inference stays inside the scripted adapter; MCP is real HTTP.
 const root = await mkdtemp(join(tmpdir(), 'isles-dsh-native-runtime-'));
 console.log(`DSH native activity persistence files: ${root}`);
@@ -113,10 +113,8 @@ try {
       ),
     ),
   );
-  assert.equal(
-    app.isles.store.messages.list(created.channelId)[0]!.deliveries[0]!.status,
-    'accepted',
-  );
+  const delivery = app.isles.store.messages.list(created.channelId)[0]!.deliveries[0]!;
+  assert.deepEqual([delivery.status, delivery.mode], ['seen', 'accepted']);
   await app.isles.runtime.scheduler.stop(created.id);
   await app.isles.runtime.scheduler.resume(created.id);
   await waitFor(() => app.isles.store.agents.public(created.id).onlineStatus === 'idle');

@@ -19,7 +19,7 @@
 
 确定拒绝返回明确的结果，RPC 错误、断流或未知身份保留待核对。已提交消费事实优先于较晚到达的 RPC 错误。回合结束时撤销未消费的自有输入，以明确拒绝回执让平台继续下一轮排队。停止等待已发请求结算、撤销未消费的自有输入，再调用原生 cancel 并关闭进程；恢复清理断连遗留的自有输入。原生 dispose 继续负责其所属 Agent 的生命周期。
 
-SDK profile 仅包含问答服务，Isles overlay 另行加载官方 `dsh-tool-ask-user`，使模型可调用 `ask_user_question`。Bridge 通过原生 waterfall 等待答案，映射为 native selected/custom；关闭与停止取消等待。DSH 原生问题服务要求 live root 调用，子代理需把待决定事项交回主 Agent。
+SDK profile 自带官方 `dsh-tool-ask-user`，模型可调用 `ask_user_question`。Bridge 通过原生 waterfall 等待答案，映射为 native selected/custom；关闭与停止取消等待。DSH 原生问题服务要求 live root 调用，子代理需把待决定事项交回主 Agent。
 
 ## 自动化
 

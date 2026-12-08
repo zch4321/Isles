@@ -536,9 +536,9 @@ OpenCode 通过 `/api/event` 的已提交事件流记录活动，`server.connect
 
 `harness/dsh/` 负责桌面版/CLI 发现、共享 home、模型目录、stdio 客户端和平台事件转换。macOS 优先使用 PATH 中的 CLI，并自动检查 Applications 内桌面版的 `Contents/Resources/runtime/cli/bin/dsh`；每位 Agent 独立运行 `dsh --profile sdk --patch <Isles overlay>`，绑定原生 `DSH_HOME` 和固定 session。
 
-标准 SDK 只提供 initialize、排队输入和 shutdown。用户确认通过 `resources/dsh-bridge.mjs` 原生插件扩展会话创建/恢复、输入、steer、问答与目录，调用 DSH 自带的 JSON-RPC transport、Agent、模型和问题 API。overlay 禁用标准 SDK transport，加载桥接、官方 `dsh-tool-ask-user` 和每位 Agent 的 Isles MCP；文件由 Isles 保存，配置解析和插件生命周期由 DSH 管理。DSH 全局配置及 SDK profile 正常加载，登录凭据复用原生存储；桌面 profile 的默认模型选择用于 Isles 目录。桌面 UI 插件留在桌面 profile。
+标准 SDK 只提供 initialize、排队输入和 shutdown。用户确认通过 `resources/dsh-bridge.mjs` 原生插件扩展会话创建/恢复、输入、steer、问答与目录，调用 DSH 自带的 JSON-RPC transport、Agent、模型和问题 API。overlay 禁用标准 SDK transport，加载桥接和每位 Agent 的 Isles MCP，SDK profile 自带官方 `dsh-tool-ask-user`；文件由 Isles 保存，配置解析和插件生命周期由 DSH 管理。DSH 全局配置及 SDK profile 正常加载，登录凭据复用原生存储；桌面 profile 的默认模型选择用于 Isles 目录。桌面 UI 插件留在桌面 profile。
 
-创建与恢复分别调用原生 agents.create/resume，先保存固定 ID；恢复核对工作目录，缺失 session 报错。模型选择以 provider/model 和原生 reasoningEffort 精确传入下一次请求。创建不投递消息，原生 instruction 插件加载工作目录与全局 AGENTS.md。
+创建与恢复分别调用原生 agents.create/resume，先保存固定 ID；恢复核对工作目录，缺失 session 报错。模型选择以 provider/model 和原生 reasoningEffort 通过 `agent.model.select` 写入会话日志，在创建、恢复和每次提交时生效。创建不投递消息，原生 instruction 插件加载工作目录与全局 AGENTS.md。
 
 DSH 以原生 session 与整数 turn 标识独立活动，异步子代理使用自己的 session/turn，后台和自主 turn 持续记录。steer 同步核验 expectedTurnId 后调用 native agent.steer，入队回执与消费确认分别处理；`agent/inbox/claimed` 关联原生 turn，durable `user/message` 确认消费。事件序号与 stream attempt/revision 用于去重，工具参数按当前 SDK 类型读取。停止撤销尚未消费的自有输入，再取消和关闭连接；未知消费保留待核对。
 

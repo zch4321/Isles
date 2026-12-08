@@ -133,15 +133,18 @@ export function apply(ctx, config = {}) {
     const rec = sessions.get(String(agent.session.id));
     return rec?.agent === agent ? rec : undefined;
   };
-  // Native ownership, rather than durable fork lineage, identifies live children.
+  // The live subagent tree root, rather than durable fork lineage, identifies owned children.
   const ownedRecord = (agent) => {
-    const seen = new Set();
-    for (let current = agent; current && !seen.has(current);) {
-      if (ctx.agents.get(current.id) !== current) return;
-      seen.add(current);
-      const rec = record(current);
-      if (rec) return rec;
-      current = ctx.agents.list().find((parent) => ctx.agents.isOwnedBy(current.id, parent));
+    if (ctx.agents.get(agent.id) !== agent) return;
+    const rec = record(agent);
+    if (rec) return rec;
+    const subagents = ctx.get('subagents');
+    if (!subagents) return;
+    try {
+      return record(subagents.rootOf(agent));
+    } catch (error) {
+      if (error?.name === 'SubagentError' && error.code === 'UNAUTHORIZED') return;
+      throw error;
     }
   };
   const setPermissions = (rec, agent) =>
@@ -250,15 +253,9 @@ export function apply(ctx, config = {}) {
       if (pending.rec === rec && pending.turnId === turnId)
         pending.finish(new UserQuestionError('问题已取消', 'ASK_ABORTED'), undefined, true);
   };
+  // Children inherit the root's sandbox mode and full-access preset through
+  // native delegation; their approvals follow the native delegated policy.
   disposers.push(
-    ctx.on(
-      'agent/created',
-      ({ agent }) => {
-        const rec = ownedRecord(agent);
-        if (rec) setPermissions(rec, agent);
-      },
-      { global: true },
-    ),
     ctx.on(
       'agent/disposed',
       ({ agent }) => {
@@ -698,12 +695,10 @@ export function apply(ctx, config = {}) {
     if (creations.has(params.sessionId)) return creations.get(params.sessionId);
     const task = (async () => {
       const resolved = await validateSelection(params.selection);
-      const selection = { current: resolved.selection };
       const rec = {
         id: params.sessionId,
         cwd: resolve(params.cwd),
         dangerFullAccess: params.dangerFullAccess,
-        selection,
         inputs: new Map(),
         streams: new Map(),
         streamKinds: new Map(),
@@ -714,12 +709,14 @@ export function apply(ctx, config = {}) {
       sessions.set(rec.id, rec);
       try {
         const options = {
-          agentOptions: selection.current,
+          agentOptions: resolved.selection,
           setup(agentCtx, agent) {
             rec.agent = agent;
             if (resume && resolve(agent.session.header.cwd ?? rec.cwd) !== rec.cwd)
               throw new Error('DSH 会话工作目录与 Agent 工作目录不一致');
-            installModelSelection(agentCtx, selection);
+            // The session log owns the effective model; record Isles' choice before the loop starts.
+            agent.model.select(resolved.selection);
+            installModelSelection(agentCtx);
             if (resume) recoverInputs(rec);
           },
         };
@@ -795,7 +792,8 @@ export function apply(ctx, config = {}) {
     if (images.length) {
       const attachments = ctx.get('attachments');
       if (!attachments) return rejection('DSH 图片服务尚未就绪');
-      const route = selection?.selection ?? rec.selection.current;
+      const route = selection?.selection ?? rec.agent.model.current();
+      if (!route) return rejection('DSH 模型信息暂不可用，请重试');
       let model;
       try {
         model = await ctx.llm.resolveModelInfo(route.provider, route.model);
@@ -832,7 +830,7 @@ export function apply(ctx, config = {}) {
           : { sessionId: rec.id, messageId: params.messageId };
     if (!steer && rec.activeTurn !== undefined) return rejection('DSH 会话仍在执行');
     if (selection) {
-      rec.selection.current = selection.selection;
+      rec.agent.model.select(selection.selection);
       rec.contextWindow = selection.contextWindow;
     }
     const message = createUserMessage({

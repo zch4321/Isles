@@ -10,7 +10,7 @@ import { findDshExecutable } from '../src/harness/dsh/executable.js';
 import { eventSchema } from '../src/harness/dsh/protocol.js';
 import type { z } from 'zod';
 
-// Real rc3 loader, agent loop and asynchronous subagent manager; all inference
+// Real loader, agent loop and asynchronous subagent manager; all inference
 // uses the scripted in-process adapter. The protocol smoke checks real MCP.
 const root = await mkdtemp(join(tmpdir(), 'isles-dsh-native-async-'));
 console.log(`DSH asynchronous lifecycle files: ${root}`);
