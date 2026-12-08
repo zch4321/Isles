@@ -682,10 +682,9 @@ class OpenCodeSession implements HarnessSession {
     }
     if (event.type === 'permission.replied') {
       const reply = permissionReplySchema.parse(event.data);
-      if (this.permissions.get(reply.requestID)?.request.sessionID === reply.sessionID) {
-        if (reply.reply === 'reject') this.expireSessionPermissions(reply.sessionID);
-        else this.expirePermission(reply.requestID);
-      }
+      // A rejection also releases its sibling requests; OpenCode reports each one.
+      if (this.permissions.get(reply.requestID)?.request.sessionID === reply.sessionID)
+        this.expirePermission(reply.requestID);
       return;
     }
     if (
@@ -775,9 +774,14 @@ class OpenCodeSession implements HarnessSession {
         requestId: id,
       });
   }
-  private expireSessionPermissions(sessionID: string) {
+  /** OpenCode rejects the pending requests of the same native message along with a rejected one. */
+  private expireRejectedSiblings(request: OpenCodePermissionRequest) {
     for (const [id, pending] of this.permissions)
-      if (pending.request.sessionID === sessionID) this.expirePermission(id);
+      if (
+        pending.request.sessionID === request.sessionID &&
+        pending.request.source?.messageID === request.source?.messageID
+      )
+        this.expirePermission(id);
   }
   private async replyPermission(request: OpenCodePermissionRequest, decision: 'once' | 'reject') {
     if (!this.client) return;
@@ -846,9 +850,9 @@ class OpenCodeSession implements HarnessSession {
     const pending = this.permissions.get(String(requestId));
     if (pending) {
       const decision = permissionAllowed(answer) ? 'once' : 'reject';
-      // Runtime records this answered question; only other released requests expire.
+      // Runtime records this answered question; only the siblings a rejection releases expire.
       this.permissions.delete(pending.request.id);
-      if (decision === 'reject') this.expireSessionPermissions(pending.request.sessionID);
+      if (decision === 'reject') this.expireRejectedSiblings(pending.request);
       void this.replyPermission(pending.request, decision).catch((error: unknown) =>
         this.fail(error as Error),
       );
@@ -874,7 +878,8 @@ class OpenCodeSession implements HarnessSession {
   rejectQuestion(requestId: HarnessRequestId, reason: string) {
     const pending = this.permissions.get(String(requestId));
     if (pending) {
-      this.expireSessionPermissions(pending.request.sessionID);
+      this.expirePermission(pending.request.id);
+      this.expireRejectedSiblings(pending.request);
       void this.replyPermission(pending.request, 'reject').catch((error: unknown) =>
         this.fail(error as Error),
       );

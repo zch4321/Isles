@@ -320,14 +320,19 @@ describe('OpenCode v2 adapter', () => {
     const { turnId } = await session.submit(f.input(id));
     return { ...f, session, id, turnId };
   }
-  function ask(f: Awaited<ReturnType<typeof runningFixture>>, requestID: string, sessionID = f.id) {
+  function ask(
+    f: Awaited<ReturnType<typeof runningFixture>>,
+    requestID: string,
+    sessionID = f.id,
+    messageID = 'message',
+  ) {
     f.native.emit(
       f.native.frame(sessionID, 'permission.asked', {
         id: requestID,
         action: 'edit',
         resources: ['/external/document.txt'],
         save: ['*'],
-        source: { type: 'tool', messageID: 'message', id: 'write' },
+        source: { type: 'tool', messageID, id: 'write' },
       }),
     );
   }
@@ -471,13 +476,14 @@ describe('OpenCode v2 adapter', () => {
       requestId: 'per_child',
     });
   });
-  it('rejects all pending permissions in the same native session without granting a child request', async () => {
+  it('rejects pending permissions of the same native message and keeps other requests answerable', async () => {
     const f = await runningFixture();
     const child = 'ses_permission_child';
     f.native.emit(f.native.frame(child, 'session.created', { parentID: f.id }));
     f.native.execution(child);
     ask(f, 'per_first');
     ask(f, 'per_second');
+    ask(f, 'per_other', f.id, 'other_message');
     ask(f, 'per_child', child);
     f.session.answer('per_first', decide(false));
     f.session.answer('per_second', decide(true));
@@ -494,7 +500,16 @@ describe('OpenCode v2 adapter', () => {
     expect(
       f.events.filter((event) => event.type === 'question_expired').map((event) => event.requestId),
     ).toEqual(['per_second']);
+    expect(f.native.permissions.has('per_other')).toBe(true);
     expect(f.native.permissions.has('per_child')).toBe(true);
+    f.session.answer('per_other', decide(true));
+    await vi.waitFor(() =>
+      expect(f.native.calls).toContainEqual({
+        method: 'POST',
+        path: `/api/session/${f.id}/permission/per_other/reply`,
+        body: { decision: 'once' },
+      }),
+    );
   });
   it('expires permissions settled by another native client and ignores a late Isles answer', async () => {
     const f = await runningFixture();
@@ -531,9 +546,9 @@ describe('OpenCode v2 adapter', () => {
         },
       }),
     );
-    f.native.emit(
-      f.native.frame(f.id, 'permission.replied', { requestID: 'per_first', reply: 'reject' }),
-    );
+    // Another client rejects one request; OpenCode reports each released sibling.
+    for (const requestID of ['per_first', 'per_second'])
+      f.native.emit(f.native.frame(f.id, 'permission.replied', { requestID, reply: 'reject' }));
     f.session.answer('per_second', decide(true));
     expect(
       f.native.calls.filter((call) => call.path.includes('/permission/per_second/reply')),

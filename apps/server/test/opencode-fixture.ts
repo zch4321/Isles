@@ -105,8 +105,14 @@ export class OpenCodeFixture implements OpenCodeConnection {
       const request = this.permissions.get(id);
       const reply = (body as { decision: 'once' | 'reject' }).decision;
       if (request) {
+        // A rejection also rejects pending requests from the same native message.
         for (const pending of [...this.permissions.values()]) {
-          if (pending.id !== id && (reply !== 'reject' || pending.sessionID !== request.sessionID))
+          if (
+            pending.id !== id &&
+            (reply !== 'reject' ||
+              pending.sessionID !== request.sessionID ||
+              pending.source?.messageID !== request.source?.messageID)
+          )
             continue;
           this.permissions.delete(pending.id);
           this.emit(
