@@ -81,3 +81,21 @@ Isles 的桥接服务在占用标准输出期间，将 `console.log/info/debug` 
 上游已在[修复提交 41736cd](https://github.com/deepseek-ai/deepseek-harness/commit/41736cdec58451dca1bcf53aa31cf9e251baf97d)将账号目录日志改写到 stderr，并包含于 [DSH 0.2.1-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.1-rc.4)。2026-10-31 查询时 npm 的 latest 与 next 均指向 `0.2.1-rc.5`，该版本[对应源码](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.1-rc.5/packages/llm/llm-deepseek-account/src/index.ts)保留此修复。
 
 回归覆盖目录请求、响应后的后台诊断、控制台恢复、启动失败以及自定义输出流。`pnpm check` 完成格式、ESLint、类型检查、709 项测试及生产构建，1 项 Unix 特有文件名测试在 Windows 跳过。真实 `0.2.1-rc.3` SDK 验证通过目录、MCP、固定 session 创建和恢复，并确认模拟目录及后台日志经 stderr 脱敏进入日志；推理请求为零。脚本为 `apps/server/test/verify-native-dsh-protocol.ts`，本次报告目录为系统临时目录下的 `isles-dsh-protocol-YzujzW`。
+
+## 6. 2026-12-08：版本复查
+
+按 2026-12-08 的上游发布逐项核对适配器依赖的协议、原生提问与执行授权。DSH 按用户选择采用 npm `latest` 对应的 `0.2.2-rc.5`。
+
+| Harness     | 核对版本                               | 结果                                                                                                                                                                             |
+| ----------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex       | `0.174.0`（上游最新）                  | 生成协议与 `protocol.ts` 一致；真实二进制通过协议生成检查和原生流程检查（目录、规则、会话创建/恢复、推理与文本流、用量、steer、中断）                                            |
+| Claude Code | changelog 至 `2.1.339`；本机 `2.1.285` | `stream-json`、`can_use_tool` 与 `AskUserQuestion` 格式保持兼容；本机通过 11 项原生检查，包括原生提问与回答                                                                      |
+| Kimi Code   | `2.9.1`                                | 2.4.0–2.6.0 改用 KAP：问答与审批合并为 `interaction`，回答使用选项 ID，订阅与事件帧和 `:cancel` 接口更新。当前适配器对接 `2.3.1` 及同代 Web API；本机 `2.1.1` 通过零推理协议检查 |
+| OpenCode    | `2.4.5`                                | 拒绝授权时连带拒绝同一原生消息的待答请求，并为每个请求发送 `permission.replied`；适配器按此让对应问题失效                                                                        |
+| DSH         | `0.2.2-rc.5`                           | 协议、运行时持久化与异步子代理检查通过                                                                                                                                           |
+
+适配修复：
+
+- DSH：模型选择通过 `agent.model.select` 写入会话日志，创建、恢复和每次带模型的提交都会生效；子代理归属改用 `subagents.rootOf`，子代理的沙箱模式与完整访问由原生委派继承；SDK profile 自带 `ask_user_question`，overlay 不再重复加载。
+- OpenCode：拒绝一个授权时，同一原生消息的其他待答授权随即失效；其他消息和子会话的授权保持可答。
+- 原生检查脚本：DSH 异步 fixture 使用扁平的 `startActivation` 参数；运行时检查按当前投递模型核对 `seen` + `accepted`。
