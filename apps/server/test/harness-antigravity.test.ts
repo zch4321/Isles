@@ -301,6 +301,33 @@ describe('Antigravity turns', () => {
     });
   });
 
+  it('approves Isles MCP calls once each and asks for other MCP servers', async () => {
+    const f = await fixture();
+    const { session, id } = await f.created();
+    const isles = f.input('mcp', id);
+    await session.submit(isles);
+    expect(await f.completed(isles.runId)).toMatchObject({ status: 'completed' });
+    expect(f.text(isles.runId)).toBe('Sent');
+    expect(f.questions).toEqual([]);
+    const responses = (await f.cli.records()).filter(
+      (frame) => frame.result && (frame.result as { outcome?: unknown }).outcome,
+    );
+    expect(responses).toMatchObject([
+      { result: { outcome: { outcome: 'selected', optionId: 'allow' } } },
+    ]);
+
+    const other = f.input('mcp-other', id);
+    await session.submit(other);
+    await vi.waitFor(() => expect(f.questions).toHaveLength(1));
+    expect(f.questions[0]!.questions[0]).toMatchObject({
+      id: 'permission',
+      question: expect.stringContaining('"ServerName":"linter"'),
+    });
+    session.answer(f.questions[0]!.requestId, { answers: { permission: { answers: ['拒绝'] } } });
+    expect(await f.completed(other.runId)).toMatchObject({ status: 'completed' });
+    expect(f.text(other.runId)).toBe('Denied');
+  });
+
   it('marks a steer that has not taken over as uncertain when the connection closes', async () => {
     const f = await fixture();
     const { session, id } = await f.created();

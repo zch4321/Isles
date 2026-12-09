@@ -40,7 +40,7 @@ OpenCode 使用“新建 Agent → OpenCode 路径设置”，路径保存到 `[
 
 DeepSeek Harness 使用“新建 Agent → DeepSeek Harness 路径设置”，路径保存在 `[dsh].binary_path`，环境覆盖为 `ISLES_DSH_BIN`。macOS 可自动发现系统或用户 Applications 中的桌面版自带 `dsh`；Windows 从安装登记和常见安装目录发现桌面版自带的 `resources/runtime/cli/bin/dsh.cmd`，支持自定义安装目录，并使用桌面版自带运行时。当前协议基线为 `0.2.1-rc.3`。每位 Agent 启动独立的 `dsh --profile sdk`，通过运行时 overlay 加载 Isles 桥接插件、官方问答工具和 MCP，复用原生登录与 session 存储。模型及推理等级来自原生目录，默认选择采用桌面版保存的配置。实现与验证见 [DSH 验收](docs/dsh-acceptance.md)。
 
-Antigravity 使用“新建 Agent → Antigravity 路径设置”，路径保存在 `[antigravity].binary_path`，环境覆盖为 `ISLES_ANTIGRAVITY_BIN`，自动发现 PATH 与 `~/.local/bin` 中的 `agy`。当前基线为 Antigravity CLI `1.5.27`。每位 Agent 启动独立的 `agy acp --process-per-session`，通过 ACP 连接 Isles MCP，共享本机 agy 登录与 `~/.gemini` 数据。普通 Agent 使用 agy 原生 `auto` 审查，需要审批的请求和每次 Isles MCP 调用在 Isles 中逐次确认；完全访问追加 `--dangerously-skip-permissions`，全部自动通过。模型与思考强度来自原生目录，目录读取复用一个保存的空会话，不调用模型。agy 进程继承 Isles 的启动环境；网络需要代理时，启动 Isles 前设置 `HTTPS_PROXY`。实现与验证见 [Antigravity 验收](docs/antigravity-acceptance.md)。
+Antigravity 使用“新建 Agent → Antigravity 路径设置”，路径保存在 `[antigravity].binary_path`，环境覆盖为 `ISLES_ANTIGRAVITY_BIN`，自动发现 PATH 与 `~/.local/bin` 中的 `agy`。当前基线为 Antigravity CLI `1.5.27`。每位 Agent 启动独立的 `agy acp --process-per-session`，通过 ACP 连接 Isles MCP，共享本机 agy 登录与 `~/.gemini` 数据。普通 Agent 使用 agy 原生 `auto` 审查，Isles MCP 调用自动通过，其他需要审批的请求在 Isles 中确认；完全访问追加 `--dangerously-skip-permissions`，全部自动通过。模型与思考强度来自原生目录，目录读取复用一个保存的空会话，不调用模型。agy 进程继承 Isles 的启动环境；网络需要代理时，启动 Isles 前设置 `HTTPS_PROXY`。实现与验证见 [Antigravity 验收](docs/antigravity-acceptance.md)。
 
 SQLite 驱动包含原生模块。项目已提供 `node-gyp`，本机还需要 Python 3 和 C/C++ 构建工具；macOS 使用 Xcode Command Line Tools。
 

@@ -3,12 +3,17 @@ import type { HarnessDescriptor } from '@isles/contracts';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { z } from 'zod';
 import type { Logger } from '../../logging.js';
 import { agentRoot, type AgentWorkspace } from '../../runtime/workspace.js';
 import type { AgentRecord } from '../../storage/store.js';
 import type { AcpHarness } from '../acp/harness.js';
 import type { CliExecutable } from '../shared/executable.js';
 import { findAntigravityExecutable } from './executable.js';
+
+const mcpCallSchema = z
+  .object({ ServerName: z.literal('isles'), ToolName: z.string() })
+  .passthrough();
 
 /**
  * Google Antigravity CLI (`agy acp`). Agents share the native login and data directory;
@@ -32,8 +37,9 @@ export class AntigravityEnvironment implements AcpHarness {
   readonly home: string;
   readonly log: Logger;
   readonly env: Record<string, string> = {};
-  // Ordinary Agents use agy's auto review; full access adds --dangerously-skip-permissions,
-  // which approves every native request.
+  // Ordinary Agents use agy's auto review, which asks before every MCP call; Isles MCP calls
+  // are approved by the adapter. Full access adds --dangerously-skip-permissions, which
+  // approves every native request.
   readonly sessionMode = 'auto';
   readonly defaultSessionMode = 'auto';
   // ask_question forms carry each question in its field title.
@@ -65,6 +71,10 @@ export class AntigravityEnvironment implements AcpHarness {
       ...(resolve(this.home) === join(this.userHome, '.gemini') ? [] : ['--gemini-dir', this.home]),
       ...(agent?.dangerFullAccess ? ['--dangerously-skip-permissions'] : []),
     ];
+  }
+  /** agy describes MCP calls as `{ ServerName, ToolName, Arguments }`. */
+  islesToolCall(toolCall: Record<string, unknown>) {
+    return mcpCallSchema.safeParse(toolCall.rawInput).success;
   }
   invalidate() {
     this.discovery = undefined;

@@ -1,6 +1,6 @@
 # Antigravity 接入
 
-2026-12-09 用户确认通过 ACP 接入 Google Antigravity CLI（`agy`）。Agent 共享本机 agy 登录与 `~/.gemini` 数据，路径可在 `[antigravity]` 中配置；探查与真实检查使用已登录账户，含少量推理。本机直连时 Google 返回 `User location is not supported`，检查进程经用户的 SOCKS 隧道访问；Isles 运行时由启动环境提供 `HTTPS_PROXY`。普通 Agent 使用 agy 原生 `auto` 审查，Isles MCP 调用逐次确认。本机基线为 Antigravity CLI `1.5.27`。
+2026-12-09 用户确认通过 ACP 接入 Google Antigravity CLI（`agy`）。Agent 共享本机 agy 登录与 `~/.gemini` 数据，路径可在 `[antigravity]` 中配置；探查与真实检查使用已登录账户，含少量推理。本机直连时 Google 返回 `User location is not supported`，检查进程经用户的 SOCKS 隧道访问；Isles 运行时由启动环境提供 `HTTPS_PROXY`。普通 Agent 使用 agy 原生 `auto` 审查，用户确认 Isles MCP 调用自动通过。本机基线为 Antigravity CLI `1.5.27`。
 
 ## 接口与运行
 
@@ -18,24 +18,22 @@
 - ACP 客户端逐帧串行分发，每帧之间让出一次事件循环，prompt 响应先于随后到达的更新完成结算，续接 turn 的更新不会记到被 steer 的 run。
 - 消息与思考块合并为条目；`run_command` 为命令，`write_file` 等编辑为文件变更，其余工具为工具调用；上下文用量来自 `usage_update`（窗口 1048576）。
 - 原生 `ask_question` 以表单提问：字段标题为问题，选项值为序号、标题为选项文字，`q<n>_other` 为自由回答。Isles 显示选项文字并提供“其他回答”，回答映射回序号，自由文本写入伴随字段；多选以数组回答。
-- 普通 Agent 的原生权限请求进入 Isles 授权问答，“允许本次”选择 `allow`，“拒绝”选择 `deny`。agy 对每次 Isles MCP 调用（例如 `send_message`）都请求授权，用户在 Isles 中逐次确认；完全访问 Agent 由 `--dangerously-skip-permissions` 自动通过。用户级规则 `mcp(isles/*)` 在隔离 home 中实测仍请求授权。
+- agy 对每次 MCP 调用都请求授权，请求的 `rawInput` 为 `{ ServerName, ToolName, Arguments }`。`ServerName` 为 `isles` 的请求由 adapter 选择 `allow` 单次通过，不进入 Isles 问答；Isles MCP 按 Agent 身份与权限执行。其他原生权限请求进入 Isles 授权问答，“允许本次”选择 `allow`，“拒绝”选择 `deny`。完全访问 Agent 由 `--dangerously-skip-permissions` 自动通过。`auto` 模式与用户级规则 `mcp(isles/*)`（隔离 home 实测）都会继续请求 MCP 授权。
 - 原生错误（例如地区限制）以 `⚠` 开头的回复文本和 `end_turn` 返回，Isles 按回复显示。
 
 ## 验证
 
-自动化测试使用模拟 agy `1.5.27` ACP 形状的 stdio fixture：`harness-antigravity.test.ts` 覆盖启动参数、创建与恢复后的设置、steer 续接与拒绝、等待回答时的 steer、取消、表单选项与自由回答、多题多选、模型目录复用与未登录，以及经完整 Runtime 的 steer 续接 run。通用 ACP 一致性测试 `harness-kimi.test.ts` 保持通过。Chrome E2E 的 Antigravity 浏览器模拟覆盖创建、MCP 回复、自由回答、steer 续接 run 与停止后恢复同一 session。
+自动化测试使用模拟 agy `1.5.27` ACP 形状的 stdio fixture：`harness-antigravity.test.ts` 覆盖启动参数、创建与恢复后的设置、steer 续接与拒绝、等待回答时的 steer、Isles MCP 自动通过与其他 MCP 服务的授权问答、取消、表单选项与自由回答、多题多选、模型目录复用与未登录，以及经完整 Runtime 的 steer 续接 run。通用 ACP 一致性测试 `harness-kimi.test.ts` 保持通过。Chrome E2E 的 Antigravity 浏览器模拟覆盖创建、MCP 回复、自由回答、steer 续接 run 与停止后恢复同一 session。
 
 真实检查 `verify-native-antigravity.ts` 使用隔离 Isles 数据、共享原生登录与 `gemini-4-neon`（thinking `low`），经完整 Runtime：
 
 - 目录与创建：状态为可用、已登录、`1.5.27`，创建 Agent 并保存原生 session。
-- MCP 与工作区说明：Agent 按 `AGENTS.md` 中的 Agent 说明回答代号，经 Isles MCP `send_message` 发到私聊；该调用在 Isles 中请求一次授权，确认后发送。
+- MCP 与工作区说明：Agent 按 `AGENTS.md` 中的 Agent 说明回答代号，经 Isles MCP `send_message` 发到私聊；MCP 调用由 adapter 自动通过。
 - 原生问答：`ask_question` 在 Isles 显示问题、Alpha/Beta 与“其他回答”，回答 Beta 回到模型并发回私聊。
 - steer：`sleep 12` 执行中追加消息，被 steer 的 run 完成，续接 run 完成命令并回复 `DONE ZEBRA`。忙碌期间到达的其他消息同样以续接 run 处理。
 - 工作区外写文件：`auto` 审查直接通过，文件内容为 `OUTSIDE_OK`。
 - 停止与恢复：`sleep 45` 执行中停止 Agent，run 记为中断；重启 Isles 后恢复同一 session 并回复 `RESUMED_OK`。
-- 上下文用量 20023 / 1048576；全程 5 次授权请求，均为 `send_message`。
-
-报告中续接 run 的选取在本次运行后改为按 run 顺序判定，按记录的 run 列表核对为 `DONE ZEBRA` 所在 run。
+- 上下文用量 20014 / 1048576；全程没有 Isles 授权问答。
 
 协议探查（同版本、已登录账户）确认：steer 立即结束当前 prompt 并由新 prompt 继续；权限等待中的 prompt 被拒绝；`accept-edits` 下写入工作区自动通过、命令与 Isles MCP 调用需要授权；`--dangerously-skip-permissions` 下命令不再请求授权；`session/load` 回放历史，`session/resume` 不回放；`session/list` 忽略 cwd 且不列出空会话。
 

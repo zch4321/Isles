@@ -504,7 +504,7 @@ Agent 记录创建时所用的 Codex 目录；当前目录与之不同时拒绝�
 
 ### 9.3 通用 ACP adapter
 
-`acp/` 实现 Agent Client Protocol v1 的客户端侧，不依赖 ACP SDK：`client.ts` 以 zod 校验 stdio 上的 JSON-RPC 2.0 帧，`adapter.ts` 把 session 与 update 转为 `HarnessEvent`，`catalog.ts` 读取模型与 thinking 等级。每个 ACP harness 只提供 `AcpHarness` 配置：descriptor、executable 发现、按 Agent 生成的启动参数、原生 home 环境、会话模式、表单问题位置、凭据脱敏、工作区准备与可选的认证检测。新增 ACP agent 时补充这份配置并完成真实验收。
+`acp/` 实现 Agent Client Protocol v1 的客户端侧，不依赖 ACP SDK：`client.ts` 以 zod 校验 stdio 上的 JSON-RPC 2.0 帧，`adapter.ts` 把 session 与 update 转为 `HarnessEvent`，`catalog.ts` 读取模型与 thinking 等级。每个 ACP harness 只提供 `AcpHarness` 配置：descriptor、executable 发现、按 Agent 生成的启动参数、原生 home 环境、会话模式、Isles MCP 调用识别、表单问题位置、凭据脱敏、工作区准备与可选的认证检测。新增 ACP agent 时补充这份配置并完成真实验收。
 
 - 初始化只声明表单式 `elicitation`，不提供文件系统和终端，agent 使用自己的本地工具。要求协议版本 1、HTTP MCP，以及 `session/resume` 或 `loadSession`。
 - 创建调用 `session/new`，返回 ID 后立即保存，再依次设置模式、模型和 thinking 等级（thinking 选项随模型变化）。恢复使用原 ID 的 `session/resume`（未声明时用 `session/load`，回放内容不进入 Isles run），不存在时报告错误。每次连接都重新应用设置。
@@ -512,7 +512,7 @@ Agent 记录创建时所用的 Codex 目录；当前目录与之不同时拒绝�
 - `session/prompt` 只在回合结束时响应。首个内容更新、权限请求、表单请求或 prompt 响应视为原生已接受；此前收到 RPC 错误为确定拒绝，-32600 `turn.agent_busy` 在 60 秒内退避重试，连接关闭或进程退出保留结果不明。`stopReason` 映射为完成、中断或失败；回合结束后的迟到更新不记录。客户端逐帧串行分发，每帧之间让出一次事件循环，响应的后续处理先于下一帧完成。
 - 声明 steer 的 harness 在执行中再发送一次 `session/prompt`：原生结束当前 prompt，后续工作归入新 prompt。adapter 以 steer 批次 ID 作为续接 turn，被 steer 的回合完成后续接 turn 开始并确认 steer；当前回合等待权限或表单回答时 steer 进入下一轮，原生拒绝同样作为确定拒绝。
 - 连续的消息块和思考块合并为同一条目，工具调用按 `toolCallId` 合并（更新只含变化字段，content 整体替换），plan 作为单一条目刷新。
-- 权限模式由 ACP harness 的普通/完整访问配置选择。原生权限请求进入 Web，“允许本次”选择 `allow_once`，拒绝选择 `reject_once`；表单字段映射为 Isles 问题，选项显示原生 `title`（缺省为值），回答映射回选项值，多选以数组回答，拒绝发送 `decline`。选择字段带 `<字段>_other` 文本伴随字段时，问题提供“其他回答”，自由文本写入伴随字段。问题文本默认取表单 message，harness 声明 `formQuestions: 'title'` 时取字段标题。interrupt 取消待答表单并发送 `session/cancel`。
+- 权限模式由 ACP harness 的普通/完整访问配置选择。原生权限请求进入 Web，“允许本次”选择 `allow_once`，拒绝选择 `reject_once`；harness 识别为本 Agent Isles MCP 调用的请求以 `allow_once` 单次通过，不进入 Web；表单字段映射为 Isles 问题，选项显示原生 `title`（缺省为值），回答映射回选项值，多选以数组回答，拒绝发送 `decline`。选择字段带 `<字段>_other` 文本伴随字段时，问题提供“其他回答”，自由文本写入伴随字段。问题文本默认取表单 message，harness 声明 `formQuestions: 'title'` 时取字段标题。interrupt 取消待答表单并发送 `session/cancel`。
 - 模型目录在 `<data_dir>/acp-catalog/<id>` 使用不发送消息的会话逐个模型读取 thinking 选项。支持 `session/delete` 的 agent 每次新建并删除；其余 agent 把会话 ID 保存在 `<id>.session`，之后以 `session/resume` 复用，读取失败时新建，用 `session/close` 释放。未提供认证检测的 harness 以会话请求返回 -32000 判定未登录。
 
 ### 9.3.1 Kimi Code 本地 web adapter
@@ -551,7 +551,7 @@ DSH 以原生 session 与整数 turn 标识独立活动，异步子代理使用�
 
 `harness/antigravity/` 只提供 `AcpHarness` 配置，协议由通用 ACP adapter 处理。CLI 发现 `agy`（PATH 与 `~/.local/bin`），版本输出为纯版本号。每位 Agent 启动独立的 `agy acp --process-per-session`：客户端配置的 HTTP MCP 需要每个 session 独立 worker；home 不是 `~/.gemini` 时追加 `--gemini-dir`；完整访问追加 `--dangerously-skip-permissions`。agy 进程继承 Isles 的启动环境。
 
-普通与完整访问都设置原生 `auto` 模式。普通 Agent 需要审批的请求进入 Isles 授权问答，agy 对每次 Isles MCP 调用都请求授权，由用户逐次确认；完整访问由启动参数自动通过。agy 恢复会话时模式和 thinking 回到原生默认值，adapter 每次连接后重新应用。`ask_question` 以表单提问：字段标题是问题，选项值为序号、标题为文字，`q<n>_other` 承载自由回答。原生 `AGENTS.md` 加载 Isles 工作区说明。实现与验收见 [Antigravity 验收](antigravity-acceptance.md)。
+普通与完整访问都设置原生 `auto` 模式。agy 对每次 MCP 调用都请求授权；`ServerName` 为 `isles` 的请求由 adapter 单次通过，其他需要审批的请求进入 Isles 授权问答；完整访问由启动参数自动通过。agy 恢复会话时模式和 thinking 回到原生默认值，adapter 每次连接后重新应用。`ask_question` 以表单提问：字段标题是问题，选项值为序号、标题为文字，`q<n>_other` 承载自由回答。原生 `AGENTS.md` 加载 Isles 工作区说明。实现与验收见 [Antigravity 验收](antigravity-acceptance.md)。
 
 ### 9.6 后续 harness 与暂缓项
 

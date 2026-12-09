@@ -245,7 +245,7 @@ OpenCode review 后用户授权接入 DSH，并确认复用已登录的桌面版
 用户确认通过 ACP 接入 Antigravity CLI（`agy`），共享本机登录与 `~/.gemini`，探查与真实检查可使用已登录账户进行少量推理；本机网络经 SOCKS 隧道访问，Isles 运行时由启动环境提供代理。
 
 - `harness/antigravity/` 提供 ACP harness 配置：发现 `agy`，按 Agent 启动 `agy acp --process-per-session`，非默认 home 传 `--gemini-dir`，完整访问追加 `--dangerously-skip-permissions`。
-- 普通 Agent 使用原生 `auto` 审查；agy 对每次 Isles MCP 调用请求授权，用户确认保持逐次确认，完整访问自动通过。恢复后重新应用模式与 thinking。
+- 普通 Agent 使用原生 `auto` 审查；agy 对每次 MCP 调用请求授权，用户确认 Isles MCP 调用由 adapter 自动通过，其他请求进入授权问答，完整访问全部自动通过。恢复后重新应用模式与 thinking。
 - 通用 ACP adapter 增加 steer 续接 turn、表单 `title` 选项与 `_other` 自由回答、逐帧串行分发；模型目录对不支持删除的 agent 复用保存的会话。
 - 新增 stdio fixture、adapter/catalog/Runtime 测试与浏览器用例；真实 CLI 检查见 [Antigravity 验收](antigravity-acceptance.md)。
 

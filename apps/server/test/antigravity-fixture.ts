@@ -85,6 +85,20 @@ const begin = (frame) => {
     });
     return;
   }
+  if (text === 'mcp' || text === 'mcp-other') {
+    // agy asks before every MCP call, including the client's own servers.
+    const rawInput = { Arguments: { body: 'hi', channelId: 'private' }, ServerName: text === 'mcp' ? 'isles' : 'linter', ToolName: 'send_message' };
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'call_mcp', kind: 'execute', title: 'MCP Tool send_message', status: 'in_progress', rawInput });
+    ask('session/request_permission', { sessionId, toolCall: { sessionUpdate: 'tool_call', toolCallId: 'call_mcp', kind: 'execute', title: 'MCP Tool send_message', status: 'pending', rawInput }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }] }, (result) => {
+      current.waiting = undefined;
+      if (active !== current) return;
+      const allowed = result?.outcome?.optionId === 'allow';
+      update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'call_mcp', status: allowed ? 'completed' : 'failed' });
+      chunk(sessionId, allowed ? 'Sent' : 'Denied');
+      end('end_turn', current);
+    });
+    return;
+  }
   if (text === 'command' || text === 'command-hold') {
     tool(sessionId, 'call_cmd', 'in_progress', { title: 'echo hi' });
     tool(sessionId, 'call_cmd', 'pending', { title: 'echo hi', update: true });

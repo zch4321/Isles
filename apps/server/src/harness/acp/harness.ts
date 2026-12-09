@@ -35,6 +35,12 @@ export interface AcpHarness {
    * login from its session request: ACP `auth_required` (-32000) means not logged in.
    */
   authenticated?(client: AcpConnection): Promise<boolean>;
+  /**
+   * Whether a native permission request calls this Agent's Isles MCP server (named `isles`).
+   * Isles MCP checks the Agent's own identity and permissions, so these requests are approved
+   * once each without asking the user.
+   */
+  islesToolCall?(toolCall: Record<string, unknown>): boolean;
   /** Where form elicitations carry each question: the form message (default) or field titles. */
   readonly formQuestions?: 'message' | 'title';
 }

@@ -599,6 +599,10 @@ class AcpSession implements HarnessSession {
         return;
       }
       active.accept();
+      if (this.harness.islesToolCall?.(request.data.toolCall)) {
+        this.native().respond(id, this.permissionResponse(request.data.options, true));
+        return;
+      }
       const key = String(id);
       this.permissions.set(key, {
         id,

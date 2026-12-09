@@ -125,16 +125,12 @@ try {
       );
     });
 
-  // Isles MCP over HTTP and the workspace AGENTS.md written by Isles. In the ordinary mode
-  // each MCP call asks for permission in Isles.
+  // Isles MCP over HTTP and the workspace AGENTS.md written by Isles. agy asks before each
+  // MCP call; the adapter approves Isles MCP calls without an Isles question.
   let mark = lastId();
   await send('What is the project codeword? Send only the codeword to this channel.');
   const codeword = await reply('codeword reply', (body) => body.includes(CODEWORD), mark);
-  report.mcpReply = {
-    messageId: codeword.seq,
-    body: codeword.body,
-    permission: approvals.find((line) => line.startsWith('MCP Tool send_message')) ?? null,
-  };
+  report.mcpReply = { messageId: codeword.seq, body: codeword.body };
 
   // Native ask_question through the Isles question flow.
   mark = lastId();
@@ -221,6 +217,10 @@ try {
   check(usage && usage.usedTokens > 0, 'Native context usage missing');
   report.contextUsage = usage;
   report.permissionQuestions = approvals;
+  check(
+    !approvals.some((line) => line.startsWith('MCP Tool')),
+    `Isles MCP asked for permission: ${approvals.join(', ')}`,
+  );
   report.runs = runs().map((run) => ({
     id: run.id,
     turnId: run.turnId,
