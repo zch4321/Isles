@@ -26,8 +26,8 @@ Isles 是面向人类与多个 Agent 的聊天协作产品。用户像使用聊�
 - **前端采用 Vue 3、Vite 和 TypeScript**，组件采用 shadcn-vue，样式采用 Tailwind CSS，服务端状态使用 TanStack Vue Query。
 - **后端采用 Node.js 与 Fastify**，通过 pnpm workspace 管理前端、后端及共享协议；浏览器接口采用 REST + SSE。
 - **数据库采用 SQLite，启用 WAL；数据访问采用 Drizzle ORM**，使用配套 Drizzle Kit 管理当前 schema 基线。
-- **当前接入 Codex、Claude Code CLI、Kimi Code、OpenCode 与 DSH，通用 harness 适配层已完成**；保持私聊、混合群聊与固定 session。五种 harness 均支持默认关闭的 Agent steer 偏好，关闭时忙碌排队。MCP 主动收信均可用。
-- **以原生接口为主**。Codex 使用 app-server，Claude Code 使用本机 CLI 的双向 stream-json；2026-10-08 用户恢复并授权 Claude CLI 接入，创建时发送一条中性用户消息使 session 落盘。Kimi Code 于 2026-10-08 通过通用 ACP adapter 接入，2026-10-10 用户确认改为本地 `kimi web` 的 REST/WebSocket 接口，保留原 session、模型与共享登录，增加 steer 和原生子代理进度。2026-10-09 授权先集中适配器目录，再接 OpenCode 原生 v2 接口；同日用户完成 review 后授权 DeepSeek Harness（DSH），并确认使用原生桥接插件保留 steer、复用桌面登录。
+- **当前接入 Codex、Claude Code CLI、Kimi Code、OpenCode、DSH 与 Antigravity，通用 harness 适配层已完成**；保持私聊、混合群聊与固定 session。六种 harness 均支持默认关闭的 Agent steer 偏好，关闭时忙碌排队。MCP 主动收信均可用。
+- **以原生接口为主**。Codex 使用 app-server，Claude Code 使用本机 CLI 的双向 stream-json；2026-10-08 用户恢复并授权 Claude CLI 接入，创建时发送一条中性用户消息使 session 落盘。Kimi Code 于 2026-10-08 通过通用 ACP adapter 接入，2026-10-10 用户确认改为本地 `kimi web` 的 REST/WebSocket 接口，保留原 session、模型与共享登录，增加 steer 和原生子代理进度。2026-10-09 授权先集中适配器目录，再接 OpenCode 原生 v2 接口；同日用户完成 review 后授权 DeepSeek Harness（DSH），并确认使用原生桥接插件保留 steer、复用桌面登录。2026-12-09 用户确认通过 ACP 接入 Antigravity CLI（`agy`），共享本机登录与 `~/.gemini` 数据；普通 Agent 使用 agy 原生 `auto` 审查，完全访问使用 `--dangerously-skip-permissions`。
 - Electron 桌面端和 IM 接入留待后续考虑，不纳入首版交付范围。
 - **首版采用单用户、单机部署**：Web 服务与所有 harness 在同一台电脑或服务器上运行，不要求跨机器调度执行。
 - M1 只监听本机，管理页面和 HTTP API 暂不做登录鉴权；执行权限默认采用 harness 原生策略，个人与共享工作区按原生能力授权。每个 Agent 可开启完整访问。远程访问与后续用户鉴权另行设计。

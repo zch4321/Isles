@@ -21,7 +21,9 @@ export class KimiAcpHarness extends KimiEnvironment implements AcpHarness {
       workspaceInstructions: true,
     },
   };
-  readonly args = ['acp'];
+  args() {
+    return ['acp'];
+  }
   readonly sessionMode = 'yolo';
   readonly defaultSessionMode = 'default';
   async prepare(agent: AgentRecord) {

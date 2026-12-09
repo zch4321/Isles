@@ -244,6 +244,7 @@ test('switches registered harness catalogs and cached selections without applyin
     'Kimi Code',
     'OpenCode',
     'DeepSeek Harness',
+    'Antigravity',
     'Semantic Test',
   ]);
   await expect(model).toHaveValue('test-model');
@@ -1747,6 +1748,100 @@ test('steers OpenCode busy input in its original native execution through the We
     expect(
       (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.steerEnabled,
     ).toBe(true);
+  } finally {
+    await page.request.delete(`/api/agents/${agent.id}`);
+  }
+});
+
+test('creates Antigravity, answers a native question with free text and steers into a continuation run', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '新建 Agent' }).first().click();
+  const dialog = page.getByRole('dialog', { name: '新建 Agent', exact: true });
+  await dialog.getByLabel('Harness').selectOption('antigravity');
+  await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue('gemini-4-neon');
+  await expect(dialog.getByLabel('推理等级')).toHaveValue('high');
+  await dialog.getByLabel('名称').fill('Antigravity 浏览器验证');
+  await dialog.getByRole('switch', { name: '忙碌时实时接收（steer）', exact: true }).click();
+  const [created] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/agents/batch') && response.request().method() === 'POST',
+    ),
+    dialog.getByRole('button', { name: '创建 Agent', exact: true }).click(),
+  ]);
+  const agent = ((await created.json()) as { agents: Agent[] }).agents[0]!;
+  try {
+    expect(created.request().postDataJSON()).toMatchObject({
+      harness: 'antigravity',
+      steerEnabled: true,
+    });
+    await expect(page.getByTestId('agent-status')).toHaveText('空闲');
+    const binding = (await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent
+      .threadId as string;
+    await send(page, '浏览器 Antigravity 私聊');
+    await expect(page.locator('[data-sender="agent"]').last()).toContainText(
+      'Antigravity MCP 回复：浏览器 Antigravity 私聊',
+    );
+
+    await send(page, 'Antigravity 提问');
+    await expect(page.getByText(`${agent.name} 需要你的回答`)).toBeVisible();
+    await expect(page.getByText('选择发布渠道')).toBeVisible();
+    await expect(page.getByRole('radio', { name: 'Alpha', exact: true })).toBeVisible();
+    await page.getByRole('radio', { name: '其他回答', exact: true }).check();
+    await page.getByPlaceholder('输入你的回答').fill('Gamma');
+    const [answered] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith('/answer')),
+      page.getByRole('button', { name: '提交回答' }).click(),
+    ]);
+    expect(answered.request().postDataJSON()).toEqual({
+      answers: { q1: { answers: ['Gamma'] } },
+    });
+    await expect(page.locator('[data-sender="agent"]').last()).toContainText(
+      'Antigravity 回答：Gamma',
+    );
+
+    await send(page, '保持执行以验证 Antigravity steer');
+    await expect(page.getByTestId('agent-status')).toHaveText('忙碌');
+    await expect
+      .poll(async () => (await (await page.request.get(`/api/agents/${agent.id}`)).json()).runs)
+      .toHaveLength(3);
+    const before = (await (await page.request.get(`/api/agents/${agent.id}`)).json()).runs[0] as {
+      id: string;
+      turnId: string;
+    };
+    await send(page, 'Antigravity 忙碌追加消息');
+    await expect(page.locator('[data-sender="agent"]').last()).toContainText(
+      'Antigravity MCP 回复：Antigravity 忙碌追加消息',
+    );
+    // agy ends the running prompt and continues the work as the steer prompt's turn.
+    await expect
+      .poll(async () =>
+        (await (await page.request.get(`/api/agents/${agent.id}`)).json()).runs.slice(0, 2),
+      )
+      .toMatchObject([
+        {
+          threadId: binding,
+          status: 'completed',
+          inputs: [{ channelId: agent.channelId, messageSeqs: [6] }],
+        },
+        {
+          id: before.id,
+          turnId: before.turnId,
+          threadId: binding,
+          status: 'completed',
+          inputs: [{ channelId: agent.channelId, messageSeqs: [5] }],
+        },
+      ]);
+
+    await page.getByRole('button', { name: '停止 Agent', exact: true }).click();
+    await expect(page.getByTestId('agent-status')).toHaveText('已停止');
+    await page.getByRole('button', { name: '恢复 Agent', exact: true }).click();
+    await expect(page.getByTestId('agent-status')).toHaveText('空闲');
+    expect((await (await page.request.get(`/api/agents/${agent.id}`)).json()).agent.threadId).toBe(
+      binding,
+    );
   } finally {
     await page.request.delete(`/api/agents/${agent.id}`);
   }

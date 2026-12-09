@@ -21,13 +21,13 @@ export interface CliDiscoveryOptions {
   platform?: NodeJS.Platform;
   home?: string;
 }
-/** How to recognize one npm-distributed native CLI. */
+/** How to recognize one native CLI. */
 export interface CliProfile {
   /** The command name searched on PATH and in standard directories. */
   name: string;
   displayName: string;
-  /** The package's executable or JS entry, used to unwrap Windows npm/pnpm launchers. */
-  npmEntry: string;
+  /** The npm package's executable or JS entry, used to unwrap Windows npm/pnpm launchers. */
+  npmEntry?: string;
   versionPattern: RegExp;
   /** Installer-specific directories searched before the shared standard ones. */
   installDirectories?(home: string, environment: NodeJS.ProcessEnv): string[] | Promise<string[]>;
@@ -44,7 +44,11 @@ async function commandAt(
   if (!(await stat(path)).isFile()) throw new Error('路径不是文件');
   const installedCommand = await profile.resolveCommand?.(path, platform);
   if (installedCommand) return installedCommand;
-  if (platform === 'win32' && ['.cmd', '.bat', '.ps1'].includes(extname(path).toLowerCase())) {
+  if (
+    profile.npmEntry &&
+    platform === 'win32' &&
+    ['.cmd', '.bat', '.ps1'].includes(extname(path).toLowerCase())
+  ) {
     const segments = profile.npmEntry.split('/');
     let script = join(dirname(path), 'node_modules', ...segments);
     try {

@@ -55,6 +55,7 @@ describe('ConfigManager startup configuration', () => {
           binaryPath: null,
         },
         dsh: { home: join(homeDir, '.dsh'), binaryPath: null },
+        antigravity: { home: join(homeDir, '.gemini'), binaryPath: null },
       },
     });
     const contents = readFileSync(configFilePath, 'utf8');
@@ -67,6 +68,7 @@ describe('ConfigManager startup configuration', () => {
       kimi: {},
       opencode: {},
       dsh: {},
+      antigravity: {},
       platforms: { telegram: {} },
       dev: { port: 5173 },
     });
@@ -259,6 +261,25 @@ home = "~/profiles/codex"
     expect(native.create({ DSH_HOME: '~/native-dsh' }).current.cli.dsh.home).toBe(
       join(native.homeDir, 'native-dsh'),
     );
+  });
+
+  it('selects the Antigravity home from Isles settings and saves the CLI path separately', async () => {
+    const { create, homeDir } = fixture(
+      '[antigravity]\nhome="~/selected-gemini"\nbinary_path="agy-file"',
+    );
+    const manager = create({
+      ISLES_ANTIGRAVITY_HOME: '~/isles-gemini',
+      ISLES_ANTIGRAVITY_BIN: './bin/agy',
+    });
+    expect(manager.current.cli.antigravity).toEqual({
+      home: join(homeDir, 'isles-gemini'),
+      binaryPath: join(homeDir, '.Isles', 'bin', 'agy'),
+    });
+    expect(create({}).current.cli.antigravity.home).toBe(join(homeDir, 'selected-gemini'));
+    await manager.configureCliBinary('antigravity', 'saved-agy');
+    expect(create({}).current.cli.antigravity.binaryPath).toBe('saved-agy');
+    const native = fixture('');
+    expect(native.create({}).current.cli.antigravity.home).toBe(join(native.homeDir, '.gemini'));
   });
 
   it('accepts explicit and environment-selected config files', () => {

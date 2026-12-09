@@ -16,11 +16,11 @@ export interface AcpHarness {
   /** Platform data directory; the catalog probe runs in a fixed folder beneath it. */
   readonly dataDir: string;
   readonly workspace: Pick<AgentWorkspace, 'sharedDir'>;
-  /** Arguments that start the agent's ACP server on stdio. */
-  readonly args: string[];
+  /** Arguments that start the agent's ACP server on stdio; the catalog passes no Agent. */
+  args(agent?: AgentRecord): string[];
   /** Environment layered over the service environment for every native process. */
   readonly env: Record<string, string>;
-  /** Native full-access mode, if this harness declares one. */
+  /** Native full-access mode; a harness granting full access through `args` may reuse the ordinary mode. */
   readonly sessionMode: string;
   /** Native ordinary mode; omitted uses the mode returned when opening the session. */
   readonly defaultSessionMode?: string;
@@ -30,6 +30,11 @@ export interface AcpHarness {
   learnSecrets(): Promise<void>;
   /** Prepares the Agent workspace and returns the bearer token of its Isles MCP endpoint. */
   prepare(agent: AgentRecord): Promise<string>;
-  /** Reports native login without starting a model turn. */
-  authenticated(client: AcpConnection): Promise<boolean>;
+  /**
+   * Reports native login without starting a model turn. When omitted, the catalog reads
+   * login from its session request: ACP `auth_required` (-32000) means not logged in.
+   */
+  authenticated?(client: AcpConnection): Promise<boolean>;
+  /** Where form elicitations carry each question: the form message (default) or field titles. */
+  readonly formQuestions?: 'message' | 'title';
 }

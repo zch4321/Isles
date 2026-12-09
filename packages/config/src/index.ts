@@ -102,6 +102,12 @@ const cliHarnesses = {
     nativeHomeVariable: 'DSH_HOME',
     defaultHome: '.dsh',
   },
+  // agy selects its data directory with --gemini-dir instead of an environment variable.
+  antigravity: {
+    binaryVariable: 'ISLES_ANTIGRAVITY_BIN',
+    homeVariable: 'ISLES_ANTIGRAVITY_HOME',
+    defaultHome: '.gemini',
+  },
 } as const;
 export type CliHarness = keyof typeof cliHarnesses;
 export const cliHarnessIds = Object.keys(cliHarnesses) as CliHarness[];
@@ -127,6 +133,7 @@ const fileSchema = z.strictObject({
   kimi: cliSectionSchema,
   opencode: cliSectionSchema,
   dsh: cliSectionSchema,
+  antigravity: cliSectionSchema,
   platforms: z
     .strictObject({
       telegram: z
@@ -172,6 +179,8 @@ const environmentSchema = z.object({
   ISLES_DSH_BIN: binarySchema.optional(),
   ISLES_DSH_HOME: pathSchema.optional(),
   DSH_HOME: pathSchema.optional(),
+  ISLES_ANTIGRAVITY_BIN: binarySchema.optional(),
+  ISLES_ANTIGRAVITY_HOME: pathSchema.optional(),
   ISLES_TELEGRAM_API_BASE_URL: telegramBaseUrlSchema.optional(),
   ISLES_TELEGRAM_PROXY: telegramProxySchema.optional(),
   ISLES_EVENTS_LISTEN: eventsListenSchema.optional(),
@@ -211,6 +220,10 @@ level = "info"
 [dsh]
 # binary_path = "dsh"
 # home = "~/.dsh"
+
+[antigravity]
+# binary_path = "agy"
+# home = "~/.gemini"
 
 [platforms.telegram]
 # api_base_url = "https://api.telegram.org"
@@ -393,7 +406,9 @@ export class ConfigManager {
             file[id]?.home ??
             (id === 'opencode' && env.OPENCODE_CONFIG_DIR
               ? resolve(env.OPENCODE_CONFIG_DIR)
-              : env[spec.nativeHomeVariable]) ??
+              : 'nativeHomeVariable' in spec
+                ? env[spec.nativeHomeVariable]
+                : undefined) ??
             (id === 'opencode' && env.XDG_CONFIG_HOME
               ? resolve(env.XDG_CONFIG_HOME, 'opencode')
               : join(this.homeDir, spec.defaultHome)),

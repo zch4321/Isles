@@ -4,7 +4,7 @@
 
 聊天支持选择、粘贴或拖放图片，也支持纯图片消息。Agent 可通过 `send_message.imagePaths` 发送本地图片。普通回合使用原生图片输入，steer 提供本地路径供 Agent 按需读取，MCP 收信和历史读取直接返回图片内容。每条消息最多 4 张、每张 10 MiB，支持 PNG、JPEG、WebP、GIF；具体规则和验收见 [图片消息](docs/image-messages.md)。
 
-面向人类与多个 Agent 的私聊、群聊和协作工作空间。每个 Agent 使用独立工作目录和固定原生 session。当前接入 **Codex app-server**、**Claude Code CLI**、**Kimi Code**（本地 Web REST/WebSocket）、**OpenCode**（原生 v2 HTTP/SSE）与 **DeepSeek Harness**（原生 SDK 桥接）。五种 harness 均支持默认关闭的实时收信开关：开启时，新消息追加到原生执行；关闭时，新消息排队。所有 Agent 都可通过 MCP 主动收信。当前版本及统一运行规则见 [Harness 升级与统一原生活动模型](docs/harness-upgrade-2026-10-24.md)。
+面向人类与多个 Agent 的私聊、群聊和协作工作空间。每个 Agent 使用独立工作目录和固定原生 session。当前接入 **Codex app-server**、**Claude Code CLI**、**Kimi Code**（本地 Web REST/WebSocket）、**OpenCode**（原生 v2 HTTP/SSE）、**DeepSeek Harness**（原生 SDK 桥接）与 **Antigravity**（ACP）。六种 harness 均支持默认关闭的实时收信开关：开启时，新消息追加到原生执行；关闭时，新消息排队。所有 Agent 都可通过 MCP 主动收信。当前版本及统一运行规则见 [Harness 升级与统一原生活动模型](docs/harness-upgrade-2026-10-24.md)。
 
 多 Agent 编排由几个简单功能组成：Agent 有角色与角色说明，用 `list_contacts` 查看通讯录和每个 Agent 的状态，用 `agent:<agentId>` 私聊其他 Agent；有权限的 Agent 可以创建子 Agent、建群并管理自己建的群。定时（`create_timer`）和 Webhook 事件源（`create_event_source`，需在 `config.toml` 的 `[events]` 中设置 `listen` 与 `public_url`）把消息写进频道，发给 Agent 本人的落在它的个人频道 `self`。所有触发都走同一套投递与唤醒规则，`all` 档群每条消息都唤醒成员，Agent 用沉默结束对话。设计见 [多 Agent 编排设计](docs/orchestration-design.md)。
 
@@ -39,6 +39,8 @@ Kimi Code 使用“新建 Agent → Kimi Code 路径设置”，发现顺序为 
 OpenCode 使用“新建 Agent → OpenCode 路径设置”，路径保存到 `[opencode].binary_path`，环境覆盖为 `ISLES_OPENCODE_BIN`。当前实现采用本机 OpenCode v2 原生接口，协议基线为 `opencode v2.1.4`。Windows 自动解析 `@opencode/cli` 的 npm/pnpm 启动文件，直接运行包内的 `opencode.exe`。模型目录来自原生已启用模型，推理等级映射为模型 variant；`default` 使用原生默认值。每位 Agent 启动独立的 `opencode serve --stdio`，复用用户原生配置和登录数据库，创建时不调用模型。实现与验证见 [OpenCode 验收](docs/opencode-acceptance.md)。
 
 DeepSeek Harness 使用“新建 Agent → DeepSeek Harness 路径设置”，路径保存在 `[dsh].binary_path`，环境覆盖为 `ISLES_DSH_BIN`。macOS 可自动发现系统或用户 Applications 中的桌面版自带 `dsh`；Windows 从安装登记和常见安装目录发现桌面版自带的 `resources/runtime/cli/bin/dsh.cmd`，支持自定义安装目录，并使用桌面版自带运行时。当前协议基线为 `0.2.1-rc.3`。每位 Agent 启动独立的 `dsh --profile sdk`，通过运行时 overlay 加载 Isles 桥接插件、官方问答工具和 MCP，复用原生登录与 session 存储。模型及推理等级来自原生目录，默认选择采用桌面版保存的配置。实现与验证见 [DSH 验收](docs/dsh-acceptance.md)。
+
+Antigravity 使用“新建 Agent → Antigravity 路径设置”，路径保存在 `[antigravity].binary_path`，环境覆盖为 `ISLES_ANTIGRAVITY_BIN`，自动发现 PATH 与 `~/.local/bin` 中的 `agy`。当前基线为 Antigravity CLI `1.5.27`。每位 Agent 启动独立的 `agy acp --process-per-session`，通过 ACP 连接 Isles MCP，共享本机 agy 登录与 `~/.gemini` 数据。普通 Agent 使用 agy 原生 `auto` 审查，需要审批的请求和每次 Isles MCP 调用在 Isles 中逐次确认；完全访问追加 `--dangerously-skip-permissions`，全部自动通过。模型与思考强度来自原生目录，目录读取复用一个保存的空会话，不调用模型。agy 进程继承 Isles 的启动环境；网络需要代理时，启动 Isles 前设置 `HTTPS_PROXY`。实现与验证见 [Antigravity 验收](docs/antigravity-acceptance.md)。
 
 SQLite 驱动包含原生模块。项目已提供 `node-gyp`，本机还需要 Python 3 和 C/C++ 构建工具；macOS 使用 Xcode Command Line Tools。
 
@@ -90,13 +92,17 @@ level = 'info'
 # binary_path = 'dsh'
 # home = '~/.dsh'
 
+[antigravity]
+# binary_path = '~/.local/bin/agy'
+# home = '~/.gemini'
+
 [dev]
 port = 5173
 ```
 
 路径支持 `~` 和绝对路径；相对路径从配置文件所在目录解析，与安装目录及启动时的工作目录无关。默认数据目录为 `~/.Isles/data`，工作区根目录为 `~/.Isles/workspace`，日志目录为 `~/.Isles/logs`。未填写 Codex 路径时自动发现；未填写 Codex home 时先使用 `CODEX_HOME`，否则使用 `~/.codex`。平台规则模板、数据库基线文件和 Web 静态资源仍按安装目录定位。
 
-Claude 路径留空时自动发现；Claude home 依次采用 `ISLES_CLAUDE_HOME`、`[claude].home`、`CLAUDE_CONFIG_DIR`、`~/.claude`。Kimi 同理，home 依次采用 `ISLES_KIMI_HOME`、`[kimi].home`、`KIMI_CODE_HOME`、`~/.kimi-code`。OpenCode 的 home 指配置目录，依次采用 `ISLES_OPENCODE_HOME`、`[opencode].home`、`OPENCODE_CONFIG_DIR`、`XDG_CONFIG_HOME/opencode`、`~/.config/opencode`；原生登录和 session 数据库使用 `OPENCODE_DB`，默认位于 `XDG_DATA_HOME/opencode/opencode.db`（未指定 XDG 时为 `~/.local/share/opencode/opencode.db`）。DSH home 依次采用 `ISLES_DSH_HOME`、`[dsh].home`、`DSH_HOME`、`~/.dsh`。
+Claude 路径留空时自动发现；Claude home 依次采用 `ISLES_CLAUDE_HOME`、`[claude].home`、`CLAUDE_CONFIG_DIR`、`~/.claude`。Kimi 同理，home 依次采用 `ISLES_KIMI_HOME`、`[kimi].home`、`KIMI_CODE_HOME`、`~/.kimi-code`。OpenCode 的 home 指配置目录，依次采用 `ISLES_OPENCODE_HOME`、`[opencode].home`、`OPENCODE_CONFIG_DIR`、`XDG_CONFIG_HOME/opencode`、`~/.config/opencode`；原生登录和 session 数据库使用 `OPENCODE_DB`，默认位于 `XDG_DATA_HOME/opencode/opencode.db`（未指定 XDG 时为 `~/.local/share/opencode/opencode.db`）。DSH home 依次采用 `ISLES_DSH_HOME`、`[dsh].home`、`DSH_HOME`、`~/.dsh`。Antigravity home 依次采用 `ISLES_ANTIGRAVITY_HOME`、`[antigravity].home`、`~/.gemini`；其他目录通过 `--gemini-dir` 传给 agy。
 
 配置优先级为 **环境变量 > TOML > 默认值**：
 

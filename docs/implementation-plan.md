@@ -13,7 +13,7 @@ Isles 和 Telegram 多平台接入已完成 P1–P3 自动化验收。产品规�
 - 2026-10-28 增加 Agent、全局和群组附加目录配置，按创建、入群和新增路径自动追加。共享配置移除、退群和删除群保留 Agent 已保存的路径，最终列表由用户在 Agent 设置中维护。当前实现和验证见 [附加共享工作区](shared-workspaces.md)。
 
 - 采用已讨论的 Vue 3、Vite、TypeScript、shadcn-vue、Tailwind CSS、Fastify、SQLite/Drizzle 和 pnpm workspace。
-- 以官方原生接口为主；通用 harness 适配层已完成；当前注册 Codex、Claude CLI、Kimi Code（本地 Web）、OpenCode 与 DSH，按能力配置 steer。
+- 以官方原生接口为主；通用 harness 适配层已完成；当前注册 Codex、Claude CLI、Kimi Code（本地 Web）、OpenCode、DSH 与 Antigravity（ACP），按能力配置 steer。
 - Codex 是主要接入，首先用它跑通 Agent、固定 session、私聊和多 Agent 协作。
 - 2026-10-08 新增通用 ACP adapter，Kimi Code 为首个 ACP harness；新增 harness 复用业务层与 Runtime，通过 adapter 表达能力差异。
 - 2026-10-09 完成私聊、群聊及保留历史的 Markdown 导出，按已确认格式保存全部正式消息与系统消息，保持回复、提及和原消息编号。范围、实现及验证见 [聊天导出](chat-export-design.md)。
@@ -239,6 +239,15 @@ OpenCode review 后用户授权接入 DSH，并确认复用已登录的桌面版
 - 创建不调用模型，恢复使用原生同一 session 并核对目录；native turn、claim 和 durable admission 明确平台执行及输入归属。
 - 支持默认关闭的 steer，同步原生 turn CAS 校验后追加到下一 step；原生停止及退出清理自有 pending 输入，未知结果按平台规则保留。
 - 新增 adapter、REST、stdio 与浏览器验证；真实桌面 CLI 和账户模型验收见 [DSH 验收](dsh-acceptance.md)。
+
+### 7.3 Antigravity（2026-12-09）
+
+用户确认通过 ACP 接入 Antigravity CLI（`agy`），共享本机登录与 `~/.gemini`，探查与真实检查可使用已登录账户进行少量推理；本机网络经 SOCKS 隧道访问，Isles 运行时由启动环境提供代理。
+
+- `harness/antigravity/` 提供 ACP harness 配置：发现 `agy`，按 Agent 启动 `agy acp --process-per-session`，非默认 home 传 `--gemini-dir`，完整访问追加 `--dangerously-skip-permissions`。
+- 普通 Agent 使用原生 `auto` 审查；agy 对每次 Isles MCP 调用请求授权，用户确认保持逐次确认，完整访问自动通过。恢复后重新应用模式与 thinking。
+- 通用 ACP adapter 增加 steer 续接 turn、表单 `title` 选项与 `_other` 自由回答、逐帧串行分发；模型目录对不支持删除的 agent 复用保存的会话。
+- 新增 stdio fixture、adapter/catalog/Runtime 测试与浏览器用例；真实 CLI 检查见 [Antigravity 验收](antigravity-acceptance.md)。
 
 ## 8. M5：完整体验与长期运行
 

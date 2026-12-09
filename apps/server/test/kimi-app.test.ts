@@ -96,6 +96,7 @@ describe('Kimi Code application integration', () => {
       'kimi',
       'opencode',
       'dsh',
+      'antigravity',
     ]);
     expect(harnesses[2]).toMatchObject({
       configuration: 'cli-path',

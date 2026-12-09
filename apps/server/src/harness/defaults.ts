@@ -9,6 +9,8 @@ import { OpenCodeAdapter } from './opencode/adapter.js';
 import { OpenCodeEnvironment } from './opencode/environment.js';
 import { DshAdapter } from './dsh/adapter.js';
 import { DshEnvironment } from './dsh/environment.js';
+import { AcpAdapter } from './acp/adapter.js';
+import { AntigravityEnvironment } from './antigravity/environment.js';
 import type { AgentWorkspace } from '../runtime/workspace.js';
 import type { HarnessAdapter } from './types.js';
 
@@ -23,5 +25,6 @@ export function defaultAdapters(
     new KimiWebAdapter(new KimiWebEnvironment(config, workspace)),
     new OpenCodeAdapter(new OpenCodeEnvironment(config, workspace)),
     new DshAdapter(new DshEnvironment(config, workspace)),
+    new AcpAdapter(new AntigravityEnvironment(config, workspace)),
   ];
 }

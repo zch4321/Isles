@@ -13,6 +13,8 @@ import { claudeBrowserAdapter } from './claude.js';
 import { kimiBrowserAdapter } from './kimi.js';
 import { opencodeBrowserAdapter } from './opencode.js';
 import { dshBrowserAdapter } from './dsh.js';
+import { antigravityBrowserAdapter } from './antigravity.js';
+import { antigravityFixture } from '../../apps/server/test/antigravity-fixture.js';
 import { opencodeConfig } from '../../apps/server/test/opencode-fixture.js';
 import { dshConfig } from '../../apps/server/test/dsh-fixture.js';
 import { agentRoot } from '../../apps/server/src/runtime/workspace.js';
@@ -51,6 +53,9 @@ const opencode = await opencodeConfig(root);
 await config.configureCliBinary('opencode', opencode.binary);
 const dsh = await dshConfig(root);
 await config.configureCliBinary('dsh', dsh.binary);
+// The fixture binary answers version discovery; the browser adapter simulates its ACP server.
+const agy = await antigravityFixture(root);
+await config.configureCliBinary('antigravity', agy.binary);
 const harness = new MockHarness();
 const startup = new Map<string, { wait: Promise<void>; release: () => void }>();
 const turnFailures = new Map<string, 'reject' | 'unknown'>();
@@ -99,6 +104,7 @@ const app = await buildApp({
     kimiBrowserAdapter(workspace, configuration, () => browserStore),
     opencodeBrowserAdapter(workspace, configuration, () => browserStore),
     dshBrowserAdapter(workspace, configuration, () => browserStore),
+    antigravityBrowserAdapter(workspace, configuration, () => browserStore),
   ],
 });
 const browserStore: Store = app.isles.store;

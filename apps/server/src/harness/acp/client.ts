@@ -46,6 +46,9 @@ export class AcpClient implements AcpConnection {
   private nextId = 0;
   private closed = false;
   private closing = false;
+  private readonly queue: string[] = [];
+  private draining = false;
+  private drained: (() => void) | undefined;
   constructor(
     private readonly name: string,
     command: CliCommand,
@@ -72,32 +75,8 @@ export class AcpClient implements AcpConnection {
     const lines = createInterface({ input: this.child.stdout });
     lines.on('line', (line) => {
       if (this.closed || !line.trim()) return;
-      try {
-        if (line.length > MAX_NATIVE_FRAME_LENGTH) throw new Error('原生协议帧超出大小限制');
-        const frame = rpcFrameSchema.parse(JSON.parse(line));
-        if (frame.method) {
-          if (frame.id !== undefined) this.handlers.request(frame.id, frame.method, frame.params);
-          else this.handlers.notification(frame.method, frame.params);
-        } else if (frame.id !== undefined) {
-          const pending = this.pending.get(frame.id);
-          if (!pending) return;
-          this.pending.delete(frame.id);
-          clearTimeout(pending.timer);
-          if (frame.error)
-            pending.reject(
-              new AcpRpcError(
-                this.redactor.text(frame.error.message),
-                frame.error.code,
-                frame.error.data,
-              ),
-            );
-          else pending.resolve(frame.result);
-        }
-      } catch (error) {
-        this.log.warn({ err: error }, `Failed to process a ${name} protocol frame`);
-        this.fail(new Error(`${name} 原生协议消息无效，连接已关闭`));
-        void this.close();
-      }
+      this.queue.push(line);
+      if (!this.draining) void this.drain();
     });
     this.child.once('error', (error) => {
       this.log.error({ err: error }, `Failed to start ${name}`);
@@ -105,12 +84,61 @@ export class AcpClient implements AcpConnection {
     });
     this.terminated = new Promise((resolve) =>
       this.child.once('close', (code, signal) => {
-        this.log.debug({ code, signal }, `${name} exited`);
-        lines.close();
-        this.fail(new Error(`${name} 已退出（${code ?? 'signal'}）`));
-        resolve();
+        // Frames written before exit are dispatched first.
+        const exited = () => {
+          this.log.debug({ code, signal }, `${name} exited`);
+          lines.close();
+          this.fail(new Error(`${name} 已退出（${code ?? 'signal'}）`));
+          resolve();
+        };
+        if (this.draining) this.drained = exited;
+        else exited();
       }),
     );
+  }
+  /**
+   * Frames are dispatched one at a time with a macrotask between them, so promise
+   * continuations of a response (such as ending a prompt's turn) run before the next frame.
+   */
+  private async drain() {
+    this.draining = true;
+    while (this.queue.length && !this.closed) {
+      this.dispatch(this.queue.shift()!);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    this.queue.length = 0;
+    this.draining = false;
+    const drained = this.drained;
+    this.drained = undefined;
+    drained?.();
+  }
+  private dispatch(line: string) {
+    try {
+      if (line.length > MAX_NATIVE_FRAME_LENGTH) throw new Error('原生协议帧超出大小限制');
+      const frame = rpcFrameSchema.parse(JSON.parse(line));
+      if (frame.method) {
+        if (frame.id !== undefined) this.handlers.request(frame.id, frame.method, frame.params);
+        else this.handlers.notification(frame.method, frame.params);
+      } else if (frame.id !== undefined) {
+        const pending = this.pending.get(frame.id);
+        if (!pending) return;
+        this.pending.delete(frame.id);
+        clearTimeout(pending.timer);
+        if (frame.error)
+          pending.reject(
+            new AcpRpcError(
+              this.redactor.text(frame.error.message),
+              frame.error.code,
+              frame.error.data,
+            ),
+          );
+        else pending.resolve(frame.result);
+      }
+    } catch (error) {
+      this.log.warn({ err: error }, `Failed to process a ${this.name} protocol frame`);
+      this.fail(new Error(`${this.name} 原生协议消息无效，连接已关闭`));
+      void this.close();
+    }
   }
   private fail(error: Error) {
     if (this.closed) return;
@@ -167,6 +195,7 @@ export class AcpClient implements AcpConnection {
 
 export type AcpClientFactory = (
   command: CliCommand,
+  args: string[],
   workspace: string,
   handlers: AcpHandlers,
   log: Logger,

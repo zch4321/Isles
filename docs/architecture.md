@@ -33,13 +33,13 @@ Isles 是一个让人类与独立 Agent 通过私聊、群聊协作的应用。�
 
 ### 2.1 已确认的选择
 
-| 部分         | 选择                                                                    | 责任                                                                                                 |
-| ------------ | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| 前端框架     | Vue 3                                                                   | 聊天、Agent 管理和运行状态界面。                                                                     |
-| 组件         | shadcn-vue                                                              | 基础组件源码纳入项目，按产品交互调整。                                                               |
-| 样式         | Tailwind CSS                                                            | 布局、主题和组件样式。                                                                               |
-| 数据访问     | Drizzle ORM                                                             | TypeScript 表结构、查询与事务；配套 Drizzle Kit 管理 schema 基线。                                   |
-| 当前 harness | Codex app-server、Claude Code CLI、Kimi Code（本地 Web）、OpenCode、DSH | 通过独立 adapter 保持固定 session 与 MCP 协作；五种 harness 均支持默认关闭的 steer，关闭时忙碌排队。 |
+| 部分         | 选择                                                                                        | 责任                                                                                                 |
+| ------------ | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| 前端框架     | Vue 3                                                                                       | 聊天、Agent 管理和运行状态界面。                                                                     |
+| 组件         | shadcn-vue                                                                                  | 基础组件源码纳入项目，按产品交互调整。                                                               |
+| 样式         | Tailwind CSS                                                                                | 布局、主题和组件样式。                                                                               |
+| 数据访问     | Drizzle ORM                                                                                 | TypeScript 表结构、查询与事务；配套 Drizzle Kit 管理 schema 基线。                                   |
+| 当前 harness | Codex app-server、Claude Code CLI、Kimi Code（本地 Web）、OpenCode、DSH、Antigravity（ACP） | 通过独立 adapter 保持固定 session 与 MCP 协作；六种 harness 均支持默认关闭的 steer，关闭时忙碌排队。 |
 
 ### 2.2 已确认的实施基线
 
@@ -84,7 +84,7 @@ flowchart TB
 
     STORE --> DB[(SQLite)]
     APP --> FILES[工作目录与共享产物]
-    AD <-->|原生双向协议| H[Codex、Claude、Kimi、OpenCode、DSH]
+    AD <-->|原生双向协议| H[Codex、Claude、Kimi、OpenCode、DSH、Antigravity]
     H -->|协作工具调用| MCP
 ```
 
@@ -126,7 +126,8 @@ apps/
         shared/          # 可执行文件发现、进程管理与模型目录缓存
         codex/           # Codex adapter、app-server 协议、模型目录及环境
         claude/          # Claude adapter、stream-json 协议、模型目录及环境
-        acp/             # 通用 ACP v1 客户端、adapter 与模型目录
+        acp/             # 通用 ACP v1 客户端、adapter（含 steer 续接）与模型目录
+        antigravity/     # Antigravity CLI 发现、启动参数与 ACP harness 配置
         kimi/            # Kimi Code 本地 web（KAP）REST/WebSocket、模型目录与事件转换
         opencode/        # OpenCode v2 HTTP/SSE、已提交事件流、模型 variant 与原生表单
         dsh/             # DSH 原生 SDK 桥接、模型目录、输入消费与执行身份
@@ -458,7 +459,7 @@ adapter 将原生 turn 与条目事件转换为 `HarnessEvent`，将用户问题
 
 Agent 的 `dangerFullAccess` 默认关闭，记录在已有 Agent 配置事件中；Store 启动时恢复配置，并在配置事务提交后更新内存状态。该设置复用当前数据库基线。Runtime 在下一次执行前重新连接原生会话，应用修改后的配置与工作区说明，保留会话身份、工作目录和当前执行的权限策略。
 
-默认模式对应 Codex `workspace-write`/`on-request`、Claude `acceptEdits`、Kimi `yolo`、DSH `workspace-write`/`ask` 和 ACP harness 声明的原生普通模式。支持目录授权的接口传入 Agent workspace 与 sharedDir。OpenCode 按原生 `edit`/`external_directory` 规则授权个人与共享目录，其他工具继续使用原生规则。完整访问映射为各自原生 full/yolo/bypass 模式。Kimi 在普通与完整访问配置下均使用 `yolo`，自动处理常规编辑和命令，保留原生提问与必要审批。
+默认模式对应 Codex `workspace-write`/`on-request`、Claude `acceptEdits`、Kimi `yolo`、DSH `workspace-write`/`ask`、Antigravity `auto` 和其他 ACP harness 声明的原生普通模式。支持目录授权的接口传入 Agent workspace 与 sharedDir。OpenCode 按原生 `edit`/`external_directory` 规则授权个人与共享目录，其他工具继续使用原生规则。完整访问映射为各自原生 full/yolo/bypass 模式；Antigravity 以 `--dangerously-skip-permissions` 启动。Kimi 在普通与完整访问配置下均使用 `yolo`，自动处理常规编辑和命令，保留原生提问与必要审批。
 
 原生执行授权通过 `HarnessQuestion` 复用现有问答存储与界面，固定提供“允许本次”和“拒绝”；授权范围由原生协议定义，例如 Codex permission profile 持续至当前 turn 结束。adapter 保留原生请求、session 与执行关联，外部答复、取消、结束及连接关闭使对应问题过期；迟到答复不会授予后续请求。原生已有规则和授权由 harness 自行管理，Isles 不增加持久化路径授权或命令解析规则。
 
@@ -468,7 +469,7 @@ DSH 在 Isles overlay 加载原生 provider 的轻量扩展，使文件工具围
 
 Codex 的可执行文件发现与平台协议分开处理：先按显式配置、PATH 和已知安装目录查找并验证 CLI 版本，再将统一的命令与参数交给版本检测和 app-server 启动。Windows npm/pnpm 启动脚本解析为 Node 与 Codex JS 入口，保持 stdio 直连。Isles 自己的 `config.toml` 的 `[codex].binary_path` 保存界面路径设置，不写入用户的 Codex 配置目录；更新或手动重新检测会失效模型目录缓存，正在运行的 Agent 仍使用原进程和 session。显式无效路径报错，不静默退回自动发现。
 
-当前注册 Codex、Claude Code CLI、Kimi Code、OpenCode 与 DSH，通过各自 adapter 复用 Runtime、存储、权限和聊天业务。Claude 采用本机 CLI 的常驻双向 stream-json，保持原生配置与同一 UUID；Kimi 使用本地 `kimi web` 的 REST/WebSocket；OpenCode 使用原生 v2 HTTP/SSE；DSH 使用 SDK 原生桥接。五种 harness 均支持按 Agent 默认关闭的 steer，关闭时忙碌排队。
+当前注册 Codex、Claude Code CLI、Kimi Code、OpenCode、DSH 与 Antigravity，通过各自 adapter 复用 Runtime、存储、权限和聊天业务。Claude 采用本机 CLI 的常驻双向 stream-json，保持原生配置与同一 UUID；Kimi 使用本地 `kimi web` 的 REST/WebSocket；OpenCode 使用原生 v2 HTTP/SSE；DSH 使用 SDK 原生桥接；Antigravity 使用通用 ACP adapter。六种 harness 均支持按 Agent 默认关闭的 steer，关闭时忙碌排队。
 
 | Harness     | 接入接口                                   | 已查明的接口边界                                                                           |
 | ----------- | ------------------------------------------ | ------------------------------------------------------------------------------------------ |
@@ -477,6 +478,7 @@ Codex 的可执行文件发现与平台协议分开处理：先按显式配置�
 | Claude Code | `claude -p`，双向 `stream-json`            | 已接入；中性用户消息使 session 落盘，按 UUID 恢复；MCP、原生问答和混合群聊已验证。         |
 | OpenCode    | `opencode serve --stdio`，v2 HTTP/SSE      | 已接入；空 session 可恢复；原生 inbox 和 execution 事件确认输入及 steer，支持 MCP 与问题。 |
 | DSH         | `dsh --profile sdk`，原生 JSON-RPC 桥接    | 已接入；固定 session、同步 turn CAS steer、原生消费回执、MCP 与问答，复用桌面登录。        |
+| Antigravity | `agy acp --process-per-session`，ACP v1    | 已接入；固定 session、steer 续接 turn、原生 `ask_question` 表单、HTTP MCP，共享本机登录。  |
 
 Claude adapter 封装 executable 发现、共享原生 home、认证和模型/effort 目录、CLI 控制消息以及执行事件。`CLAUDE.md` 的托管段仅导入 `@AGENTS.md`，用户内容保留；`get_context_usage.memoryFiles` 通过规范化真实路径确认两个文件已加载，`mcp_status` 确认 Isles 已连接。仅以启动参数追加带环境变量 token 的 HTTP MCP，用户配置文件保持原生所有权。
 
@@ -502,15 +504,16 @@ Agent 记录创建时所用的 Codex 目录；当前目录与之不同时拒绝�
 
 ### 9.3 通用 ACP adapter
 
-`acp/` 实现 Agent Client Protocol v1 的客户端侧，不依赖 ACP SDK：`client.ts` 以 zod 校验 stdio 上的 JSON-RPC 2.0 帧，`adapter.ts` 把 session 与 update 转为 `HarnessEvent`，`catalog.ts` 读取模型与 thinking 等级。每个 ACP harness 只提供 `AcpHarness` 配置：descriptor、executable 发现、启动参数、原生 home 环境、会话模式、凭据脱敏、工作区准备与认证检测。新增 ACP agent 时补充这份配置并完成真实验收。
+`acp/` 实现 Agent Client Protocol v1 的客户端侧，不依赖 ACP SDK：`client.ts` 以 zod 校验 stdio 上的 JSON-RPC 2.0 帧，`adapter.ts` 把 session 与 update 转为 `HarnessEvent`，`catalog.ts` 读取模型与 thinking 等级。每个 ACP harness 只提供 `AcpHarness` 配置：descriptor、executable 发现、按 Agent 生成的启动参数、原生 home 环境、会话模式、表单问题位置、凭据脱敏、工作区准备与可选的认证检测。新增 ACP agent 时补充这份配置并完成真实验收。
 
 - 初始化只声明表单式 `elicitation`，不提供文件系统和终端，agent 使用自己的本地工具。要求协议版本 1、HTTP MCP，以及 `session/resume` 或 `loadSession`。
 - 创建调用 `session/new`，返回 ID 后立即保存，再依次设置模式、模型和 thinking 等级（thinking 选项随模型变化）。恢复使用原 ID 的 `session/resume`（未声明时用 `session/load`，回放内容不进入 Isles run），不存在时报告错误。每次连接都重新应用设置。
 - Isles MCP 在 `mcpServers` 中以 HTTP 地址和 `Authorization: Bearer` 请求头传入。
-- `session/prompt` 只在回合结束时响应。首个内容更新、权限请求、表单请求或 prompt 响应视为原生已接受；此前收到 RPC 错误为确定拒绝，-32600 `turn.agent_busy` 在 60 秒内退避重试，连接关闭或进程退出保留结果不明。`stopReason` 映射为完成、中断或失败；回合结束后的迟到更新不记录。
+- `session/prompt` 只在回合结束时响应。首个内容更新、权限请求、表单请求或 prompt 响应视为原生已接受；此前收到 RPC 错误为确定拒绝，-32600 `turn.agent_busy` 在 60 秒内退避重试，连接关闭或进程退出保留结果不明。`stopReason` 映射为完成、中断或失败；回合结束后的迟到更新不记录。客户端逐帧串行分发，每帧之间让出一次事件循环，响应的后续处理先于下一帧完成。
+- 声明 steer 的 harness 在执行中再发送一次 `session/prompt`：原生结束当前 prompt，后续工作归入新 prompt。adapter 以 steer 批次 ID 作为续接 turn，被 steer 的回合完成后续接 turn 开始并确认 steer；当前回合等待权限或表单回答时 steer 进入下一轮，原生拒绝同样作为确定拒绝。
 - 连续的消息块和思考块合并为同一条目，工具调用按 `toolCallId` 合并（更新只含变化字段，content 整体替换），plan 作为单一条目刷新。
-- 权限模式由 ACP harness 的普通/完整访问配置选择。原生权限请求进入 Web，“允许本次”选择 `allow_once`，拒绝选择 `reject_once`；表单字段映射为 Isles 问题，选项值保留原标签，多选以数组回答，拒绝发送 `decline`。interrupt 取消待答表单并发送 `session/cancel`。
-- 模型目录在 `<data_dir>/acp-catalog/<id>` 建立不发送消息的临时会话，逐个模型读取 thinking 选项，完成后用 `session/delete`（或 `session/close`）删除。
+- 权限模式由 ACP harness 的普通/完整访问配置选择。原生权限请求进入 Web，“允许本次”选择 `allow_once`，拒绝选择 `reject_once`；表单字段映射为 Isles 问题，选项显示原生 `title`（缺省为值），回答映射回选项值，多选以数组回答，拒绝发送 `decline`。选择字段带 `<字段>_other` 文本伴随字段时，问题提供“其他回答”，自由文本写入伴随字段。问题文本默认取表单 message，harness 声明 `formQuestions: 'title'` 时取字段标题。interrupt 取消待答表单并发送 `session/cancel`。
+- 模型目录在 `<data_dir>/acp-catalog/<id>` 使用不发送消息的会话逐个模型读取 thinking 选项。支持 `session/delete` 的 agent 每次新建并删除；其余 agent 把会话 ID 保存在 `<id>.session`，之后以 `session/resume` 复用，读取失败时新建，用 `session/close` 释放。未提供认证检测的 harness 以会话请求返回 -32000 判定未登录。
 
 ### 9.3.1 Kimi Code 本地 web adapter
 
@@ -543,6 +546,12 @@ OpenCode 通过 `/api/event` 的已提交事件流记录活动，`server.connect
 DSH 以原生 session 与整数 turn 标识独立活动，异步子代理使用自己的 session/turn，后台和自主 turn 持续记录。steer 同步核验 expectedTurnId 后调用 native agent.steer，入队回执与消费确认分别处理；`agent/inbox/claimed` 关联原生 turn，durable `user/message` 确认消费。事件序号与 stream attempt/revision 用于去重，工具参数按当前 SDK 类型读取。停止撤销尚未消费的自有输入，再取消和关闭连接；未知消费保留待核对。
 
 原生 user-questions waterfall 将表单传给 Isles，答案转回 selected/custom，停止及关闭取消等待。子代理遵循 DSH 原生生命周期；原生问答服务要求调用者为 live root，子代理需要把待决定事项交回主 Agent。实现与验收见 [DSH 验收](dsh-acceptance.md)。
+
+### 9.5.1 Antigravity ACP
+
+`harness/antigravity/` 只提供 `AcpHarness` 配置，协议由通用 ACP adapter 处理。CLI 发现 `agy`（PATH 与 `~/.local/bin`），版本输出为纯版本号。每位 Agent 启动独立的 `agy acp --process-per-session`：客户端配置的 HTTP MCP 需要每个 session 独立 worker；home 不是 `~/.gemini` 时追加 `--gemini-dir`；完整访问追加 `--dangerously-skip-permissions`。agy 进程继承 Isles 的启动环境。
+
+普通与完整访问都设置原生 `auto` 模式。普通 Agent 需要审批的请求进入 Isles 授权问答，agy 对每次 Isles MCP 调用都请求授权，由用户逐次确认；完整访问由启动参数自动通过。agy 恢复会话时模式和 thinking 回到原生默认值，adapter 每次连接后重新应用。`ask_question` 以表单提问：字段标题是问题，选项值为序号、标题为文字，`q<n>_other` 承载自由回答。原生 `AGENTS.md` 加载 Isles 工作区说明。实现与验收见 [Antigravity 验收](antigravity-acceptance.md)。
 
 ### 9.6 后续 harness 与暂缓项
 
@@ -598,7 +607,7 @@ SQLite 保存平台业务事实，harness 自己的目录保存 session 和 memo
 
 配置模块提供服务、开发代理、数据库命令与 Runtime 共用的解析结果。平台规则模板、schema 基线文件与 Web 静态资源继续从安装目录加载，不能随着数据或工作区根目录改变。
 
-手动修改 TOML 后重启应用及开发服务。保留既有路径 UI；`GET/PUT /api/harnesses/:id/config` 读写 TOML 中对应 `[codex]`、`[claude]`、`[kimi]` 或 `[opencode]` 段，响应提供 `configFilePath`。PUT 只更新 `binary_path`，`null` 删除该项；写入前重读最新 TOML 保留其他字段值，再序列化整份文件，注释和排版不保留。保存后立即刷新发现与模型缓存，不中断已运行的原生进程，不热应用文件中的其他字段。
+手动修改 TOML 后重启应用及开发服务。保留既有路径 UI；`GET/PUT /api/harnesses/:id/config` 读写 TOML 中对应 `[codex]`、`[claude]`、`[kimi]`、`[opencode]`、`[dsh]` 或 `[antigravity]` 段，响应提供 `configFilePath`。PUT 只更新 `binary_path`，`null` 删除该项；写入前重读最新 TOML 保留其他字段值，再序列化整份文件，注释和排版不保留。保存后立即刷新发现与模型缓存，不中断已运行的原生进程，不热应用文件中的其他字段。
 
 工作区路径在创建 Agent 时持久化，修改配置的工作区根目录仅用于新 Agent；同版本已有 Agent 继续使用已保存路径。共享根目录随当前配置更新，不自动搬移旧共享文件。共享目录绝对路径与使用/引用规则写入每个 Agent 的 `AGENTS.md`。本轮不增加设置 UI、文件迁移或权限/沙箱层，仍使用 full access 与 never。
 
@@ -630,13 +639,13 @@ UI 同样要说明：不同编号 Agent 具有独立上下文；同一 Agent 的
 
 ## 12. 验证与搭建顺序
 
-Codex、Claude CLI、Kimi Code（本地 Web）、OpenCode 与 DSH 适配层及按能力默认关闭的 steer 开关已完成；五者通过同一契约接入。更具体的阶段见 [实现计划](implementation-plan.md)：
+Codex、Claude CLI、Kimi Code（本地 Web）、OpenCode、DSH 与 Antigravity 适配层及按能力默认关闭的 steer 开关已完成；六者通过同一契约接入。更具体的阶段见 [实现计划](implementation-plan.md)：
 
 1. 搭建工程、Web 外壳、服务启动、配置和数据库基线入口。
 2. 依据 Codex 官方文档和版本对应的协议类型直接接入，完成单 Agent 私聊、固定 session、停止和恢复闭环；必要联调随功能开展，不单列前置协议验证阶段。
 3. 以多个 Codex Agent 实现 MCP 群聊、权限、消息路由和协作。
 4. 完整提取通用 Runtime / Workspace 与 Codex adapter，使用独立语义 fake 验证平台契约，再完成完整检查和真实 Codex 回归。
-5. 按另行确定的范围接入新 harness，复用同一组行为契约并记录能力差异；当前 Claude CLI、Kimi Code、OpenCode 与 DSH 已接入。
+5. 按另行确定的范围接入新 harness，复用同一组行为契约并记录能力差异；当前 Claude CLI、Kimi Code、OpenCode、DSH 与 Antigravity 已接入。
 6. 完善产物共享、历史、生命周期与长期运行体验。权限和恢复从功能引入时就验证。
 
 重点验证会破坏产品语义的故障：

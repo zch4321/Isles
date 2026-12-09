@@ -8,6 +8,7 @@ import {
   type HarnessHandlers,
   type HarnessRequestId,
   type HarnessSession,
+  type HarnessSteerInput,
   type HarnessTurnInput,
 } from '../types.js';
 import type { AgentRecord } from '../../storage/store.js';
@@ -61,11 +62,11 @@ export class AcpAdapter implements HarnessAdapter {
   ) {
     this.factory =
       factory ??
-      ((command, workspace, handlers, log) =>
+      ((command, args, workspace, handlers, log) =>
         new AcpClient(
           harness.descriptor.displayName,
           command,
-          harness.args,
+          args,
           workspace,
           harness.env,
           handlers,
@@ -116,6 +117,8 @@ interface ActiveTurn {
   segment: { id: string; type: 'agentMessage' | 'reasoning' } | undefined;
   segments: number;
   tools: Map<string, ToolState>;
+  /** A steer turn's result that arrived before the steered turn ended. */
+  settled?: { status: 'completed' | 'interrupted' | 'failed'; error: string | null };
   accept(): void;
   /** Settles submission before acceptance; afterwards the turn ends through completion events. */
   fail(error: Error): void;
@@ -123,7 +126,14 @@ interface ActiveTurn {
 interface PendingQuestion {
   id: AcpRequestId;
   turnId: string;
-  fields: { key: string; multiple: boolean }[];
+  fields: FormQuestion[];
+}
+/** One question of a form; `other` names the free-text companion field, if any. */
+interface FormQuestion {
+  key: string;
+  multiple: boolean;
+  choices: { label: string; value: string }[];
+  other?: string;
 }
 
 class AcpSession implements HarnessSession {
@@ -142,6 +152,8 @@ class AcpSession implements HarnessSession {
   private closing: Promise<void> | undefined;
   private exitReported = false;
   private active: ActiveTurn | undefined;
+  /** A prompt sent into the running turn; it consumes the rest of that turn once it ends. */
+  private steering: ActiveTurn | undefined;
   private questions = new Map<string, PendingQuestion>();
   private permissions = new Map<
     string,
@@ -194,6 +206,7 @@ class AcpSession implements HarnessSession {
     if (this.closed) throw new Error(`${this.name} 连接已停止`);
     this.client = this.factory(
       command,
+      this.harness.args(this.agent),
       this.agent.workspace,
       {
         notification: (method, params) => this.notification(method, params),
@@ -324,7 +337,8 @@ class AcpSession implements HarnessSession {
       input.workspace !== this.agent.workspace ||
       input.model !== this.agent.model ||
       input.reasoningEffort !== this.agent.reasoningEffort ||
-      this.active
+      this.active ||
+      this.steering
     )
       throw new HarnessSubmissionRejected(`${this.name} 输入与当前会话配置不一致`);
     if (input.images?.length && !this.imageInput)
@@ -340,7 +354,7 @@ class AcpSession implements HarnessSession {
       } catch (error) {
         throw new HarnessSubmissionRejected(this.harness.redactor.text(error));
       }
-      if (this.closed || this.active)
+      if (this.closed || this.active || this.steering)
         throw new HarnessSubmissionRejected(`${this.name} 输入与当前会话配置不一致`);
       input.submissionState?.('submitting');
       if ((await this.prompt(input)) === 'accepted') return { turnId: input.runId };
@@ -351,7 +365,41 @@ class AcpSession implements HarnessSession {
       await new Promise((resolve) => setTimeout(resolve, Math.min(500 * 2 ** attempt, 5_000)));
     }
   }
-  private prompt(input: HarnessTurnInput) {
+  /**
+   * A prompt sent during a running turn steers it: the native agent ends the running
+   * prompt and continues the work as this prompt's turn, which Isles records separately.
+   */
+  async steer(input: HarnessSteerInput) {
+    const active = this.active;
+    if (
+      this.closed ||
+      !this.harness.descriptor.capabilities.steer ||
+      input.sessionId !== this.sessionId ||
+      !active?.accepted ||
+      active.interrupted ||
+      active.id !== input.expectedTurnId ||
+      this.steering
+    )
+      throw new HarnessSubmissionRejected(`${this.name} 当前执行已结束，追加消息进入下一轮`);
+    // A turn waiting for an answer refuses new prompts until the answer arrives.
+    if (
+      [...this.permissions.values(), ...this.questions.values()].some(
+        (pending) => pending.turnId === active.id,
+      )
+    )
+      throw new HarnessSubmissionRejected(`${this.name} 正在等待回答，追加消息进入下一轮`);
+    const result = await this.prompt(
+      { runId: input.batchId, sessionId: input.sessionId, text: input.text },
+      true,
+    );
+    if (result === 'busy')
+      throw new HarnessSubmissionRejected(`${this.name} 当前执行已结束，追加消息进入下一轮`);
+    return { turnId: input.batchId };
+  }
+  private prompt(
+    input: Pick<HarnessTurnInput, 'runId' | 'sessionId' | 'text' | 'images'>,
+    steer = false,
+  ) {
     return new Promise<'accepted' | 'busy'>((resolve, reject) => {
       const active: ActiveTurn = {
         id: input.runId,
@@ -372,7 +420,8 @@ class AcpSession implements HarnessSession {
         },
         fail: reject,
       };
-      this.active = active;
+      if (steer) this.steering = active;
+      else this.active = active;
       this.native()
         .request(
           'session/prompt',
@@ -390,17 +439,27 @@ class AcpSession implements HarnessSession {
         )
         .then((value) => {
           const { stopReason } = promptResultSchema.parse(value);
-          active.accept();
           const interrupted = active.interrupted || stopReason === 'cancelled';
-          this.complete(
-            active,
-            interrupted ? 'interrupted' : stopReason === 'refusal' ? 'failed' : 'completed',
-            stopReason === 'refusal'
-              ? `${this.name} 拒绝继续执行`
-              : ['max_tokens', 'max_turn_requests'].includes(stopReason)
-                ? `${this.name} 已达到单轮上限（${stopReason}）`
-                : null,
-          );
+          const settled = {
+            status: interrupted
+              ? ('interrupted' as const)
+              : stopReason === 'refusal'
+                ? ('failed' as const)
+                : ('completed' as const),
+            error:
+              stopReason === 'refusal'
+                ? `${this.name} 拒绝继续执行`
+                : ['max_tokens', 'max_turn_requests'].includes(stopReason)
+                  ? `${this.name} 已达到单轮上限（${stopReason}）`
+                  : null,
+          };
+          // The steered turn has not ended yet; finish once this turn takes over.
+          if (this.steering === active) {
+            active.settled = settled;
+            return;
+          }
+          active.accept();
+          this.complete(active, settled.status, settled.error);
         })
         .catch((error: unknown) => {
           if (this.closed) return;
@@ -408,6 +467,7 @@ class AcpSession implements HarnessSession {
             if (active.accepted) this.complete(active, 'failed', error.message);
             else {
               if (this.active === active) this.active = undefined;
+              if (this.steering === active) this.steering = undefined;
               if (busy(error)) resolve('busy');
               else reject(new HarnessSubmissionRejected(error.message));
             }
@@ -440,11 +500,18 @@ class AcpSession implements HarnessSession {
       status,
       error: error === null ? null : this.harness.redactor.text(error),
     });
+    const next = this.steering;
+    if (!next) return;
+    this.steering = undefined;
+    this.active = next;
+    next.accept();
+    if (next.settled) this.complete(next, next.settled.status, next.settled.error);
   }
   async interrupt(sessionId: string, turnId: string) {
     const active = this.active;
     if (sessionId !== this.sessionId || active?.id !== turnId) return;
     active.interrupted = true;
+    if (this.steering) this.steering.interrupted = true;
     this.expirePermissions(undefined, true);
     for (const pending of this.questions.values())
       this.native().respond(pending.id, { action: 'cancel' });
@@ -467,7 +534,19 @@ class AcpSession implements HarnessSession {
     const content: Record<string, string | string[]> = {};
     for (const field of pending.fields) {
       const values = answer.answers[field.key]?.answers ?? [];
-      content[field.key] = field.multiple ? values : (values[0] ?? '');
+      // Selected labels return as option values; other text goes to the companion field.
+      const selected: string[] = [];
+      const typed: string[] = [];
+      for (const value of values) {
+        const choice = field.choices.find(
+          (entry) => entry.label === value || entry.value === value,
+        );
+        if (choice) selected.push(choice.value);
+        else typed.push(value);
+      }
+      const chosen = field.other === undefined ? [...selected, ...typed] : selected;
+      content[field.key] = field.multiple ? chosen : (chosen[0] ?? '');
+      if (field.other !== undefined && typed.length) content[field.other] = typed.join('\n');
     }
     this.native().respond(pending.id, { action: 'accept', content });
     this.questions.delete(key);
@@ -491,6 +570,7 @@ class AcpSession implements HarnessSession {
     this.expirePermissions(undefined, true);
     this.closed = true;
     this.active?.fail(new Error(`${this.name} 连接已关闭，输入结果待核对`));
+    this.steering?.fail(new Error(`${this.name} 连接已关闭，追加消息结果待核对`));
     this.questions.clear();
     const closing = this.client?.close() ?? Promise.resolve();
     this.closing = closing;
@@ -501,6 +581,7 @@ class AcpSession implements HarnessSession {
     this.exitReported = true;
     this.expirePermissions();
     this.active?.fail(error);
+    this.steering?.fail(error);
     this.output.exit(error);
   }
   private request(id: AcpRequestId, method: string, params: unknown) {
@@ -559,22 +640,43 @@ class AcpSession implements HarnessSession {
       }
       active.accept();
       const key = String(id);
-      this.questions.set(key, {
-        id,
-        turnId: active.id,
-        fields: fields.map(([name, field]) => ({ key: name, multiple: field.type === 'array' })),
+      // A choice field may have a free-text companion `<field>_other` for answers outside its options.
+      const companion = (name: string) => {
+        const field = request.data.requestedSchema.properties[`${name}_other`];
+        return field &&
+          field.type === 'string' &&
+          !choicesOf(field) &&
+          choicesOf(request.data.requestedSchema.properties[name]!)
+          ? `${name}_other`
+          : undefined;
+      };
+      const companions = new Set(fields.map(([name]) => companion(name)).filter(Boolean));
+      const asked = fields.filter(([name]) => !companions.has(name));
+      const form: FormQuestion[] = asked.map(([name, field]) => {
+        const other = companion(name);
+        return {
+          key: name,
+          multiple: field.type === 'array',
+          choices: (choicesOf(field) ?? []).map((choice) => ({
+            label: choice.title || choice.const,
+            value: choice.const,
+          })),
+          ...(other ? { other } : {}),
+        };
       });
+      this.questions.set(key, { id, turnId: active.id, fields: form });
       // The form message joins one line per question when each field carries only a header.
       const lines = request.data.message.split('\n');
       this.output.question({
         sessionId: this.sessionId!,
         turnId: active.id,
         requestId: key,
-        questions: fields.map(([name, field], index) =>
+        questions: asked.map(([name, field], index) =>
           this.question(
             name,
             field,
-            lines.length === fields.length ? lines[index]! : request.data.message,
+            lines.length === asked.length ? lines[index]! : request.data.message,
+            form[index]!,
           ),
         ),
       });
@@ -582,28 +684,31 @@ class AcpSession implements HarnessSession {
     }
     this.native().reject(id, -32601, `Isles does not provide ${method}`);
   }
-  private question(id: string, field: AcpFormField, message: string): QuestionDefinition {
-    const choices =
-      field.oneOf ??
-      field.anyOf ??
-      field.items?.anyOf ??
-      field.items?.oneOf ??
-      (field.enum ?? field.items?.enum)?.map((value) => ({ const: value }));
+  private question(
+    id: string,
+    field: AcpFormField,
+    message: string,
+    form: FormQuestion,
+  ): QuestionDefinition {
+    const titled = this.harness.formQuestions === 'title' && Boolean(field.title);
     return {
       id,
-      header: field.title && field.title !== message ? field.title : '',
-      question: [message, field.description].filter(Boolean).join('\n'),
-      isOther: false,
+      header: titled ? '' : field.title && field.title !== message ? field.title : '',
+      question: (titled ? [field.title, field.description] : [message, field.description])
+        .filter(Boolean)
+        .join('\n'),
+      isOther: form.other !== undefined,
       isSecret: false,
       multiSelect: field.type === 'array',
-      options:
-        choices?.map((choice) => ({
-          label: choice.const,
-          description:
-            'description' in choice && typeof choice.description === 'string'
-              ? choice.description
-              : '',
-        })) ?? null,
+      options: choicesOf(field)
+        ? choicesOf(field)!.map((choice, index) => ({
+            label: form.choices[index]!.label,
+            description:
+              'description' in choice && typeof choice.description === 'string'
+                ? choice.description
+                : '',
+          }))
+        : null,
     };
   }
   private notification(method: string, params: unknown) {
@@ -786,4 +891,16 @@ class AcpSession implements HarnessSession {
 
 function format(value: unknown) {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+}
+
+function choicesOf(field: AcpFormField) {
+  return (
+    field.oneOf ??
+    field.anyOf ??
+    field.items?.anyOf ??
+    field.items?.oneOf ??
+    (field.enum ?? field.items?.enum)?.map(
+      (value) => ({ const: value }) as { const: string; title?: string },
+    )
+  );
 }

@@ -1,5 +1,5 @@
 import type { Model } from '@isles/contracts';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CachedCatalog, type CatalogSnapshot } from '../shared/catalog-cache.js';
 import { AcpRpcError, initializeAcp, type AcpClientFactory, type AcpConnection } from './client.js';
@@ -10,11 +10,13 @@ import {
   sessionStateSchema,
   type AcpConfigOption,
   type AcpInitializeResult,
+  type AcpSessionState,
 } from './protocol.js';
 
 /**
- * Reads models and thinking levels from a throwaway session in a fixed folder under the
- * Isles data directory. The session is deleted afterwards; no turn runs in it.
+ * Reads models and thinking levels from a session in a fixed folder under the Isles data
+ * directory; no turn runs in it. Agents that delete sessions get a throwaway session; the
+ * others keep one saved catalog session that every read resumes.
  */
 export class AcpCatalog extends CachedCatalog {
   constructor(
@@ -35,6 +37,7 @@ export class AcpCatalog extends CachedCatalog {
       await mkdir(cwd, { recursive: true });
       client = this.factory(
         command,
+        this.harness.args(),
         cwd,
         {
           notification: () => {},
@@ -44,7 +47,20 @@ export class AcpCatalog extends CachedCatalog {
         this.harness.log.child({ scope: 'catalog' }),
       );
       const initialized = await initializeAcp(client, name);
-      const authenticated = await this.harness.authenticated(client);
+      let authenticated = (await this.harness.authenticated?.(client)) ?? true;
+      let models: Model[] = [];
+      if (authenticated)
+        try {
+          models = await this.readModels(client, cwd, initialized);
+        } catch (error) {
+          if (
+            this.harness.authenticated ||
+            !(error instanceof AcpRpcError) ||
+            error.code !== -32000
+          )
+            throw error;
+          authenticated = false;
+        }
       return {
         status: {
           available: true,
@@ -53,7 +69,7 @@ export class AcpCatalog extends CachedCatalog {
           binaryPath: this.harness.binaryPath,
           error: authenticated ? null : `本机 ${name} 尚未登录，请先在原生 CLI 完成登录。`,
         },
-        models: authenticated ? await this.readModels(client, cwd, initialized) : [],
+        models,
       };
     } catch (error) {
       this.harness.log.warn({ err: error }, `${name} status check failed`);
@@ -72,9 +88,8 @@ export class AcpCatalog extends CachedCatalog {
     }
   }
   private async readModels(client: AcpConnection, cwd: string, initialized: AcpInitializeResult) {
-    const session = newSessionResultSchema.parse(
-      await client.request('session/new', { cwd, mcpServers: [] }),
-    );
+    const capabilities = initialized.agentCapabilities?.sessionCapabilities;
+    const session = await this.openSession(client, cwd, initialized);
     try {
       let options = session.configOptions ?? [];
       const selector = options.find((option) => option.category === 'model');
@@ -111,7 +126,6 @@ export class AcpCatalog extends CachedCatalog {
       }
       return models;
     } finally {
-      const capabilities = initialized.agentCapabilities?.sessionCapabilities;
       const method = capabilities?.delete
         ? 'session/delete'
         : capabilities?.close
@@ -124,6 +138,38 @@ export class AcpCatalog extends CachedCatalog {
             this.harness.log.warn({ err: error }, 'Failed to remove the catalog session'),
           );
     }
+  }
+  private async openSession(
+    client: AcpConnection,
+    cwd: string,
+    initialized: AcpInitializeResult,
+  ): Promise<AcpSessionState & { sessionId: string }> {
+    const capabilities = initialized.agentCapabilities?.sessionCapabilities;
+    if (capabilities?.delete || !capabilities?.resume)
+      return newSessionResultSchema.parse(
+        await client.request('session/new', { cwd, mcpServers: [] }),
+      );
+    const file = `${cwd}.session`;
+    const saved = (await readFile(file, 'utf8').catch(() => '')).trim();
+    if (saved)
+      try {
+        return {
+          ...sessionStateSchema.parse(
+            await client.request('session/resume', { sessionId: saved, cwd, mcpServers: [] }),
+          ),
+          sessionId: saved,
+        };
+      } catch (error) {
+        // A missing saved session is replaced; login and transport failures still surface.
+        if (!(error instanceof AcpRpcError) || error.code === -32000) throw error;
+      }
+    const session = newSessionResultSchema.parse(
+      await client.request('session/new', { cwd, mcpServers: [] }),
+    );
+    const temporary = `${file}.tmp`;
+    await writeFile(temporary, session.sessionId);
+    await rename(temporary, file);
+    return session;
   }
 }
 
