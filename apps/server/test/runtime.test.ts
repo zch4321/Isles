@@ -1483,6 +1483,7 @@ describe('durable runtime with simulated Codex', () => {
     expect(await tools(client)).toEqual([
       'create_timer',
       'delete_timer',
+      'list_capabilities',
       'list_channels',
       'list_contacts',
       'list_timers',

@@ -75,6 +75,7 @@ export class InputDispatcher {
       !!handle.session &&
       !!active.turnId &&
       !active.steerRejected &&
+      !handle.interrupting &&
       !handle.receiving &&
       JSON.stringify(agent.workspacePaths) === JSON.stringify(handle.workspacePaths) &&
       agent.steerEnabled &&

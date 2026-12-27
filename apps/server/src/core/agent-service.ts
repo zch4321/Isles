@@ -36,6 +36,7 @@ export interface AgentCreation {
   permissions?: AgentPermissionsInput | undefined;
   workspacePaths?: string[] | undefined;
   dangerFullAccess?: boolean | undefined;
+  steerEnabled?: boolean | undefined;
 }
 
 const PERMISSION_KEYS = Object.keys(NO_PERMISSIONS) as (keyof AgentPermissions)[];
@@ -66,23 +67,30 @@ export class AgentService {
   private authorizeCreation(creatorId: string, input: AgentCreation) {
     const creator = this.scheduler.running(creatorId);
     this.requireCreateAgents(creator);
-    this.requirePermissionsWithin(creator, input.permissions);
-    if (input.dangerFullAccess && !creator.dangerFullAccess)
-      throw new HttpError(403, '创建者没有完全访问权限，不能授予新 Agent');
+    this.checkGrantedAccess(creator, input);
     return creator;
   }
   private requireCreateAgents(creator: AgentRecord) {
     if (!creator.permissions.createAgents) throw new HttpError(403, '该 Agent 没有创建 Agent 权限');
   }
-  private requirePermissionsWithin(
-    creator: AgentRecord,
-    requested: AgentPermissionsInput | undefined,
-  ) {
+  private checkGrantedAccess(creator: AgentRecord, input: AgentCreation | UpdateAgent) {
+    if (input.dangerFullAccess && !creator.dangerFullAccess)
+      throw new HttpError(403, '创建者没有完全访问权限，不能授予新 Agent');
     const exceeded = PERMISSION_KEYS.filter(
-      (key) => requested?.[key] === true && !creator.permissions[key],
+      (key) => input.permissions?.[key] === true && !creator.permissions[key],
     );
     if (exceeded.length)
       throw new HttpError(403, `创建者没有 ${exceeded.join('、')} 权限，不能授予新 Agent`);
+    if (input.workspacePaths) {
+      const allowed = new Set(
+        mergeWorkspacePaths(this.workspace.sharedWorkspacePaths, creator.workspacePaths).map(
+          workspacePathIdentity,
+        ),
+      );
+      const workspacePaths = normalizeWorkspacePaths(input.workspacePaths ?? []);
+      const outside = workspacePaths.find((path) => !allowed.has(workspacePathIdentity(path)));
+      if (outside !== undefined) throw new HttpError(403, `创建者的附加目录不包含：${outside}`);
+    }
   }
 
   /** Returns once the Agent is recorded; its native session starts in the background. */
@@ -106,14 +114,6 @@ export class AgentService {
       model = entry.model;
       reasoningEffort ??= entry.defaultReasoningEffort;
     }
-    const allowed = new Set(
-      mergeWorkspacePaths(this.workspace.sharedWorkspacePaths, creator.workspacePaths).map(
-        workspacePathIdentity,
-      ),
-    );
-    const workspacePaths = normalizeWorkspacePaths(input.workspacePaths ?? []);
-    const outside = workspacePaths.find((path) => !allowed.has(workspacePathIdentity(path)));
-    if (outside !== undefined) throw new HttpError(403, `创建者的附加目录不包含：${outside}`);
     const prepared = await this.prepareAgent(
       {
         harness,
@@ -123,9 +123,10 @@ export class AgentService {
         model,
         reasoningEffort,
         permissions: input.permissions ?? {},
-        steerEnabled: creator.steerEnabled && adapter.descriptor.capabilities.steer,
+        steerEnabled:
+          input.steerEnabled ?? (creator.steerEnabled && adapter.descriptor.capabilities.steer),
         dangerFullAccess: input.dangerFullAccess ?? false,
-        workspacePaths,
+        workspacePaths: input.workspacePaths ?? [],
       },
       creatorId,
     );
@@ -139,7 +140,19 @@ export class AgentService {
     };
   }
 
-  /** Agents manage only the live Agents they created directly. */
+  /** Execution access follows live creation links. A deleted parent breaks the chain. */
+  executionTarget(creatorId: string, agentId: string) {
+    this.requireCreateAgents(this.scheduler.running(creatorId));
+    const target = this.scheduler.managed(agentId);
+    let current = target;
+    while (current.lifecycle !== 'deleted' && current.createdBy !== 'admin') {
+      if (current.createdBy === creatorId) return target;
+      current = this.store.agents.get(current.createdBy);
+    }
+    throw new HttpError(403, '请选择自己创建的成员或其下属');
+  }
+
+  /** Configuration and lifetime changes are reserved for the direct creator. */
   private managedChild(creatorId: string, agentId: string) {
     const creator = this.scheduler.running(creatorId);
     this.requireCreateAgents(creator);
@@ -148,14 +161,14 @@ export class AgentService {
       throw new HttpError(403, '只能管理自己直接创建的 Agent');
     return creator;
   }
-  async updateAgentFor(
-    creatorId: string,
-    agentId: string,
-    update: Pick<UpdateAgent, 'role' | 'instructions' | 'permissions'>,
-  ) {
-    const creator = this.managedChild(creatorId, agentId);
-    this.requirePermissionsWithin(creator, update.permissions);
-    return this.updateAgent(agentId, update);
+  async updateAgentFor(creatorId: string, agentId: string, update: UpdateAgent) {
+    const check = () => this.checkGrantedAccess(this.managedChild(creatorId, agentId), update);
+    check();
+    return this.updateAgent(agentId, update, check);
+  }
+  async newSessionFor(creatorId: string, agentId: string) {
+    this.managedChild(creatorId, agentId);
+    return this.newSession(agentId);
   }
   async deleteAgentFor(creatorId: string, agentId: string) {
     this.managedChild(creatorId, agentId);
@@ -224,7 +237,7 @@ export class AgentService {
       nativeHome: adapter.nativeHome,
     };
   }
-  async updateAgent(id: string, update: UpdateAgent) {
+  async updateAgent(id: string, update: UpdateAgent, authorize?: () => void) {
     let agent = this.scheduler.managed(id);
     const adapter = this.harnesses.get(agent.harness);
     this.validateSteer(adapter.descriptor.capabilities.steer, update.steerEnabled);
@@ -255,6 +268,7 @@ export class AgentService {
         }
       }
     }
+    authorize?.();
     if (update.workspacePaths !== undefined)
       update = { ...update, workspacePaths: normalizeWorkspacePaths(update.workspacePaths) };
     if (update.permissions !== undefined)

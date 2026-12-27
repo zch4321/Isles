@@ -13,6 +13,8 @@ import { toolContext } from './context.js';
 import { registerMessages } from './tools/messages.js';
 import { registerChannels } from './tools/channels.js';
 import { registerAgents } from './tools/agents.js';
+import { registerExecution } from './tools/execution.js';
+import { registerCapabilities } from './tools/capabilities.js';
 import { registerSources } from './tools/sources.js';
 
 const toolCallSchema = z.looseObject({
@@ -58,6 +60,8 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
       registerMessages(context);
       registerChannels(context);
       registerAgents(context);
+      registerCapabilities(context);
+      registerExecution(context);
       registerSources(context);
       const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
       // SDK 1.31's Node transport declares optional callback values differently

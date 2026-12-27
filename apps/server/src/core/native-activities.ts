@@ -33,6 +33,7 @@ export interface AgentHandle {
   startingTask?: boolean;
   workspacePaths?: string[];
   receiving?: boolean;
+  interrupting?: boolean;
   session?: HarnessSession;
   rootSessionId?: string;
   nativeSubagents?: boolean;

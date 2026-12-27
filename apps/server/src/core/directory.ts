@@ -12,6 +12,8 @@ export interface AgentContact {
   kind: 'agent';
   name: string;
   role: string;
+  instructions: string;
+  reasoningEffort: string;
   harness: string;
   model: string;
   createdBy: string;
@@ -51,6 +53,8 @@ export class Directory {
           kind: 'agent',
           name: agent.name,
           role: agent.role,
+          instructions: agent.instructions,
+          reasoningEffort: agent.reasoningEffort,
           harness: agent.harness,
           model: agent.model,
           createdBy: agent.createdBy,

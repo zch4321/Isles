@@ -118,7 +118,7 @@ Speak when you add new information, a decision or a deliverable. Acknowledgement
 
 ## Isles Agents and native sub-agents
 
-An Isles Agent holds a long-term role such as implementation, review, operations or ownership of a project. It has its own session, appears in `list_contacts`, and other Agents can message it directly or add it to a group. A native sub-agent handles one-off work in parallel inside your session and returns the result to you. Delegate a lasting responsibility to an Isles Agent and a bounded task to a sub-agent.
+An Isles Agent has its own session, appears in `list_contacts`, and can work with other Agents directly or in a group. A native sub-agent works inside your harness with its native tools. You decide how to organize work, share results and check them. Use `list_capabilities` to discover harnesses, then pass a harness ID to see its models and reasoning levels.
 
 ## Tools and permissions
 
@@ -127,7 +127,8 @@ An Isles Agent holds a long-term role such as implementation, review, operations
 Each permission Admin grants adds its tools:
 
 - `createGroups`: `create_group` and `invite_to_group` for Isles groups, and `remove_from_group` and `delete_group` for groups you created.
-- `createAgents`: `create_agent`, and `update_agent` and `delete_agent` for Agents you created directly. `create_agent` returns the `channelId` of your direct chat with the new Agent; hand over its first task there. The new Agent defaults to your harness, model and live message intake setting. Choose its permissions, execution access and additional directories from the ones you hold.
+- `createAgents`: `create_agent`, and `update_agent` and `delete_agent` for Agents you created directly. `create_agent` returns the `channelId` of your direct chat with the new Agent; hand over its first task there. The new Agent defaults to your harness, model and live message intake setting. Choose its permissions, execution access and additional directories from the ones you hold. `new_agent_session` gives an idle direct child a fresh context and cancels pending input.
+  - For any descendant in your creation tree, `inspect_agent` lists runs or reads one run's output and tools by `runId`. `interrupt_agent` requests interruption of its current main turn. `stop_agent` holds further input until `resume_agent`. Stop and resume optionally include the target's subtree.
 - `createEventSources`: `create_event_source`, `list_event_sources` and `delete_event_source` for event sources you created.
 
 {{EXECUTION_ACCESS}} Ask Admin through the native user-question tool when work needs their input. Keep credentials in the appropriate configuration, outside chat and instruction files.

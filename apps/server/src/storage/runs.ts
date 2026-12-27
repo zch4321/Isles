@@ -1,6 +1,6 @@
 import { messageKey } from '@isles/contracts';
 import type { MessageRef, Run, RunItem, RunStatus } from '@isles/contracts';
-import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { HttpError } from '../errors.js';
 import {
@@ -237,6 +237,65 @@ export class RunRepository extends Repository {
       .where(eq(runItems.runId, id))
       .all();
     return { ...run, inputs, items };
+  }
+
+  /** Read-only, bounded view for other Agents. Never acknowledge messages or expose question answers. */
+  inspect(
+    agentId: string,
+    query: { runId?: string | undefined; offset: number; limit: number; textOffset: number },
+  ) {
+    const { runId, offset, limit, textOffset } = query;
+    const rows = this.db
+      .select({
+        runId: runs.id,
+        sessionId: runs.threadId,
+        turnId: runs.turnId,
+        status: runs.status,
+        phase: runs.phase,
+        error: runs.error,
+        createdAt: runs.createdAt,
+        finishedAt: runs.finishedAt,
+      })
+      .from(runs)
+      .where(and(eq(runs.agentId, agentId), runId ? eq(runs.id, runId) : undefined))
+      .orderBy(desc(runs.createdAt), desc(runs.id))
+      .limit(runId ? 1 : limit + 1)
+      .offset(runId ? 0 : offset)
+      .all();
+    if (!runId)
+      return {
+        runs: rows.slice(0, limit),
+        nextOffset: rows.length > limit ? offset + limit : null,
+      };
+    const run = rows[0];
+    if (!run) throw new HttpError(404, '该成员没有这条执行记录');
+    const items = this.db
+      .select({
+        id: runItems.id,
+        type: runItems.type,
+        status: runItems.status,
+        text: runItems.text,
+      })
+      .from(runItems)
+      .where(and(eq(runItems.runId, runId), ne(runItems.type, 'reasoning')))
+      .orderBy(sql`rowid`)
+      .limit(limit + 1)
+      .offset(offset)
+      .all();
+    return {
+      run,
+      items: items.slice(0, limit).map((item, i) => {
+        const start = i === 0 ? textOffset : 0;
+        const end = start + 4096;
+        return {
+          ...item,
+          text: item.text.slice(start, end),
+          offset: offset + i,
+          nextTextOffset: item.text.length > end ? end : null,
+        };
+      }),
+      nextOffset: items.length > limit ? offset + limit : null,
+    };
   }
 
   /** Complete snapshots share one transaction and one execution notification. */

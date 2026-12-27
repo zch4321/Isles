@@ -187,7 +187,7 @@ export class AgentScheduler {
   kick(id: string) {
     if (this.closing || !this.baseUrl || !this.runnable(id)) return;
     const handle = this.handle(id);
-    if (handle.receiving) return;
+    if (handle.receiving || handle.interrupting) return;
     if (handle.active) {
       this.delivery.kickSteer(id, handle, handle.active);
       return;
@@ -382,6 +382,38 @@ export class AgentScheduler {
   answer(id: string, questionId: string, value: QuestionAnswer) {
     this.activities.answer(this.handles.get(id), id, questionId, value);
   }
+  /** Request cancellation of the current main turn. Only a native event settles it. */
+  async interrupt(id: string, expectedRunId?: string) {
+    const agent = this.running(id);
+    const handle = this.handle(id);
+    const active = handle.active;
+    const session = handle.session;
+    if (!session || !active?.turnId || active.finished || active.run.threadId !== agent.threadId)
+      throw new HttpError(409, '当前没有可中断的主回合，请查看执行记录');
+    if (expectedRunId && expectedRunId !== active.run.id)
+      throw new HttpError(409, '执行已切换，请核对当前回合');
+    if (handle.interrupting) throw new HttpError(409, '正在中断当前回合');
+    if (!this.harnesses.get(agent.harness).descriptor.capabilities.interrupt)
+      throw new HttpError(409, '当前 Harness 仅支持停止整个 Agent');
+    handle.interrupting = true;
+    active.steerRejected = true;
+    // Some adapters retire their input queue on interrupt. Rebind the same session at idle.
+    handle.refresh = true;
+    try {
+      await session.interrupt(active.run.threadId, active.turnId);
+      return {
+        agentId: id,
+        runId: active.run.id,
+        status: this.store.runs.get(active.run.id).status,
+      };
+    } catch (error) {
+      throw new HttpError(502, this.workspace.redactor.text(error));
+    } finally {
+      delete handle.interrupting;
+      this.kick(id);
+    }
+  }
+
   async stop(id: string) {
     this.managed(id);
     const handle = this.handle(id);
@@ -471,6 +503,7 @@ export class AgentScheduler {
     if (
       handle.task ||
       handle.startingTask ||
+      handle.interrupting ||
       handle.steerTask ||
       handle.submitting ||
       handle.receiving ||
