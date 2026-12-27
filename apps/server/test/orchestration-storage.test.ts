@@ -179,6 +179,36 @@ describe('Agent presence and contacts', () => {
   });
 });
 
+describe('creation tree', () => {
+  it('walks live branches once, preserving the creator and each private channel', () => {
+    const { store, create } = fixture();
+    const root = create('Lead');
+    const child = (name: string, createdBy: string) =>
+      store.agents.create({
+        name,
+        createdBy,
+        harness: 'codex',
+        model: 'test-model',
+        reasoningEffort: 'high',
+        nativeHome: 'test',
+      });
+    const a = child('A', root.id);
+    const b = child('B', root.id);
+    const grandchild = child('C', a.id);
+    create('Outside');
+    expect(store.agents.subtree(root.id)).toEqual([root, a, b, grandchild]);
+    store.agents.update(root.id, { name: 'Coordinator' });
+    expect(store.agents.children(root.id).map((member) => member.creatorName)).toEqual([
+      'Coordinator',
+      'Coordinator',
+    ]);
+    store.agents.delete(a.id);
+    expect(store.agents.subtree(root.id).map((agent) => agent.id)).toEqual([root.id, b.id]);
+    expect(() => store.agents.subtree(a.id)).toThrow('已删除');
+    expect(store.agents.get(grandchild.id).channelId).toBe(grandchild.channelId);
+  });
+});
+
 describe('Agent direct chats', () => {
   it('creates one chat per Agent pair and keeps it apart from the chat with Admin', () => {
     const { store, create } = fixture();

@@ -5,7 +5,7 @@ import type {
   AgentPermissionsInput,
   ContextUsage,
 } from '@isles/contracts';
-import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { HttpError } from '../errors.js';
@@ -85,22 +85,30 @@ export interface NewAgent {
 }
 
 export class AgentRepository extends Repository {
-  get(id: string): AgentRecord {
-    const agent = this.db.select().from(agents).where(eq(agents.id, id)).get();
-    const channel = this.db
-      .select()
-      .from(channels)
-      .where(
-        and(eq(channels.agentId, id), eq(channels.kind, 'direct'), isNull(channels.peerAgentId)),
+  private recordsQuery() {
+    return this.db
+      .select({
+        ...getTableColumns(agents),
+        channelId: channels.id,
+        creatorName: participants.displayName,
+      })
+      .from(agents)
+      .innerJoin(
+        channels,
+        and(
+          eq(channels.agentId, agents.id),
+          eq(channels.platform, 'isles'),
+          eq(channels.kind, 'direct'),
+          isNull(channels.peerAgentId),
+        ),
       )
-      .get();
-    if (!agent || !channel) throw new HttpError(404, 'Agent 不存在');
-    const creator = this.db
-      .select({ name: participants.displayName })
-      .from(participants)
-      .where(eq(participants.id, agent.createdBy))
-      .get();
-    return { ...agent, channelId: channel.id, creatorName: creator?.name ?? 'Admin' };
+      .innerJoin(participants, eq(participants.id, agents.createdBy));
+  }
+
+  get(id: string): AgentRecord {
+    const agent = this.recordsQuery().where(eq(agents.id, id)).get();
+    if (!agent) throw new HttpError(404, 'Agent 不存在');
+    return agent;
   }
 
   public(id: string): Agent {
@@ -193,14 +201,16 @@ export class AgentRepository extends Repository {
   }
 
   /** Existing Agents in creation order, without UI projections. */
-  records(): AgentRecord[] {
-    return this.db
-      .select({ id: agents.id })
-      .from(agents)
-      .where(ne(agents.lifecycle, 'deleted'))
-      .orderBy(asc(agents.createdAt))
-      .all()
-      .map((r) => this.get(r.id));
+  records(creatorId?: string): AgentRecord[] {
+    return this.recordsQuery()
+      .where(
+        and(
+          ne(agents.lifecycle, 'deleted'),
+          creatorId === undefined ? undefined : eq(agents.createdBy, creatorId),
+        ),
+      )
+      .orderBy(asc(agents.createdAt), sql`${agents}.rowid`)
+      .all();
   }
 
   list(includeDeleted = false): Agent[] {
@@ -321,14 +331,22 @@ export class AgentRepository extends Repository {
 
   /** Agents created directly by this Agent, excluding deleted ones. */
   children(id: string): AgentRecord[] {
-    return this.records().filter((agent) => agent.createdBy === id);
+    return this.records(id);
   }
 
   /** The Agent followed by every existing descendant, parents before children. */
   subtree(id: string): AgentRecord[] {
-    const result = [this.get(id)];
+    const root = this.get(id);
+    if (root.lifecycle === 'deleted') throw new HttpError(410, 'Agent 已删除，历史仅供查看');
+    const children = new Map<string, AgentRecord[]>();
+    for (const agent of this.records()) {
+      const siblings = children.get(agent.createdBy);
+      if (siblings) siblings.push(agent);
+      else children.set(agent.createdBy, [agent]);
+    }
+    const result = [root];
     for (let index = 0; index < result.length; index++)
-      result.push(...this.children(result[index]!.id));
+      result.push(...(children.get(result[index]!.id) ?? []));
     return result;
   }
 
