@@ -151,3 +151,74 @@ describe('run input admission', () => {
     });
   });
 });
+
+describe('turn-end delivery across sessions', () => {
+  it('notifies on the real continuation after restart, with exactly one message for each sender and reference', async () => {
+    const f = await fixture();
+    const owner = f.store.agents.create({
+      name: 'Caller',
+      harness: 'codex',
+      model: 'test-model',
+      reasoningEffort: 'high',
+      nativeHome: 'test-native-home',
+    });
+    const inbox = f.store.channels.selfChannelId(owner.id);
+    const channel = f.store.channels.ensureAgentDirect(owner.id, f.agent.id);
+    const send = () =>
+      f.store.messages.save(
+        channel.id,
+        { type: 'agent', id: owner.id },
+        { body: 'reply', clientId: randomUUID(), sourceMeta: { notifyOnIdle: true } },
+      );
+    send();
+    const original = f.store.runs.start(f.agent.id, 'native-thread')!.run;
+    f.store.runs.accept(original.id, 'turn-one');
+    const queued = send();
+    const batch = f.store.steers.claim(f.agent.id, original.id, 'turn-one')!;
+    f.store.runs.finish(original.id, 'completed', 'unknown');
+    expect(f.store.messages.list(inbox)).toHaveLength(1);
+    const next = f.store.runs.observe(f.agent.id, 'native-thread', 'continuation');
+    f.store.runs.finish(next.id, 'failed', 'unknown');
+    f.reopen();
+    expect(f.store.inputs.hasPendingMessages(owner.id)).toBe(true);
+    f.store.steers.accept(batch.id, 'continuation', next.id);
+    f.store.steers.accept(batch.id, 'continuation', next.id);
+    f.store.runs.finish(next.id, 'failed', 'unknown');
+    expect(f.store.messages.list(inbox)).toMatchObject([
+      { sourceMeta: { turnEnd: { runId: original.id, status: 'completed' } } },
+      { sourceMeta: { turnEnd: { runId: next.id, seq: queued.seq, status: 'failed' } } },
+    ]);
+  });
+  it('holds an uncertain run until resolution, respecting the sender’s paused personal channel', async () => {
+    const f = await fixture();
+    const sender = f.store.agents.create({
+      name: 'Caller',
+      harness: 'codex',
+      model: 'test-model',
+      reasoningEffort: 'high',
+      nativeHome: 'test-native-home',
+    });
+    const inbox = f.store.channels.selfChannelId(sender.id);
+    const channel = f.store.channels.ensureAgentDirect(sender.id, f.agent.id);
+    f.store.messages.save(
+      channel.id,
+      { type: 'agent', id: sender.id },
+      { body: 'read', clientId: randomUUID(), sourceMeta: { notifyOnIdle: true } },
+    );
+    const run = f.store.runs.start(f.agent.id, 'native-thread')!.run;
+    f.store.runs.accept(run.id, 'consumed');
+    f.store.channels.update(inbox, { paused: true });
+    f.reopen();
+    f.store.runs.recoverOnBoot();
+    const notices = () =>
+      f.store.messages.list(inbox).filter((message) => message.sourceMeta?.turnEnd);
+    expect(notices()).toHaveLength(0);
+    f.store.runs.resolve(f.agent.id, run.id);
+    expect(notices()).toMatchObject([
+      { sourceMeta: { turnEnd: { runId: run.id, status: 'interrupted' } } },
+    ]);
+    expect(f.store.inputs.hasPendingMessages(sender.id)).toBe(false);
+    f.store.channels.update(inbox, { paused: false });
+    expect(f.store.inputs.hasPendingMessages(sender.id)).toBe(true);
+  });
+});

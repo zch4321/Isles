@@ -10,7 +10,16 @@ import {
   initialRunDeliveries,
 } from './delivery-sql.js';
 import { Repository, now } from './repository.js';
-import { agents, deliveries, messages, questions, runItems, runs, steerBatches } from './schema.js';
+import {
+  agents,
+  deliveries,
+  messages,
+  questions,
+  runItems,
+  runs,
+  steerBatches,
+  SYSTEM_ID,
+} from './schema.js';
 import type { ClaimedChannel } from './inputs.js';
 
 export class RunRepository extends Repository {
@@ -106,6 +115,7 @@ export class RunRepository extends Repository {
         .returning(deliveryAddress)
         .all();
       this.store.deliveries.events(accepted, 'seen', { runId, mode: 'accepted' });
+      if (run.finishedAt) this.notifySenders(runId);
       this.store.event('run', { agentId: run.agentId }, { runId });
     });
   }
@@ -157,7 +167,65 @@ export class RunRepository extends Repository {
       this.store.questions.expirePending(eq(questions.runId, runId));
       this.store.event('run', { agentId: run.agentId }, { runId, status });
       this.store.deliveries.events(finished, delivery, { runId });
+      this.notifySenders(runId);
     });
+  }
+
+  /** Join the actual receipt with the terminal run in whichever order they arrive.
+   * The notice and the terminal event commit together. Each recipient can wake the
+   * sender once, even if a later steer receipt rechecks the same run. */
+  notifySenders(runId: string) {
+    const run = this.db
+      .select({ status: runs.status, agentId: runs.agentId })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .get();
+    if (!run || run.status === 'active' || run.status === 'unknown') return;
+    const requested = this.db
+      .select({ channelId: messages.channelId, seq: messages.seq, senderId: messages.senderId })
+      .from(deliveries)
+      .innerJoin(messages, deliveryMessageJoin)
+      .innerJoin(agents, eq(agents.id, messages.senderId))
+      .where(
+        and(
+          eq(deliveries.runId, runId),
+          eq(deliveries.agentId, run.agentId),
+          eq(deliveries.status, 'seen'),
+          ne(agents.lifecycle, 'deleted'),
+          sql`json_extract(${messages.sourceMeta}, '$.notifyOnIdle') = 1`,
+        ),
+      )
+      .all();
+    if (!requested.length) return;
+    const member = this.store.agents.get(run.agentId);
+    const label = { completed: '已结束', failed: '执行失败', interrupted: '已中断' }[run.status];
+    for (const { channelId, seq, senderId } of requested) {
+      const self = this.store.channels.selfChannelId(senderId);
+      const clientId = `turn-end:${member.id}:${channelId}:${seq}`;
+      const notified = this.db
+        .select({ seq: messages.seq })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.channelId, self),
+            eq(messages.senderId, SYSTEM_ID),
+            eq(messages.clientId, clientId),
+          ),
+        )
+        .get();
+      if (notified) continue;
+      const turnEnd = { channelId, seq, agentId: member.id, runId, status: run.status };
+      this.store.messages.insert(
+        self,
+        SYSTEM_ID,
+        {
+          clientId,
+          sourceMeta: { turnEnd },
+          body: `${JSON.stringify(member.name)} 处理消息 #${seq} 的回合${label}。`,
+        },
+        [senderId],
+      );
+    }
   }
 
   /** Admin confirmation that an unknown run has ended. */
@@ -171,6 +239,7 @@ export class RunRepository extends Repository {
         .get();
       if (!resolved) throw new HttpError(409, '请选择待核对的执行');
       this.store.event('run', { agentId }, { runId, status: 'interrupted' });
+      this.notifySenders(runId);
     });
   }
 

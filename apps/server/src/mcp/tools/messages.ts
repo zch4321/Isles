@@ -76,14 +76,21 @@ export function registerMessages({
             'Participant IDs of channel members from list_channels, including admin or system when listed.',
           ),
         clientId: z.string().min(1).max(120).optional(),
+        notifyOnIdle: z
+          .boolean()
+          .default(false)
+          .describe(
+            'Wake me in self when each recipient Agent finishes the turn that consumed this message. The notice identifies that run and the original message.',
+          ),
       },
       annotations: { destructiveHint: false, openWorldHint: true },
     },
-    async ({ channelId, body, imagePaths, replyTo, mentions, clientId }) => {
+    async ({ channelId, body, imagePaths, replyTo, mentions, clientId, notifyOnIdle }) => {
       if (!body && !imagePaths.length) throw new HttpError(400, '请输入文字或添加图片');
       const input = {
         body,
         clientId: clientId ?? randomUUID(),
+        ...(notifyOnIdle && { sourceMeta: { notifyOnIdle: true as const } }),
         replyTo,
         mentions,
       };

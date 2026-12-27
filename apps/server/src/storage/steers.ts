@@ -146,6 +146,7 @@ export class SteerRepository extends Repository {
         id: accepted.id,
         turnId: acceptedTurnId,
       });
+      if (accepted.finishedAt) this.store.runs.notifySenders(accepted.id);
       if (accepted.id !== original.id) {
         this.store.event('run', { agentId: batch.agentId }, { runId: original.id });
         this.store.event('run', { agentId: batch.agentId }, { runId: accepted.id });

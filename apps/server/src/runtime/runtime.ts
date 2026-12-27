@@ -171,7 +171,7 @@ export class Runtime {
     agentId: string,
     prepare: () => Promise<{ input: ClaimedChannel[]; value: T }>,
   ): Promise<T> {
-    return this.scheduler.withInbox(agentId, async (checkCurrent) => {
+    return this.scheduler.withInbox(agentId, async (checkCurrent, runId) => {
       const page = await prepare();
       checkCurrent();
       for (const entry of page.input)
@@ -183,6 +183,7 @@ export class Runtime {
       this.store.deliveries.markReceived(
         agentId,
         page.input.flatMap((entry) => entry.messages),
+        runId,
       );
       return page.value;
     });

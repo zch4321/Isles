@@ -62,7 +62,7 @@ export class DeliveryRepository extends Repository {
   }
 
   /** Record only the messages actually returned, without changing existing run outcomes. */
-  private recordReceipt(agentId: string, refs: MessageRef[]) {
+  private recordReceipt(agentId: string, refs: MessageRef[], runId?: string) {
     refs = refs.filter(
       (ref) =>
         !this.store.channels.deletedAt(ref.channelId) &&
@@ -71,7 +71,15 @@ export class DeliveryRepository extends Repository {
     if (!refs.length) return;
     const updated = this.db
       .update(deliveries)
-      .set({ status: 'seen', mode: 'mcp', reason: null, updatedAt: now() })
+      .set({
+        status: 'seen',
+        mode: 'mcp',
+        reason: null,
+        runId: runId ?? null,
+        steerId: null,
+        turnId: null,
+        updatedAt: now(),
+      })
       .where(
         and(
           eq(deliveries.agentId, agentId),
@@ -81,11 +89,12 @@ export class DeliveryRepository extends Repository {
       )
       .returning(deliveryAddress)
       .all();
-    this.events(updated, 'seen', { mode: 'mcp' });
+    this.events(updated, 'seen', { mode: 'mcp', ...(runId && { runId }) });
+    if (updated.length && runId) this.store.runs.notifySenders(runId);
   }
 
-  markReceived(agentId: string, refs: MessageRef[]) {
-    this.store.change(() => this.recordReceipt(agentId, refs));
+  markReceived(agentId: string, refs: MessageRef[], runId?: string) {
+    this.store.change(() => this.recordReceipt(agentId, refs, runId));
   }
 
   /** Pull pending messages into the current native turn. */

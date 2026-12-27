@@ -151,15 +151,20 @@ export class AgentScheduler {
     };
   }
 
-  withInbox<T>(agentId: string, read: (checkCurrent: () => void) => Promise<T>): Promise<T> {
+  withInbox<T>(
+    agentId: string,
+    read: (checkCurrent: () => void, runId?: string) => Promise<T>,
+  ): Promise<T> {
     const checkCurrent = this.controlGuard(agentId, 'Agent 的运行状态已更新，请重新读取消息');
     const handle = this.handle(agentId);
+    // Capture at admission. Image loading can outlast the turn that requested the page.
+    const reader = handle.active ?? handle.submitting?.active;
     // Reserve admission for the whole queued MCP read sequence, including between pages.
     handle.receiving = true;
     const previous = this.inboxTasks.get(agentId) ?? Promise.resolve();
     const operation = previous.then(() => {
       checkCurrent();
-      return read(checkCurrent);
+      return read(checkCurrent, reader?.run.id);
     });
     const settled = operation.then(
       () => undefined,

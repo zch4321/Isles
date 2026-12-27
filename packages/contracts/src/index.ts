@@ -350,8 +350,16 @@ export const readSummarySchema = z.object({
   total: z.number().int().nonnegative(),
   needsAttention: z.number().int().nonnegative(),
 });
-/** Header fields of messages written by a timer or event source. */
+/** Source information written by Isles for triggers and execution notifications. */
 export const sourceMetaSchema = z.object({
+  notifyOnIdle: z.literal(true).optional(),
+  turnEnd: messageRefSchema
+    .extend({
+      agentId: z.uuid(),
+      runId: z.uuid(),
+      status: runStatusSchema.exclude(['active', 'unknown']),
+    })
+    .optional(),
   scheduledAt: z.string().optional(),
   missed: z.number().int().positive().optional(),
   /** Event kind from the sender's headers, such as pull_request. */

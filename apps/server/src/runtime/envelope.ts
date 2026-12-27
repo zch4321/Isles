@@ -125,6 +125,16 @@ export function formatChannelMessages(
         ? senderKind
         : `${senderKind}:${labels.participant(senderId)}`;
     const fields = [`channel: ${label}`, `seq: ${message.seq}`, `from: ${sender}`];
+    const end = message.sourceMeta?.turnEnd;
+    if (end)
+      fields.push(
+        'type: "turn_end"',
+        `agent_id: ${quote(end.agentId)}`,
+        `source_channel: ${quote(end.channelId)}`,
+        `source_seq: ${end.seq}`,
+        `run_id: ${quote(end.runId)}`,
+        `status: ${quote(end.status)}`,
+      );
     if (message.sourceMeta?.scheduledAt)
       fields.push(`scheduled_at: ${quote(message.sourceMeta.scheduledAt)}`);
     if (message.sourceMeta?.missed) fields.push(`missed: ${message.sourceMeta.missed}`);

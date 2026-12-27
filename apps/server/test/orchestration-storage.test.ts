@@ -155,6 +155,8 @@ describe('Agent presence and contacts', () => {
       kind: 'agent',
       name: 'Alice',
       role: '项目协调',
+      instructions: '',
+      reasoningEffort: 'high',
       harness: 'codex',
       model: 'test-model',
       createdBy: 'admin',

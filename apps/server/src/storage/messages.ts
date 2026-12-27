@@ -234,6 +234,7 @@ export class MessageRepository extends Repository {
       if (existing) {
         if (
           existing.body !== input.body ||
+          existing.sourceMeta?.notifyOnIdle !== input.sourceMeta?.notifyOnIdle ||
           existing.replyTo !== (input.replyTo ?? null) ||
           JSON.stringify(existing.mentions) !== JSON.stringify(mentions) ||
           JSON.stringify(existing.imageIds) !== JSON.stringify(imageIds)

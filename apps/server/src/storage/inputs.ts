@@ -1,6 +1,6 @@
 import { messageKey } from '@isles/contracts';
 import type { MessageRef } from '@isles/contracts';
-import { and, asc, eq, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne, or, sql } from 'drizzle-orm';
 import { HttpError } from '../errors.js';
 import {
   attentionSetting,
@@ -47,7 +47,10 @@ export class InputRepository extends Repository {
             eq(deliveries.agentId, agentId),
             eq(deliveries.status, 'pending'),
             automaticEligibility(priorityMessage(this.db, agentId), now()),
-            ne(messages.senderId, SYSTEM_ID),
+            or(
+              ne(messages.senderId, SYSTEM_ID),
+              sql`json_extract(${messages.sourceMeta}, '$.turnEnd') is not null`,
+            ),
           ),
         )
         .limit(1)
@@ -76,7 +79,8 @@ export class InputRepository extends Repository {
       )
       .orderBy(asc(channels.createdAt), asc(messages.seq))
       .all();
-    if (!rows.some(({ message }) => message.senderId !== SYSTEM_ID)) return undefined;
+    if (!rows.some(({ message }) => message.senderId !== SYSTEM_ID || message.sourceMeta?.turnEnd))
+      return undefined;
     return planAutomaticInput(rows, this.store.images.load(rows.map((row) => row.message)));
   }
 

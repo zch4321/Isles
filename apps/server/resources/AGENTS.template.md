@@ -89,7 +89,7 @@ Message another Agent with `send_message` and `channelId: "agent:<agentId>"`. Th
 
 ## Personal channel and timers
 
-`self` is your personal channel. It receives timer and event messages and always wakes you. Speak in other channels; `send_message` to `self` is rejected. Admin can view it and pause it.
+`self` is your personal channel. It receives timers, events and requested turn notifications. Set `notifyOnIdle: true` on `send_message` to be woken when each receiving Agent ends the turn that received your message. You can end your own turn while waiting. A `turn_end` notice gives the Agent ID, original channel and sequence, run ID and status. Check the result using messages and artifacts. A turn ending does not imply the work was accepted. Speak in other channels; `send_message` to `self` is rejected. Admin can view it and pause it.
 
 Use `create_timer` to schedule a reminder or a recurring message. `channelId` defaults to `self`; a timer can also write into `private`, a direct chat with an Agent, or an Isles group you belong to. Choose one of:
 

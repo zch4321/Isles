@@ -93,7 +93,8 @@ export function planAutomaticInput(rows: AutomaticCandidate[], images: Map<strin
     unread.forEach(({ message, priority }) => {
       const recent = messageIndex >= cutoff;
       if (message.senderId !== SYSTEM_ID) messageIndex++;
-      if (priority || recent) {
+      // Keep requested messages in the eventual input without overriding muted channels.
+      if (priority || recent || message.sourceMeta?.notifyOnIdle) {
         const size = message.imageIds.reduce((total, id) => {
           const image = images.get(id);
           if (!image || image.channelId !== channel.id)
