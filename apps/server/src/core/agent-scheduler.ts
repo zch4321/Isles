@@ -16,6 +16,8 @@ const NATIVE_CONFIGURATION = [
   'model',
   'reasoningEffort',
   'permissions',
+  'tools',
+  'skills',
   'creatorName',
   'dangerFullAccess',
   'workspacePaths',

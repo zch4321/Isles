@@ -63,6 +63,8 @@ async function fixture(dangerFullAccess = false, externalWorkspaces = false) {
     instructions: '',
     createdBy: 'admin',
     creatorName: 'Admin',
+    tools: [],
+    skills: [],
     permissions: { createGroups: false, createAgents: false, createEventSources: false },
     dangerFullAccess,
     steerEnabled: false,

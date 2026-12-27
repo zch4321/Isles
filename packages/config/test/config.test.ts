@@ -34,6 +34,8 @@ describe('ConfigManager startup configuration', () => {
     const manager = create();
     expect(manager.current).toEqual({
       configFilePath,
+      mcpServers: {},
+      skills: {},
       host: '127.0.0.1',
       port: 4310,
       webPort: 5173,
@@ -731,5 +733,43 @@ port = 5600
     await expect(manager.configureCliBinary('codex', binaryPath)).resolves.toMatchObject({
       binaryPath,
     });
+  });
+});
+
+describe('operator-managed MCP services and skills', () => {
+  it('resolves paths from the config, preserves command names and opaque credential references on save', async () => {
+    const { create, configFilePath } = fixture(`[mcp_servers.local]
+command = "./tools/bridge"
+cwd = "./tools"
+args = ["start"]
+env = { SERVER_KEY = "\${MY_KEY}" }
+enabled_tools = ["open"]
+[mcp_servers.remote]
+url = "https://example.org/mcp"
+headers = { Authorization = "Bearer secret" }
+[skills.notes]
+path = "skills/notes"
+description = "Check notes"
+`);
+    const manager = create();
+    const base = dirname(configFilePath);
+    expect(manager.current.mcpServers.local).toMatchObject({
+      command: join(base, 'tools/bridge'),
+      cwd: join(base, 'tools'),
+      enabled_tools: ['open'],
+    });
+    expect(manager.current.skills.notes?.path).toBe(join(base, 'skills/notes'));
+    await manager.configureSharedWorkspaces([]);
+    expect(create().current.mcpServers).toEqual(manager.current.mcpServers);
+    expect(readFileSync(configFilePath, 'utf8')).toContain('${MY_KEY}');
+  });
+  it.each([
+    '[mcp_servers.browser]\ncommand="echo"',
+    '[mcp_servers.local]\ncommand="foo"\nurl="http://example.org"',
+    '[mcp_servers.local]\nurl="file:///tmp/mcp"',
+    '[mcp_servers.local]\ncommand="foo"\nenabled_tools=[]',
+    '[skills.empty]\npath=""',
+  ])('rejects invalid catalog entries: %s', (value) => {
+    expect(() => fixture(value).create()).toThrow(ConfigurationError);
   });
 });

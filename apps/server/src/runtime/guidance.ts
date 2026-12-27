@@ -34,6 +34,8 @@ export async function prepareGuidance(
     | 'creatorName'
     | 'workspace'
     | 'workspacePaths'
+    | 'tools'
+    | 'skills'
     | 'dangerFullAccess'
   >,
   sharedDir: string,
@@ -43,6 +45,8 @@ export async function prepareGuidance(
     AGENT_NAME: quote(agent.name),
     ROLE_SECTION: roleSection(agent),
     WORKSPACE: quote(agent.workspace),
+    TOOLS: agent.tools.map(quote).join(', ') || 'none',
+    SKILLS: agent.skills.map(quote).join(', ') || 'none',
     SHARED_DIR: quote(sharedDir),
     ADDITIONAL_WORKSPACES: agent.workspacePaths.length
       ? agent.workspacePaths.map((path) => `- ${quote(path)}`).join('\n')

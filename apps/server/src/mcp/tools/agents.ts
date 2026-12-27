@@ -6,6 +6,7 @@ import {
   harnessIdSchema,
   workspacePathsSchema,
   updateAgentSchema,
+  capabilityIdsSchema,
 } from '@isles/contracts';
 import { type ToolContext, result } from '../context.js';
 
@@ -32,6 +33,12 @@ export function registerAgents({ server, runtime, store, agent, id }: ToolContex
             .optional()
             .describe('Detailed role instructions written into its AGENTS.md.'),
           harness: harnessIdSchema.optional(),
+          tools: capabilityIdsSchema
+            .optional()
+            .describe(
+              'Tool IDs from list_capabilities, including browser and external MCP server IDs.',
+            ),
+          skills: capabilityIdsSchema.optional().describe('Skill IDs from list_capabilities.'),
           model: z.string().min(1).max(120).optional(),
           reasoningEffort: z.string().min(1).max(24).optional(),
           permissions: agentPermissionsInputSchema
@@ -81,6 +88,8 @@ export function registerAgents({ server, runtime, store, agent, id }: ToolContex
           role: updated.role,
           instructions: updated.instructions,
           permissions: updated.permissions,
+          tools: updated.tools,
+          skills: updated.skills,
         });
       },
     );

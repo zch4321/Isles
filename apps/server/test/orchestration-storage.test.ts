@@ -157,6 +157,8 @@ describe('Agent presence and contacts', () => {
       role: '项目协调',
       instructions: '',
       reasoningEffort: 'high',
+      tools: [],
+      skills: [],
       harness: 'codex',
       model: 'test-model',
       createdBy: 'admin',

@@ -191,6 +191,21 @@ export const workspaceSettingsSchema = workspaceSettingsUpdateSchema.extend({
 });
 export const agentRoleSchema = z.string().trim().max(80);
 export const agentInstructionsSchema = z.string().max(8000);
+export const capabilityIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
+export const capabilityIdsSchema = z
+  .array(capabilityIdSchema)
+  .max(128)
+  .refine((ids) => new Set(ids).size === ids.length, '请选择不同的能力');
+const capabilityInfoSchema = z.object({
+  id: capabilityIdSchema,
+  description: z.string(),
+  kind: z.enum(['browser', 'mcp', 'skill']),
+});
+export const capabilityCatalogSchema = z.object({
+  tools: z.array(capabilityInfoSchema),
+  skills: z.array(capabilityInfoSchema),
+});
+export type CapabilityCatalog = z.infer<typeof capabilityCatalogSchema>;
 export const agentPresenceSchema = z.enum([
   'idle',
   'busy',
@@ -216,6 +231,8 @@ export const createAgentSchema = z
     model: z.string().min(1).max(120),
     reasoningEffort: z.string().min(1).max(24),
     permissions: agentPermissionsInputSchema.default({}),
+    tools: capabilityIdsSchema.default([]),
+    skills: capabilityIdsSchema.default([]),
     steerEnabled: z.boolean().default(false),
     dangerFullAccess: z.boolean().default(false),
     workspacePaths: workspacePathsSchema.default([]),
@@ -232,6 +249,8 @@ export const updateAgentSchema = z
     model: z.string().trim().min(1).max(120).optional(),
     reasoningEffort: z.string().trim().min(1).max(24).optional(),
     permissions: agentPermissionsInputSchema.optional(),
+    tools: capabilityIdsSchema.optional(),
+    skills: capabilityIdsSchema.optional(),
     steerEnabled: z.boolean().optional(),
     dangerFullAccess: z.boolean().optional(),
     workspacePaths: workspacePathsSchema.optional(),
@@ -319,6 +338,8 @@ export const agentSchema = z.object({
   workspacePaths: workspacePathsSchema,
   threadId: z.string().nullable(),
   permissions: agentPermissionsSchema,
+  tools: capabilityIdsSchema,
+  skills: capabilityIdsSchema,
   steerEnabled: z.boolean(),
   dangerFullAccess: z.boolean(),
   lifecycle: agentLifecycleSchema,

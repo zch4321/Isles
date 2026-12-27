@@ -1,4 +1,5 @@
-import { harnessIdSchema } from '@isles/contracts';
+import { z } from 'zod';
+import { harnessIdSchema, capabilityIdSchema } from '@isles/contracts';
 import { type ToolContext, result } from '../context.js';
 
 export function registerCapabilities({ server, runtime, id }: ToolContext) {
@@ -6,7 +7,7 @@ export function registerCapabilities({ server, runtime, id }: ToolContext) {
     'list_capabilities',
     {
       description:
-        'Discover registered harnesses, availability and native capabilities. Pass a harness ID to include its selectable models, defaults and reasoning levels.',
+        'Discover your tools, MCP servers, skills, registered harnesses, availability and native capabilities. Pass a harness ID to include its selectable models, defaults and reasoning levels.',
       inputSchema: { harness: harnessIdSchema.optional() },
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -37,7 +38,22 @@ export function registerCapabilities({ server, runtime, id }: ToolContext) {
         }),
       );
       current();
-      return result({ harnesses });
+      return result({ harnesses, ...runtime.tools.list(runtime.scheduler.running(id)) });
     },
   );
+  if (runtime.tools.list(runtime.store.agents.get(id)).skills.length) {
+    server.registerTool(
+      'read_skill',
+      {
+        description:
+          'Load an enabled SKILL.md or one of its referenced text resources. Use relative paths inside the skill directory.',
+        inputSchema: {
+          skill: capabilityIdSchema,
+          resource: z.string().min(1).max(1024).optional(),
+        },
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      async ({ skill, resource }) => result(await runtime.tools.readSkill(id, skill, resource)),
+    );
+  }
 }

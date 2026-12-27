@@ -496,6 +496,15 @@ watch(
     </section>
     <section v-if="agent.lifecycle !== 'deleted'" class="border-b border-line p-4">
       <h3 class="text-[13px] font-semibold">执行与协作</h3>
+      <div class="mt-3 grid gap-1 text-xs leading-5 break-words" aria-label="成员工具和技能">
+        <p>
+          <span class="text-ink-3">工具 · </span
+          >{{
+            agent.tools.map((id) => (id === 'browser' ? '独立浏览器' : id)).join('、') || '未选择'
+          }}
+        </p>
+        <p><span class="text-ink-3">技能 · </span>{{ agent.skills.join('、') || '未选择' }}</p>
+      </div>
       <ExecutionAccessSetting
         :id="`full-access-${agent.id}`"
         v-model="dangerFullAccess"

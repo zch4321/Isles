@@ -66,6 +66,8 @@ it.skipIf(!carrier && !existsSync(electron))(
         instructions: '',
         createdBy: 'admin',
         creatorName: 'Admin',
+        tools: [],
+        skills: [],
         permissions: { createGroups: false, createAgents: false, createEventSources: false },
         steerEnabled: false,
         dangerFullAccess: false,

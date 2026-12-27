@@ -33,6 +33,8 @@ CREATE TABLE `agents` (
 	`name` text NOT NULL,
 	`role` text DEFAULT '' NOT NULL,
 	`instructions` text DEFAULT '' NOT NULL,
+	`tools` text DEFAULT '[]' NOT NULL,
+	`skills` text DEFAULT '[]' NOT NULL,
 	`created_by` text DEFAULT 'admin' NOT NULL,
 	`harness` text NOT NULL,
 	`model` text NOT NULL,

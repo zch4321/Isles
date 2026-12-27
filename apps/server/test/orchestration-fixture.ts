@@ -4,7 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { randomUUID } from 'node:crypto';
-import { mkdtempDisposable, readFile } from 'node:fs/promises';
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect } from 'vitest';
@@ -51,9 +51,10 @@ function text(result: Record<string, unknown>) {
     .join('\n');
 }
 
-export async function fixture(options: { clock?: TimerClock } = {}) {
+export async function fixture(options: { clock?: TimerClock; config?: string } = {}) {
   const temp = await mkdtempDisposable(join(tmpdir(), 'isles-orchestration-app-'));
   cleanups.push(() => temp.remove());
+  if (options.config) await writeFile(join(temp.path, 'config.toml'), options.config);
   const harness = new MockHarness();
   // Native start-up of a named Agent waits until released, or fails when told to.
   const held = new Map<string, Promise<void>>();

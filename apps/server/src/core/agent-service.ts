@@ -24,6 +24,7 @@ import {
 } from '../storage/store.js';
 import type { AccountService } from './account-service.js';
 import type { AgentScheduler } from './agent-scheduler.js';
+import type { AgentTools } from './agent-tools.js';
 
 /** What an Agent may choose for a new Agent; everything else is inherited or defaulted. */
 export interface AgentCreation {
@@ -34,6 +35,8 @@ export interface AgentCreation {
   model?: string | undefined;
   reasoningEffort?: string | undefined;
   permissions?: AgentPermissionsInput | undefined;
+  tools?: string[] | undefined;
+  skills?: string[] | undefined;
   workspacePaths?: string[] | undefined;
   dangerFullAccess?: boolean | undefined;
   steerEnabled?: boolean | undefined;
@@ -52,6 +55,7 @@ export class AgentService {
     private readonly workspace: AgentWorkspace,
     private readonly scheduler: AgentScheduler,
     private readonly accounts: AccountService,
+    private readonly tools: AgentTools,
   ) {
     this.log = workspace.log.child({ module: 'agent-service' });
   }
@@ -74,6 +78,7 @@ export class AgentService {
     if (!creator.permissions.createAgents) throw new HttpError(403, '该 Agent 没有创建 Agent 权限');
   }
   private checkGrantedAccess(creator: AgentRecord, input: AgentCreation | UpdateAgent) {
+    this.tools.validate(input, creator);
     if (input.dangerFullAccess && !creator.dangerFullAccess)
       throw new HttpError(403, '创建者没有完全访问权限，不能授予新 Agent');
     const exceeded = PERMISSION_KEYS.filter(
@@ -123,6 +128,8 @@ export class AgentService {
         model,
         reasoningEffort,
         permissions: input.permissions ?? {},
+        tools: input.tools ?? [],
+        skills: input.skills ?? [],
         steerEnabled:
           input.steerEnabled ?? (creator.steerEnabled && adapter.descriptor.capabilities.steer),
         dangerFullAccess: input.dangerFullAccess ?? false,
@@ -220,6 +227,7 @@ export class AgentService {
   }
   private async prepareAgent(input: CreateAgent, createdBy?: string): Promise<NewAgent> {
     this.scheduler.assertReady();
+    this.tools.validate(input);
     const adapter = this.harnesses.get(input.harness);
     this.validateSteer(adapter.descriptor.capabilities.steer, input.steerEnabled);
     await this.assertHarnessReady(adapter);
@@ -239,6 +247,7 @@ export class AgentService {
   }
   async updateAgent(id: string, update: UpdateAgent, authorize?: () => void) {
     let agent = this.scheduler.managed(id);
+    this.tools.validate(update);
     const adapter = this.harnesses.get(agent.harness);
     this.validateSteer(adapter.descriptor.capabilities.steer, update.steerEnabled);
     const changesModel = () =>
@@ -280,7 +289,7 @@ export class AgentService {
       Object.entries(update).filter(
         ([key, value]) =>
           value !== undefined &&
-          (key === 'workspacePaths' || key === 'permissions'
+          (key === 'workspacePaths' || key === 'permissions' || key === 'tools' || key === 'skills'
             ? JSON.stringify(value) !== JSON.stringify(agent[key])
             : value !== agent[key as keyof AgentRecord]),
       ),
@@ -291,6 +300,8 @@ export class AgentService {
         | 'model'
         | 'reasoningEffort'
         | 'permissions'
+        | 'tools'
+        | 'skills'
         | 'steerEnabled'
         | 'dangerFullAccess'
         | 'workspacePaths'

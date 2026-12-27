@@ -287,6 +287,8 @@ test('switches registered harness catalogs and cached selections without applyin
     name: 'Semantic catalog test',
     role: '',
     instructions: '',
+    tools: [],
+    skills: [],
     workspacePaths: [],
     count: 1,
     model: 'semantic-model',

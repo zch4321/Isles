@@ -1,7 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const browserConfigFile = join(mkdtempSync(join(tmpdir(), 'isles-vite-test-')), 'config.toml');
 function testPort(value: string | undefined, fallback: number) {
@@ -13,9 +13,19 @@ function testPort(value: string | undefined, fallback: number) {
 const serverPort = testPort(process.env.ISLES_TEST_SERVER_PORT, 54310);
 const webPort = testPort(process.env.ISLES_TEST_WEB_PORT, 55173);
 const eventsPort = testPort(process.env.ISLES_TEST_EVENTS_PORT, 54311);
+writeFileSync(join(dirname(browserConfigFile), 'SKILL.md'), 'Check keyboard focus.');
 writeFileSync(
   browserConfigFile,
-  `[server]\nport = ${serverPort}\n[events]\nlisten = "127.0.0.1:${eventsPort}"\n[dev]\nport = ${webPort}\n`,
+  `[server]\nport = ${serverPort}\n[events]\nlisten = "127.0.0.1:${eventsPort}"\n[dev]\nport = ${webPort}\n
+[mcp_servers.preview]
+command = ${JSON.stringify(process.execPath)}
+args = [${JSON.stringify(join(process.cwd(), 'apps/server/test/external-mcp-fixture.mjs'))}]
+description = "检查预览"
+
+[skills.accessibility]
+path = "SKILL.md"
+description = "检查键盘焦点"
+`,
 );
 
 export default defineConfig({

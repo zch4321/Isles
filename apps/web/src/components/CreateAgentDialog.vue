@@ -5,6 +5,7 @@ import { computed, ref, watch } from 'vue';
 import { createAgents, fetchHarnesses, fetchHarnessStatus, fetchModels } from '@/api/isles';
 import { invalidateAll } from '@/api/queries';
 import HarnessPathSettings from '@/components/HarnessPathSettings.vue';
+import AgentCapabilitiesField from './AgentCapabilitiesField.vue';
 import AgentPermissionsField from './AgentPermissionsField.vue';
 import ExecutionAccessSetting from './ExecutionAccessSetting.vue';
 import WorkspacePathEditor from './WorkspacePathEditor.vue';
@@ -39,6 +40,8 @@ const form = ref({
   steerEnabled: false,
   dangerFullAccess: false,
   workspacePaths: [] as string[],
+  tools: [] as string[],
+  skills: [] as string[],
 });
 const quantity = ref('1');
 const count = computed(() => Number(quantity.value));
@@ -146,6 +149,8 @@ const create = useMutation({
     form.value.steerEnabled = false;
     form.value.dangerFullAccess = false;
     form.value.workspacePaths = [];
+    form.value.tools = [];
+    form.value.skills = [];
     quantity.value = '1';
   },
 });
@@ -355,6 +360,12 @@ function preventBusyClose(event: Event) {
           <p class="-mt-2 text-xs leading-relaxed text-muted-foreground">
             Agent 自动获得全局目录。这里添加的目录供本次创建的 Agent 使用。
           </p>
+          <AgentCapabilitiesField
+            id="create-agent-capabilities"
+            v-model:tools="form.tools"
+            v-model:skills="form.skills"
+            :disabled="create.isPending.value"
+          />
           <AgentPermissionsField
             id="agent-permissions"
             v-model="form.permissions"

@@ -207,7 +207,7 @@ app.post<{ Params: { id: string } }>(
   },
 );
 
-async function callMcp<T>(client: MockClient, name: string, args: Record<string, unknown>) {
+async function rawTool(client: MockClient, name: string, args: Record<string, unknown>) {
   const response = await fetch(`${client.baseUrl}/mcp/${client.agent.id}`, {
     method: 'POST',
     headers: {
@@ -226,7 +226,18 @@ async function callMcp<T>(client: MockClient, name: string, args: Record<string,
   const rpc = (await response.json()) as {
     result?: { isError?: boolean; content: { text: string }[] };
   };
-  if (!rpc.result || rpc.result.isError) throw new Error('Test MCP tool failed');
+  if (!rpc.result) throw new Error('Test MCP response missing');
+  return rpc.result;
+}
+
+app.post<{ Params: { id: string }; Body: { name: string; args: Record<string, unknown> } }>(
+  '/api/__test/agents/:id/tool',
+  ({ params, body }) => rawTool(harness.latest(params.id), body.name, body.args),
+);
+
+async function callMcp<T>(client: MockClient, name: string, args: Record<string, unknown>) {
+  const rpc = { result: await rawTool(client, name, args) };
+  if (rpc.result.isError) throw new Error('Test MCP tool failed');
   return (
     name === 'receive_messages'
       ? parseMessageText(

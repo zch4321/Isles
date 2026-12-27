@@ -33,6 +33,8 @@ export const agents = sqliteTable(
     name: text().notNull(),
     role: text().notNull().default(''),
     instructions: text().notNull().default(''),
+    tools: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
+    skills: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
     createdBy: text('created_by')
       .notNull()
       .default(ADMIN_ID)

@@ -5,6 +5,7 @@ import { AgentScheduler } from '../core/agent-scheduler.js';
 import { EventService } from '../core/event-service.js';
 import { Directory } from '../core/directory.js';
 import { AgentService } from '../core/agent-service.js';
+import { AgentTools } from '../core/agent-tools.js';
 import { MessageService } from '../core/message-service.js';
 import { OutboundDispatcher } from '../core/outbound-dispatcher.js';
 import { TimerService, type TimerClock } from '../core/timer-service.js';
@@ -29,6 +30,7 @@ export class Runtime {
   readonly accounts: AccountService;
   readonly outbound: OutboundDispatcher;
   readonly agents: AgentService;
+  readonly tools: AgentTools;
   readonly scheduler: AgentScheduler;
   readonly directory: Directory;
   readonly timers: TimerService;
@@ -62,10 +64,19 @@ export class Runtime {
       workspace.sharedDir,
     );
     this.scheduler = new AgentScheduler(store, harnesses, workspace, this.images);
-    this.agents = new AgentService(store, harnesses, workspace, this.scheduler, this.accounts);
+    this.tools = new AgentTools(workspace.toolConfig, this.scheduler, workspace.redactor, store);
+    this.agents = new AgentService(
+      store,
+      harnesses,
+      workspace,
+      this.scheduler,
+      this.accounts,
+      this.tools,
+    );
   }
 
   start(baseUrl: string) {
+    this.tools.start(baseUrl);
     this.scheduler.start(baseUrl);
     this.outbound.start();
     this.timers.start();
@@ -239,6 +250,7 @@ export class Runtime {
     this.timers.close();
     const results = await Promise.allSettled([
       this.scheduler.close(),
+      this.tools.close(),
       this.agents.close(),
       this.closePlatforms(),
     ]);

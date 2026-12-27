@@ -30,6 +30,10 @@ export class AgentWorkspace {
   get sharedWorkspacePaths() {
     return this.config.current.sharedWorkspacePaths;
   }
+  get toolConfig() {
+    const { mcpServers, skills } = this.config.current;
+    return { mcpServers, skills };
+  }
   workspaceSettings() {
     return {
       workspacePaths: [...this.sharedWorkspacePaths],

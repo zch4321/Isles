@@ -13,7 +13,7 @@ const options = [
   {
     key: 'createAgents',
     label: '创建 Agent',
-    description: '创建 Agent，并更新、删除自己直接创建的 Agent。',
+    description: '创建和管理直属成员，查看和控制所有下属的执行。',
   },
   {
     key: 'createEventSources',

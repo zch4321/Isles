@@ -18,6 +18,8 @@ const agentAt = (workspace: string) => ({
   instructions: '',
   createdBy: 'admin',
   creatorName: 'Admin',
+  tools: [],
+  skills: [],
   workspace,
   workspacePaths: [] as string[],
   dangerFullAccess: false,

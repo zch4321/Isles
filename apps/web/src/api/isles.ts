@@ -6,6 +6,7 @@ import {
   adminLinkCodeSchema,
   agentDetailSchema,
   agentSchema,
+  capabilityCatalogSchema,
   attentionListSchema,
   attentionSchema,
   channelDetailSchema,
@@ -124,6 +125,7 @@ export async function downloadChat(channelId: string) {
   }
 }
 
+export const fetchCapabilities = () => api('/capabilities', capabilityCatalogSchema);
 export const fetchHarnesses = () =>
   api('/harnesses', z.object({ harnesses: z.array(harnessDescriptorSchema) }));
 export const fetchWorkspaceSettings = () => api('/workspaces', workspaceSettingsSchema);

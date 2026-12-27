@@ -208,6 +208,7 @@ export async function buildApp(options: AppOptions) {
   });
 
   app.get('/api/harnesses', () => ({ harnesses: runtime.harnesses.list() }));
+  app.get('/api/capabilities', () => runtime.tools.list());
   app.get('/api/platforms', () => ({ platforms: platforms.list() }));
   app.get<{ Reply: PendingResponse }>('/api/pending', () => ({ items: store.views.listPending() }));
   app.get('/api/attention', () => ({ attention: store.attention.list() }));

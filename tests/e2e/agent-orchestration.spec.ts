@@ -200,3 +200,60 @@ test('shows creators and created Agents, nests the sidebar and controls a whole 
     for (const agent of created) await page.request.delete(`/api/agents/${agent.id}`);
   }
 });
+
+test('selects tools and skills for one member, then revokes them in the editor', async ({
+  page,
+}, testInfo) => {
+  const name = '技能验证-' + randomUUID().slice(0, 6);
+  let agent: Agent | undefined;
+  try {
+    await page.goto('/');
+    await page.getByRole('button', { name: '新建 Agent', exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: '新建 Agent', exact: true });
+    await dialog.getByLabel('名称').fill(name);
+    await dialog.getByLabel('模型', { exact: true }).selectOption('test-model');
+    const labels = ['独立浏览器', 'preview', 'accessibility'];
+    for (const option of labels) {
+      const box = dialog.getByRole('checkbox', { name: option, exact: true });
+      await expect(box).not.toBeChecked();
+      await box.check();
+    }
+    await expect(dialog.getByText('检查键盘焦点')).toBeVisible();
+    await dialog.getByText('工具和技能', { exact: true }).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('capabilities.png') });
+    const [created] = await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith('/api/agents/batch')),
+      dialog.getByRole('button', { name: '创建 Agent', exact: true }).click(),
+    ]);
+    agent = (await created.json()).agents[0] as Agent;
+    expect(agent.tools).toEqual(['browser', 'preview']);
+    expect(agent.skills).toEqual(['accessibility']);
+    await expect.poll(async () => (await agentState(page, agent!.id)).onlineStatus).toBe('idle');
+    const inspector = await openAgent(page, name);
+    await expect(inspector.getByLabel('成员工具和技能')).toContainText('独立浏览器、preview');
+    await expect(inspector.getByLabel('成员工具和技能')).toContainText('accessibility');
+    await inspector.getByRole('button', { name: '编辑 Agent', exact: true }).click();
+    const edit = page.getByRole('dialog', { name: '编辑 Agent', exact: true });
+    for (const option of labels) {
+      const box = edit.getByRole('checkbox', { name: option, exact: true });
+      await expect(box).toBeChecked();
+      await box.uncheck();
+    }
+    const [saved] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/api/agents/' + agent!.id) &&
+          response.request().method() === 'PATCH',
+      ),
+      edit.getByRole('button', { name: '保存修改', exact: true }).click(),
+    ]);
+    expect(saved.request().postDataJSON()).toEqual({ tools: [], skills: [] });
+    await expect(edit).not.toBeVisible();
+    await expect(inspector.getByLabel('成员工具和技能')).not.toContainText('preview');
+    const current = await agentState(page, agent.id);
+    expect(current.tools).toEqual([]);
+    expect(current.skills).toEqual([]);
+  } finally {
+    if (agent) await page.request.delete('/api/agents/' + agent.id);
+  }
+});

@@ -21,6 +21,8 @@ async function contextFixture(page: Page) {
       reasoningEffort: 'high',
       workspace: '/isles/agents/context/workspace',
       workspacePaths: [],
+      tools: [],
+      skills: [],
       threadId: 'session-before',
       permissions: { createGroups: false, createAgents: false, createEventSources: false },
       steerEnabled: false,

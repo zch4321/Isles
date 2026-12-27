@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
+import AgentCapabilitiesField from './AgentCapabilitiesField.vue';
 import AgentPermissionsField from './AgentPermissionsField.vue';
 import ExecutionAccessSetting from './ExecutionAccessSetting.vue';
 import WorkspacePathEditor from './WorkspacePathEditor.vue';
@@ -41,8 +42,11 @@ const form = ref({
   steerEnabled: false,
   dangerFullAccess: false,
   workspacePaths: [] as string[],
+  tools: [] as string[],
+  skills: [] as string[],
 });
 const validationError = ref('');
+const initialSelection = ref({ tools: [] as string[], skills: [] as string[] });
 const initialWorkspacePaths = ref<string[]>([]);
 const current = computed(() =>
   models.data.value?.models.find((model) => model.model === form.value.model),
@@ -72,6 +76,12 @@ const changes = computed<UpdateAgent>(() => {
     result.dangerFullAccess = form.value.dangerFullAccess;
   if (JSON.stringify(form.value.workspacePaths) !== JSON.stringify(initialWorkspacePaths.value))
     result.workspacePaths = form.value.workspacePaths;
+  for (const key of ['tools', 'skills'] as const) {
+    const saved = initialSelection.value[key],
+      selected = form.value[key];
+    if (saved.length !== selected.length || saved.some((id) => !selected.includes(id)))
+      result[key] = selected;
+  }
   return result;
 });
 const hasChanges = computed(() => Object.keys(changes.value).length > 0);
@@ -97,7 +107,10 @@ watch(
       steerEnabled: props.agent.steerEnabled,
       dangerFullAccess: props.agent.dangerFullAccess,
       workspacePaths: [...props.agent.workspacePaths],
+      tools: [...props.agent.tools],
+      skills: [...props.agent.skills],
     };
+    initialSelection.value = { tools: [...props.agent.tools], skills: [...props.agent.skills] };
     initialWorkspacePaths.value = [...props.agent.workspacePaths];
     validationError.value = '';
     save.reset();
@@ -258,6 +271,12 @@ function focusName(event: Event) {
         <p class="-mt-2 text-xs leading-relaxed text-muted-foreground">
           这里是此 Agent 的完整额外目录列表，可直接增删。当前原生活动结束后应用修改。
         </p>
+        <AgentCapabilitiesField
+          id="edit-agent-capabilities"
+          v-model:tools="form.tools"
+          v-model:skills="form.skills"
+          :disabled="save.isPending.value"
+        />
         <AgentPermissionsField
           id="edit-agent-permissions"
           v-model="form.permissions"

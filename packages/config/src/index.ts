@@ -117,7 +117,43 @@ export function isCliHarness(id: string): id is CliHarness {
 const cliSectionSchema = z
   .strictObject({ binary_path: binarySchema.optional(), home: pathSchema.optional() })
   .optional();
+const capabilityId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/);
+const description = z.string().trim().max(800).optional();
+const serverFields = {
+  description,
+  enabled_tools: z.array(z.string().min(1)).min(1).optional(),
+};
+const mcpServerSchema = z.union([
+  z.strictObject({
+    ...serverFields,
+    command: binarySchema,
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string().regex(/^[A-Za-z_][A-Za-z_0-9]*$/), z.string()).optional(),
+    cwd: pathSchema.optional(),
+  }),
+  z.strictObject({
+    ...serverFields,
+    url: z.url({ protocol: /^https?$/ }).refine((value) => {
+      const url = new URL(value);
+      return !url.username && !url.password;
+    }),
+    headers: z
+      .record(z.string().regex(/^[A-Za-z0-9_-]+$/), z.string().regex(/^[^\r\n]*$/))
+      .optional(),
+  }),
+]);
+export type McpServerConfig = z.infer<typeof mcpServerSchema>;
+const skillSchema = z.strictObject({ description, path: pathSchema });
+export type SkillConfig = z.infer<typeof skillSchema>;
+
 const fileSchema = z.strictObject({
+  mcp_servers: z
+    .record(
+      capabilityId.refine((id) => id !== 'browser', 'browser is a built-in tool'),
+      mcpServerSchema,
+    )
+    .optional(),
+  skills: z.record(capabilityId, skillSchema).optional(),
   server: z.strictObject({ port: portSchema.optional() }).optional(),
   paths: z
     .strictObject({
@@ -241,6 +277,8 @@ port = 5173
 type FileConfig = z.infer<typeof fileSchema>;
 
 export interface AppConfig {
+  readonly mcpServers: Readonly<Record<string, McpServerConfig>>;
+  readonly skills: Readonly<Record<string, SkillConfig>>;
   readonly configFilePath: string;
   readonly host: '127.0.0.1';
   readonly port: number;
@@ -427,6 +465,24 @@ export class ConfigManager {
       });
     }
     this.snapshot = Object.freeze({
+      mcpServers: Object.fromEntries(
+        Object.entries(file.mcp_servers ?? {}).map(([id, server]) => [
+          id,
+          'url' in server
+            ? server
+            : {
+                ...server,
+                command: this.resolveBinary(server.command, base)!,
+                ...(server.cwd && { cwd: this.resolvePath(server.cwd, base) }),
+              },
+        ]),
+      ),
+      skills: Object.fromEntries(
+        Object.entries(file.skills ?? {}).map(([id, skill]) => [
+          id,
+          { ...skill, path: this.resolvePath(skill.path, base) },
+        ]),
+      ),
       configFilePath,
       host: '127.0.0.1',
       port: env.ISLES_SERVER_PORT ?? file.server?.port ?? 4310,

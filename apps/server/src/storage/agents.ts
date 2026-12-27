@@ -52,6 +52,8 @@ type AgentUpdate = Partial<
     | 'threadId'
     | 'threadCreationAttempted'
     | 'permissions'
+    | 'tools'
+    | 'skills'
     | 'steerEnabled'
     | 'dangerFullAccess'
     | 'name'
@@ -71,6 +73,8 @@ export interface NewAgent {
   model: string;
   reasoningEffort: string;
   permissions?: AgentPermissionsInput;
+  tools?: string[] | undefined;
+  skills?: string[] | undefined;
   /** Admin by default; an Agent creator also gets a direct chat with the new Agent. */
   createdBy?: string;
   steerEnabled?: boolean;

@@ -15,6 +15,8 @@ import { registerChannels } from './tools/channels.js';
 import { registerAgents } from './tools/agents.js';
 import { registerExecution } from './tools/execution.js';
 import { registerCapabilities } from './tools/capabilities.js';
+import { registerExternal } from './tools/external.js';
+import { registerBrowser } from './tools/browser.js';
 import { registerSources } from './tools/sources.js';
 
 const toolCallSchema = z.looseObject({
@@ -61,6 +63,8 @@ export function registerMcp(app: FastifyInstance, runtime: Runtime) {
       registerChannels(context);
       registerAgents(context);
       registerCapabilities(context);
+      registerExternal(context);
+      registerBrowser(context);
       registerExecution(context);
       registerSources(context);
       const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });

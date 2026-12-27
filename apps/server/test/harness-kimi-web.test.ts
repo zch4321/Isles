@@ -111,6 +111,8 @@ async function fixture(agentSettings: Partial<AgentRecord> = {}) {
     instructions: '',
     createdBy: 'admin',
     creatorName: 'Admin',
+    tools: [],
+    skills: [],
     permissions: { createGroups: false, createAgents: false, createEventSources: false },
     dangerFullAccess: false,
     steerEnabled: true,
