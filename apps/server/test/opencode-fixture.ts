@@ -24,7 +24,7 @@ export async function opencodeConfig(root: string) {
   const binary = join(root, 'opencode-fixture.mjs');
   const home = join(root, 'native-home');
   await mkdir(home, { recursive: true });
-  await writeFile(binary, 'console.log("opencode v2.1.4");\n');
+  await writeFile(binary, 'console.log("opencode v2.6.7");\n');
   const config = new ConfigManager({
     configFilePath: join(root, 'config.toml'),
     homeDir: root,

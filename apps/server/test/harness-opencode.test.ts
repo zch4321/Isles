@@ -106,7 +106,7 @@ function sseChunks(chunks: Uint8Array[]) {
   });
 }
 
-// OpenCode 2.1.4 packages/core/src/util/wildcard.ts and permission.ts:
+// OpenCode 2.6.7 packages/core/src/util/wildcard.ts and permission.ts:
 // both inputs normalize backslashes; the last whole-resource rule match wins.
 function nativeWildcardMatch(input: string, pattern: string) {
   const normalized = input.replaceAll('\\', '/');
@@ -941,7 +941,7 @@ describe('OpenCode v2 adapter', () => {
     expect(await f.adapter.catalog.status()).toMatchObject({
       available: true,
       authenticated: true,
-      version: 'opencode v2.1.4',
+      version: 'opencode v2.6.7',
       binaryPath: f.binary,
     });
     expect(await f.adapter.catalog.models()).toEqual([
@@ -954,7 +954,7 @@ describe('OpenCode v2 adapter', () => {
     ]);
     expect(f.native.calls.every((call) => call.method === 'GET')).toBe(true);
     expect(f.native.calls.filter((call) => call.path.split('?')[0] === '/api/model')).toHaveLength(
-      1,
+      2,
     );
     const initialization = f.native.calls.findIndex(
       (call) => call.path.split('?')[0] === '/api/integration',
@@ -980,7 +980,24 @@ describe('OpenCode v2 adapter', () => {
     expect(await f.adapter.catalog.models()).toMatchObject([
       { model: 'fixture/fixture-model', isDefault: false },
     ]);
-    expect(snapshots).toBe(2);
+    expect(snapshots).toBe(3);
+  });
+
+  it('waits for a configured provider when built-in models appear first', async () => {
+    const f = await fixture();
+    const builtin = { ...fixtureModel, providerID: 'opencode' };
+    let snapshots = 0;
+    f.native.onRequest = ({ path }) => {
+      if (path.split('?')[0] === '/api/model')
+        return { data: ++snapshots === 1 ? [builtin] : [builtin, fixtureModel] };
+      if (path.split('?')[0] === '/api/model/default')
+        return { data: snapshots === 1 ? builtin : fixtureModel };
+    };
+    expect(await f.adapter.catalog.models()).toMatchObject([
+      { model: 'opencode/fixture-model', isDefault: false },
+      { model: 'fixture/fixture-model', isDefault: true },
+    ]);
+    expect(snapshots).toBe(3);
   });
 
   it('reports an enabled CLI with no usable models as unauthenticated', async () => {

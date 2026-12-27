@@ -165,7 +165,7 @@ describe('OpenCode application integration', () => {
     expect((await app.inject('/api/harnesses/opencode/status')).json()).toMatchObject({
       available: true,
       authenticated: true,
-      version: 'opencode v2.1.4',
+      version: 'opencode v2.6.7',
       binaryPath: binary,
     });
     expect((await app.inject('/api/harnesses/opencode/models')).json().models).toMatchObject([

@@ -179,7 +179,7 @@ class OpenCodeSession implements HarnessSession {
   ) {
     this.workspacePaths = additionalWorkspacePaths(agent, environment.workspace.sharedDir);
     if (!agent.dangerFullAccess) {
-      // OpenCode 2.1.4 Wildcard.match has no literal wildcard escape and always
+      // OpenCode 2.6.7 Wildcard.match has no literal wildcard escape and always
       // normalizes backslashes, including literal backslashes in Unix filenames.
       const unsupported = this.workspacePaths.find(
         (path) => /[*?]/.test(path) || (process.platform !== 'win32' && path.includes('\\')),

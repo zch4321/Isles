@@ -6,17 +6,20 @@ import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../src/app.js';
-import { localOpenCodeProvider } from './opencode-provider-fixture.js';
+import { configureLocalOpenCode, localOpenCodeProvider } from './opencode-provider-fixture.js';
 
-// Real native acceptance uses isolated Isles state and the existing OpenCode profile.
+// Local model tests use a temporary OpenCode profile. Live tests use the installed profile.
 const root = await mkdtemp(join(tmpdir(), 'isles-native-opencode-'));
 console.log(`OpenCode acceptance files: ${root}`);
 await writeFile(join(root, 'config.toml'), '[log]\nlevel="debug"\n');
-const originalOverlay = process.env.OPENCODE_CONFIG_CONTENT;
 const local =
   process.env.ISLES_TEST_OPENCODE_LOCAL === '1' ? await localOpenCodeProvider() : undefined;
-if (local) process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify(local.overlay);
-const config = new ConfigManager({ configFilePath: join(root, 'config.toml') });
+const config = new ConfigManager({
+  configFilePath: join(root, 'config.toml'),
+  ...(local
+    ? { homeDir: root, environment: await configureLocalOpenCode(root, local.overlay) }
+    : {}),
+});
 const logStream = {
   write: (line: string) => {
     appendFileSync(join(root, 'server.log'), line);
@@ -324,8 +327,6 @@ try {
     report.localProviderRequests = local.requests;
     await local.close();
   }
-  if (originalOverlay === undefined) delete process.env.OPENCODE_CONFIG_CONTENT;
-  else process.env.OPENCODE_CONFIG_CONTENT = originalOverlay;
   report.finishedAt = new Date().toISOString();
   await writeFile(join(root, 'report.json'), JSON.stringify(report, null, 2), { mode: 0o600 });
   console.log(JSON.stringify(report));

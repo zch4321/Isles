@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-// OpenCode v2.1.4 native HTTP protocol.
+// OpenCode v2.6.7 native HTTP protocol.
 export const modelRefSchema = z.object({
   providerID: z.string().min(1),
   id: z.string().min(1),

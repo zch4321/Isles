@@ -9,14 +9,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { buildApp } from '../src/app.js';
-import { localOpenCodeProvider } from './opencode-provider-fixture.js';
+import { configureLocalOpenCode, localOpenCodeProvider } from './opencode-provider-fixture.js';
 
 const { ISLES_TEST_CODEX_BIN, ISLES_OPENCODE_BIN } = process.env;
 assert.ok(ISLES_TEST_CODEX_BIN && ISLES_OPENCODE_BIN, 'Specify both native CLIs.');
 const root = await mkdtemp(join(tmpdir(), 'isles-team-'));
 const codex = join(root, 'codex');
-const opencode = join(root, 'opencode');
-await Promise.all([mkdir(codex), mkdir(opencode)]);
+await mkdir(codex);
 console.log('Isolated team check:', root);
 const proof = 'RESULT_' + randomUUID();
 const requestId = randomUUID();
@@ -121,23 +120,13 @@ wire_api = "responses"
 requires_openai_auth = false
 `,
 );
-Object.assign(process.env, {
-  OPENCODE_CONFIG_CONTENT: JSON.stringify(manager.overlay),
-  XDG_CONFIG_HOME: join(root, 'config'),
-  XDG_CACHE_HOME: join(root, 'cache'),
-  XDG_STATE_HOME: join(root, 'state'),
-  XDG_DATA_HOME: join(root, 'data-xdg'),
-});
-delete process.env.OPENCODE_CONFIG;
 const config = new ConfigManager({
   configFilePath: join(root, 'config.toml'),
   homeDir: root,
   environment: {
     ISLES_CODEX_BIN: ISLES_TEST_CODEX_BIN,
     ISLES_CODEX_HOME: codex,
-    ISLES_OPENCODE_BIN,
-    ISLES_OPENCODE_HOME: opencode,
-    OPENCODE_DB: join(opencode, 'opencode.db'),
+    ...(await configureLocalOpenCode(root, manager.overlay)),
   },
 });
 const app = await buildApp({ config });

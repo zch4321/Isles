@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { join } from 'node:path';
 
 interface Tool {
   function: { name: string; parameters: { properties?: Record<string, unknown> } };
@@ -11,6 +13,25 @@ interface Message {
 interface Request {
   tools?: Tool[];
   messages: Message[];
+}
+
+/** The CLI inherits its plugin and provider settings from this test process. */
+export async function configureLocalOpenCode(root: string, overlay: object) {
+  const home = join(root, 'opencode');
+  await mkdir(home);
+  delete process.env.OPENCODE_CONFIG;
+  Object.assign(process.env, {
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(overlay),
+    XDG_CONFIG_HOME: join(root, 'config'),
+    XDG_CACHE_HOME: join(root, 'cache'),
+    XDG_STATE_HOME: join(root, 'state'),
+    XDG_DATA_HOME: join(root, 'data-xdg'),
+  });
+  return {
+    ISLES_OPENCODE_BIN: process.env.ISLES_OPENCODE_BIN,
+    ISLES_OPENCODE_HOME: home,
+    OPENCODE_DB: join(home, 'opencode.db'),
+  };
 }
 
 /** Scripted model responses exercise the real OpenCode CLI and tools without a remote account. */
@@ -90,7 +111,7 @@ export async function localOpenCodeProvider(script?: (messages: Message[]) => st
         }
         content = 'OPENCODE_ROOT_YIELDED';
       } else if (prompt.includes('OPENCODE_CHILD_COMPLETE')) {
-        if (prompt.includes('<subagent ')) content = 'OPENCODE_ROOT_WOKEN';
+        if (prompt.includes('<background-result ')) content = 'OPENCODE_ROOT_WOKEN';
         else {
           delay = 4000;
           content = 'OPENCODE_CHILD_COMPLETE';

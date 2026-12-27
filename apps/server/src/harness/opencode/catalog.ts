@@ -39,29 +39,20 @@ export class OpenCodeCatalog extends CachedCatalog {
       await client.start();
       await this.environment.learnCredentials(client);
       const query = `?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`;
-      // Plugin activation can still be publishing models after integration.list returns.
-      // Do not cache an empty startup snapshot for the whole catalog TTL.
       await client.request('GET', `/api/integration${query}`);
-      let catalog = modelsResponseSchema.parse(await client.request('GET', `/api/model${query}`));
-      for (const delay of [50, 100, 200, 400, 800, 1000]) {
-        if (catalog.data.length) break;
-        await wait(delay);
-        catalog = modelsResponseSchema.parse(await client.request('GET', `/api/model${query}`));
-      }
+      const catalog = await readEnabledModels(client, query);
       const selected = defaultModelResponseSchema.parse(
         await client.request('GET', `/api/model/default${query}`),
       ).data;
-      const models: Model[] = catalog.data
-        .filter((model) => model.enabled)
-        .map((model) => ({
-          id: modelKey(model),
-          model: modelKey(model),
-          displayName: `${providerLabels[model.providerID] ?? model.providerID} · ${model.name}`,
-          description: modelKey(model),
-          supportedReasoningEfforts: ['default', ...model.variants.map((variant) => variant.id)],
-          defaultReasoningEffort: 'default',
-          isDefault: selected != null && modelKey(model) === modelKey(selected),
-        }));
+      const models: Model[] = catalog.map((model) => ({
+        id: modelKey(model),
+        model: modelKey(model),
+        displayName: `${providerLabels[model.providerID] ?? model.providerID} · ${model.name}`,
+        description: modelKey(model),
+        supportedReasoningEfforts: ['default', ...model.variants.map((variant) => variant.id)],
+        defaultReasoningEffort: 'default',
+        isDefault: selected != null && modelKey(model) === modelKey(selected),
+      }));
       const authenticated = models.length > 0;
       return {
         status: {
@@ -94,4 +85,26 @@ export class OpenCodeCatalog extends CachedCatalog {
       await client?.close();
     }
   }
+}
+
+// OpenCode can publish its built-in models before the configured providers. Wait for
+// two matching nonempty snapshots before caching the list and reading the default.
+async function readEnabledModels(client: OpenCodeConnection, query: string) {
+  const read = async () =>
+    modelsResponseSchema
+      .parse(await client.request('GET', `/api/model${query}`))
+      .data.filter((model) => model.enabled);
+  let models = await read();
+  for (const delay of [50, 100, 200, 400, 800, 1000]) {
+    const previous = new Set(models.map(modelKey));
+    await wait(previous.size ? 200 : delay);
+    models = await read();
+    if (
+      previous.size > 0 &&
+      previous.size === models.length &&
+      models.every((model) => previous.has(modelKey(model)))
+    )
+      break;
+  }
+  return models;
 }
