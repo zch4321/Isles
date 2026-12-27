@@ -2,6 +2,8 @@ import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findAntigravityExecutable } from '../src/harness/antigravity/executable.js';
+import { findKimiExecutable } from '../src/harness/kimi/executable.js';
 import { StdioClient } from '../src/harness/codex/client.js';
 import { NativeEnvironment } from '../src/harness/codex/environment.js';
 import { AgentWorkspace } from '../src/runtime/workspace.js';
@@ -46,6 +48,18 @@ function environmentAt(root: string, environment: NodeJS.ProcessEnv = {}) {
   const config = testConfig(root, environment);
   return new NativeEnvironment(config, new AgentWorkspace(config));
 }
+
+it('finds standalone Windows CLIs before a newly installed PATH takes effect', async () => {
+  const { root, options } = await fixture();
+  const local = options.environment.LOCALAPPDATA;
+  const agy = await file(join(local, 'agy', 'bin', 'agy.exe'));
+  const kimi = await file(join(root, '.kimi-code', 'bin', 'kimi.exe'));
+  const codex = await file(join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'));
+  await file(join(local, 'OpenAI', 'Codex', 'bin', 'codex.exe'));
+  expect((await findAntigravityExecutable(options, async () => '1.6.4')).path).toBe(agy);
+  expect((await findKimiExecutable(options, async () => '2.11.0')).path).toBe(kimi);
+  expect((await findCodexExecutable(options, async () => 'codex-cli 0.180.0')).path).toBe(codex);
+});
 
 describe('Codex executable discovery', () => {
   it.skipIf(process.platform !== 'win32')(

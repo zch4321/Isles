@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import {
   findCliExecutable,
   type CliCommand,
@@ -14,6 +15,7 @@ export function findKimiExecutable(
       name: 'kimi',
       displayName: 'Kimi Code',
       npmEntry: '@moonshot-ai/kimi-code/dist/main.mjs',
+      installDirectories: (home) => [join(home, '.kimi-code', 'bin')],
       // `kimi --version` prints the bare package version.
       versionPattern: /^\d+\.\d+\.\d+$/,
     },

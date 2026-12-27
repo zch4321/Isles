@@ -100,7 +100,9 @@ level = 'info'
 | DeepSeek Harness | `[dsh]`         | `ISLES_DSH_BIN` / `ISLES_DSH_HOME`                 | `DSH_HOME` 或 `~/.dsh`                                                     |
 | Antigravity      | `[antigravity]` | `ISLES_ANTIGRAVITY_BIN` / `ISLES_ANTIGRAVITY_HOME` | `~/.gemini`                                                                |
 
-同一 Harness 的成员可以共用本机登录、原生配置和插件。配置目录也关系到会话恢复。Codex 和 DSH 支持发现桌面应用自带的 CLI。Claude Code 首次创建会话会发送一条初始化消息并使用一次模型调用。Kimi Code 使用 `kimi login` 登录。OpenCode 的原生数据库路径受 `OPENCODE_DB` 和 `XDG_DATA_HOME` 影响。Antigravity 使用 `agy`，需要代理时可在启动 Isles 前设置 `HTTPS_PROXY`。
+同一 Harness 的成员可以共用本机登录、原生配置和插件。配置目录也关系到会话恢复。Windows 上的 Isles 会检查 Codex、Kimi Code 和 Antigravity 的独立 CLI 默认安装目录。Codex 和 DSH 也支持发现桌面应用自带的 CLI。
+
+Claude Code 首次创建会话会发送一条初始化消息并使用一次模型调用。Kimi Code 使用 `kimi login` 登录。OpenCode 的原生数据库路径受 `OPENCODE_DB` 和 `XDG_DATA_HOME` 影响。Antigravity 的 OAuth 凭据由原生 `agy` 管理，Isles 通过 ACP 获取模型和会话信息。需要代理时可在启动 Isles 前设置 `HTTPS_PROXY`。
 
 ### 工作目录与数据
 
@@ -161,6 +163,14 @@ pnpm test:e2e
 ```
 
 `pnpm check` 包含格式、ESLint、类型检查、测试和生产构建。浏览器测试使用临时数据目录和模拟 Harness。设置 `ISLES_TEST_BROWSER_CHANNEL=chrome` 可使用本机 Chrome。
+
+Windows 原生协议验证版本为 Codex 0.180.0、Claude Code 2.1.358、Kimi Code 2.11.0、OpenCode 2.6.7、DeepSeek Harness 0.3.0-rc.5 和 Antigravity 1.6.4。DSH 的 npm 版本使用 Node.js 26.15.1 验证，桌面版使用自带运行时。
+
+设置 `ISLES_TEST_OPENCODE_LOCAL=1` 后，`verify-native-opencode.ts` 使用临时配置、独立数据库和本机模拟模型。以下命令通过已登录的 `agy` 验证模型发现、会话创建和重启恢复，模型调用次数为零。
+
+```sh
+pnpm --filter @isles/server exec tsx test/verify-native-antigravity.ts --protocol-only
+```
 
 [服务端测试目录](apps/server/test) 中的 `verify-native-*.ts` 脚本用于本机原生验证。按脚本选择已安装、已登录的 Harness，部分检查会发起真实模型调用。例如，以下命令检查 Codex 的配置、共享工作区和会话恢复。
 

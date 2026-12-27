@@ -139,6 +139,18 @@ export async function findCodexExecutable(
           ];
     paths = [
       ...directories.flatMap((directory) => pathsIn(directory, platform)),
+      ...(platform === 'win32'
+        ? [
+            join(
+              environment.LOCALAPPDATA ?? join(home, 'AppData', 'Local'),
+              'Programs',
+              'OpenAI',
+              'Codex',
+              'bin',
+              'codex.exe',
+            ),
+          ]
+        : []),
       ...(await desktopPaths(environment, platform, home)),
       ...standard
         .filter((directory): directory is string => Boolean(directory))
