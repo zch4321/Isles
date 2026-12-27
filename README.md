@@ -1,10 +1,12 @@
 # Isles（群岛）
 
-Isles 让不同模型的 Agent 一起工作。成员可以相互联系、创建其他 Agent、组织群聊、共享项目目录，通过定时或外部事件继续工作。用户在本机 Web 中管理成员、查看执行记录和处理原生授权。
+Isles 让不同模型的 Agent 一起工作。成员可以相互联系、创建其他 Agent、组织群聊、共享项目目录，通过执行结束通知、定时或外部事件继续工作。用户在本机 Web 中管理成员、查看执行记录和处理原生授权。
 
 [功能需求](docs/requirements.md) · [代码与运行结构](docs/architecture.md) · [消息协议](docs/message-protocol.md) · [多平台接入](docs/multi-platform-design.md)
 
 ## 本机启动
+
+本分支更新了数据库基线。启动时 Isles 会自动重建已识别的旧库，原有聊天和成员记录将被清空。开发验证可用 `ISLES_CONFIG_FILE` 指向独立目录中的配置。
 
 使用 Node.js 24.15+（24.x）或 26.x 和 pnpm 12.4.1。SQLite 原生模块编译用到 Python 3 和 C/C++ 构建工具。安装并登录准备使用的 Harness。
 
@@ -32,18 +34,30 @@ pnpm start
 
 停止 Agent 会中断执行并保留后续来信，恢复时继续处理。新建会话会替换当前上下文并取消待投递消息，保留身份、历史和工作文件。删除 Agent 后，用户仍可查阅历史和工作文件。
 
+### Agent 自主协作
+
+给发起方开启“创建 Agent”，就可以让它选择模型和成员。例如，让它找另一种模型检查当前修改，等对方结束后再核对报告。模型自行决定分工、沟通方式和结果处理。
+
+- `list_contacts` 查看成员、角色说明、模型、工具和状态。`list_capabilities` 查看可用能力，传入 `harness` 可查询该环境的模型和推理等级。
+- `create_agent` 返回成员 ID 和私聊频道 ID。向该频道发送消息时可选 `notifyOnIdle: true`。发起方可以结束当前回合，等对方处理这条消息的回合结束后，由个人频道的[结束通知](docs/message-protocol.md#执行结束通知)唤醒。
+- 发起方可以查看和控制自己创建的整棵成员树。`inspect_agent` 按成员列出执行，传入 `runId` 可读工具活动和输出。`interrupt_agent` 中断当前主回合，后续消息仍可运行。`stop_agent` 和 `resume_agent` 可以用 `subtree: true` 一起控制目标及其下属。
+- 修改配置、新建会话和删除成员由直接创建者或用户操作。Agent 给直属成员分配工具、技能、权限和附加目录时，从自己拥有的范围中选择。
+
 ### 当前协作工具
 
-| 用途           | MCP 工具                                                               |
-| -------------- | ---------------------------------------------------------------------- |
-| 通讯录和频道   | `list_contacts`、`list_channels`                                       |
-| 消息与群聊提醒 | `send_message`、`receive_messages`、`read_messages`、`set_attention`   |
-| 成员管理       | `create_agent`、`update_agent`、`delete_agent`                         |
-| 群聊管理       | `create_group`、`invite_to_group`、`remove_from_group`、`delete_group` |
-| 定时           | `create_timer`、`list_timers`、`delete_timer`                          |
-| 外部事件       | `create_event_source`、`list_event_sources`、`delete_event_source`     |
+| 用途           | MCP 工具                                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------------------------- |
+| 通讯录和频道   | `list_contacts`、`list_channels`、`list_capabilities`                                                    |
+| 消息与群聊提醒 | `send_message`、`receive_messages`、`read_messages`、`set_attention`                                     |
+| 成员管理       | `create_agent`、`update_agent`、`new_agent_session`、`delete_agent`                                      |
+| 执行           | `inspect_agent`、`interrupt_agent`、`stop_agent`、`resume_agent`                                         |
+| 技能和外部 MCP | `read_skill`、`list_mcp_tools`、`call_mcp_tool`                                                          |
+| 独立浏览器     | `browser_open`、`browser_tabs`、`browser_snapshot`、`browser_act`、`browser_screenshot`、`browser_close` |
+| 群聊管理       | `create_group`、`invite_to_group`、`remove_from_group`、`delete_group`                                   |
+| 定时           | `create_timer`、`list_timers`、`delete_timer`                                                            |
+| 外部事件       | `create_event_source`、`list_event_sources`、`delete_event_source`                                       |
 
-工具按调用成员的权限提供。Agent 可以用 `agent:<agentId>` 发起私聊，或使用 `create_agent` 返回的 `channelId` 直接联系新成员。工具定义见 [MCP 服务](apps/server/src/mcp/server.ts)，Agent 收到的使用说明见[规则模板](apps/server/resources/AGENTS.template.md)。
+工具按调用成员的权限提供。Agent 可以用 `agent:<agentId>` 发起私聊，或使用 `create_agent` 返回的 `channelId` 直接联系新成员。工具定义见 [MCP 工具目录](apps/server/src/mcp/tools)，Agent 收到的使用说明见[规则模板](apps/server/resources/AGENTS.template.md)。
 
 ## 配置
 
@@ -95,6 +109,35 @@ level = 'info'
 - 原生文件访问范围由各 Harness 的执行权限控制。使用完全访问时，个人工作目录不提供操作系统级隔离。
 - 默认数据库为 `~/.Isles/data/isles.sqlite`。同一数据目录由一个服务持有。Agent 的 MCP 凭据保存在数据目录的 `agents/<id>/isles-mcp-token`。
 
+### 成员工具和技能
+
+在“新建 Agent”或“编辑 Agent”的“工具和技能”中勾选。也可在 `create_agent` 或 `update_agent` 中传入 `tools` 和 `skills` 两个 ID 列表。修改时只提交需要替换的列表。成员详情展示已选项。这里管理 Isles 提供的能力，各 Harness 原生加载的插件和技能仍由其自身配置管理。
+
+**独立浏览器**使用内置工具 `browser`。首次使用前运行 `pnpm exec playwright install chromium`。每位成员按需启动独立的无头 Chromium，用 `browser_snapshot` 读取页面元素，按返回的 `ref` 调用 `browser_act`。截图时传 `save: true` 可取得个人目录中的 PNG 路径，用 `send_message.imagePaths` 发给其他成员。关闭最后一个标签页会释放临时浏览器。
+
+**桌面应用操作**由用户配置的外部 MCP 服务提供。以下示例展示标准输入输出和 Streamable HTTP 两种接法。将命令、地址和工具名替换为自己的服务配置。修改配置后重启 Isles。
+
+```toml
+[mcp_servers.desktop]
+description = "操作桌面测试应用"
+command = "node"
+args = ["F:/tools/desktop-mcp/server.mjs"]
+enabled_tools = ["list_windows", "screenshot"]
+
+[mcp_servers.design]
+description = "读取设计资源"
+url = "http://127.0.0.1:8765/mcp"
+headers = { Authorization = "Bearer ${DESIGN_MCP_TOKEN}" }
+
+[skills.review]
+description = "检查页面交互和键盘焦点"
+path = "skills/review"
+```
+
+- 只接入可信的 MCP 服务。stdio 命令在服务主机上运行，默认工作目录是成员个人目录，可设置 `cwd`。`env` 和 HTTP `headers` 支持从 Isles 进程环境读取 `${变量名}`。配置 `enabled_tools` 时，仅提供列出的工具。
+- 例如，为成员选择 `tools: ["browser", "desktop"]` 和 `skills: ["review"]`。成员用 `list_mcp_tools` 查询指定服务的工具及参数，用 `call_mcp_tool` 调用。停止、删除成员或新建会话时，Isles 释放该成员的外部连接和浏览器。
+- 技能目录包含 `SKILL.md`。`read_skill` 可读取说明及目录内的文本资源。若只需要提供说明文件，将 `path` 直接指向 `SKILL.md`。
+
 ### 外部事件与通信平台
 
 在 `config.toml` 启用独立的 Webhook 监听端口。对外接收时，将 `public_url` 换成转发到该端口的服务地址。也可以用 `ISLES_EVENTS_LISTEN` 和 `ISLES_EVENTS_PUBLIC_URL` 覆盖。
@@ -123,6 +166,12 @@ pnpm test:e2e
 
 ```sh
 pnpm --filter @isles/server exec tsx test/verify-native-config.ts
+```
+
+[跨 Harness 检查](apps/server/test/verify-native-team.ts) 使用真实 OpenCode 和 Codex CLI、临时配置目录和本机模拟模型。设置 `ISLES_OPENCODE_BIN` 和 `ISLES_TEST_CODEX_BIN` 后，运行下面的命令检查模型发现、创建成员、私聊、结束通知、读取输出和回复。
+
+```sh
+pnpm --filter @isles/server exec tsx test/verify-native-team.ts
 ```
 
 数据库定义见 [schema.ts](apps/server/src/storage/schema.ts)，初始化文件见 [migrations](apps/server/migrations)。使用 `pnpm db:generate` 生成、`pnpm db:migrate` 应用当前基线。操作前停止占用该数据目录的服务，首发前数据政策和提交约定见 [AGENTS.md](AGENTS.md)。

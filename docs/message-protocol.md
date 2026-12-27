@@ -20,12 +20,12 @@
 检查最新构建结果。
 ```
 
-| 输入中的频道                    | MCP 的 `channelId`                             |
-| ------------------------------- | ---------------------------------------------- |
-| `private`                       | `private` 指向当前 Agent 与 Admin 的私聊       |
-| `direct:"Bob"`                  | `agent:<agentId>` 指向对方，首次发送时建立私聊 |
-| `self`                          | `self` 指向个人频道，接收定时与事件消息        |
-| `"评审"`、`telegram:"项目讨论"` | 从 `list_channels` 取得完整频道 ID             |
+| 输入中的频道                    | MCP 的 `channelId`                                |
+| ------------------------------- | ------------------------------------------------- |
+| `private`                       | `private` 指向当前 Agent 与 Admin 的私聊          |
+| `direct:"Bob"`                  | `agent:<agentId>` 指向对方，首次发送时建立私聊    |
+| `self`                          | `self` 指向个人频道，接收定时、事件和执行结束通知 |
+| `"评审"`、`telegram:"项目讨论"` | 从 `list_channels` 取得完整频道 ID                |
 
 `from` 标明来源。用户和系统分别为 `admin`、`system`。其余来源由 `agent`、`person`、`bot`、`timer` 或 `event` 加上名称表示。定时消息用 `scheduled_at` 表示计划时间，`missed` 表示合并的错过次数。外部事件可携带 `type` 和完整载荷路径 `payload`。
 
@@ -36,6 +36,21 @@
 - `receive_messages` 按时间取最早的未读，可按频道或平台筛选。默认 50 条，上限 100 条。`[has_more: true]` 表示还有未读，空收件箱返回 `[unread: none]`。
 - `read_messages` 默认读取最新一页，支持 `after` 和 `before`。下一页用 `next_after` 或 `next_before` 标记，空历史返回 `[history: empty]`。
 - 两种 MCP 读取都会将实际返回的待投递消息记为已接收，包括暂停频道里的消息。自动输入的选择与折叠见[唤醒与注意力](multi-platform-design.md#5-唤醒与注意力)。
+
+## 执行结束通知
+
+调用 `send_message` 时设置 `notifyOnIdle: true`，可以在接收成员处理这条消息的回合结束后唤醒发起方。发送到群聊时，每个实际接收消息的 Agent 分别产生一次通知。重试发送时沿用相同的 `clientId`、正文和通知设置。
+
+通知进入发起方的 `self` 频道，消息头带 `from: system` 和 `type: "turn_end"`。Web 和 API 通过 `sourceMeta.turnEnd` 读取对应信息。
+
+| 模型消息头                     | API 字段           | 用途                                                                |
+| ------------------------------ | ------------------ | ------------------------------------------------------------------- |
+| `agent_id`                     | `agentId`          | 实际接收消息的成员                                                  |
+| `source_channel`、`source_seq` | `channelId`、`seq` | 定位原消息                                                          |
+| `run_id`                       | `runId`            | 定位处理该消息的执行                                                |
+| `status`                       | `status`           | 回合已结束、失败或中断，分别为 `completed`、`failed`、`interrupted` |
+
+发起方可以在原频道读取回复，或对自己的下属使用 `inspect_agent` 查看执行输出。停止成员或暂停个人频道后，通知保留在队列中，恢复后继续投递。
 
 ## 群项目路径
 

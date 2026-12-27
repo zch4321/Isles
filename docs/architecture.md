@@ -4,17 +4,20 @@
 
 ## 入口与模块
 
-| 入口                                                                  | 职责                                                               |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| [app.ts](../apps/server/src/app.ts)                                   | 组装 Fastify、数据库、Runtime 和适配器，注册 Web API、SSE 与 MCP   |
-| [runtime/runtime.ts](../apps/server/src/runtime/runtime.ts)           | 组合 Agent、消息、账号、定时与事件服务，为 Web 和 MCP 提供共用操作 |
-| [mcp/server.ts](../apps/server/src/mcp/server.ts)                     | 识别调用方，按权限提供工具，解析频道地址并返回结果                 |
-| [core/agent-service.ts](../apps/server/src/core/agent-service.ts)     | 创建、修改、删除 Agent，处理创建关系、权限和工作目录               |
-| [core/directory.ts](../apps/server/src/core/directory.ts)             | 汇总成员身份、角色、模型、私聊地址和当前在线状态                   |
-| [core/message-service.ts](../apps/server/src/core/message-service.ts) | 管理频道、成员、消息和注意力，处理外部平台输入                     |
-| [core/agent-scheduler.ts](../apps/server/src/core/agent-scheduler.ts) | 维护每个 Agent 的运行状态，调度输入、原生执行、问答、停止和恢复    |
-| [storage/store.ts](../apps/server/src/storage/store.ts)               | 组合各领域的数据访问对象，管理 SQLite 事务和提交后的事件发布       |
-| [storage/schema.ts](../apps/server/src/storage/schema.ts)             | 定义 Agent、频道、消息、投递、执行和事件等数据表                   |
+| 入口                                                                      | 职责                                                                                                            |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| [app.ts](../apps/server/src/app.ts)                                       | 组装 Fastify、数据库、Runtime 和适配器，注册 Web API、SSE 与 MCP                                                |
+| [runtime/runtime.ts](../apps/server/src/runtime/runtime.ts)               | 组合 Agent、消息、账号、定时与事件服务，为 Web 和 MCP 提供共用操作                                              |
+| [mcp/server.ts](../apps/server/src/mcp/server.ts)                         | 验证成员身份并注册[各类工具](../apps/server/src/mcp/tools)，共用[调用上下文](../apps/server/src/mcp/context.ts) |
+| [core/agent-service.ts](../apps/server/src/core/agent-service.ts)         | 创建、修改、删除 Agent，处理创建关系、权限和工作目录                                                            |
+| [core/directory.ts](../apps/server/src/core/directory.ts)                 | 汇总成员身份、角色、模型、私聊地址和当前在线状态                                                                |
+| [core/message-service.ts](../apps/server/src/core/message-service.ts)     | 管理频道、成员、消息和注意力，处理外部平台输入                                                                  |
+| [core/agent-scheduler.ts](../apps/server/src/core/agent-scheduler.ts)     | 管理原生连接、输入队列、停止、中断和恢复                                                                        |
+| [core/input-dispatcher.ts](../apps/server/src/core/input-dispatcher.ts)   | 准备文本和图片，提交新回合或实时追加，处理接收回执                                                              |
+| [core/native-activities.ts](../apps/server/src/core/native-activities.ts) | 关联原生回合与执行记录，处理子代理活动、输出、问答和终态                                                        |
+| [core/agent-tools.ts](../apps/server/src/core/agent-tools.ts)             | 维护工具和技能目录，校验成员授权并管理连接的生命周期                                                            |
+| [storage/store.ts](../apps/server/src/storage/store.ts)                   | 组合各领域的数据访问对象，管理 SQLite 事务和提交后的事件发布                                                    |
+| [storage/schema.ts](../apps/server/src/storage/schema.ts)                 | 定义 Agent、频道、消息、投递、执行和事件等数据表                                                                |
 
 前端位于 [apps/web/src](../apps/web/src)，通过 HTTP 读取数据和提交操作，通过 SSE 接收变更。前后端共用 [packages/contracts](../packages/contracts) 的类型与校验规则。[packages/config](../packages/config) 解析 TOML、环境变量和各目录路径。
 
@@ -25,6 +28,14 @@ Web 创建请求与 MCP 的 `create_agent` 都进入 AgentService。它从 Harne
 [工作区服务](../apps/server/src/runtime/workspace.ts) 准备个人目录、共享路径和 MCP 身份。[规则模板](../apps/server/resources/AGENTS.template.md) 生成工作目录中的 Agent 操作说明。各 Harness 负责把规则和 Isles MCP 接入原生环境。
 
 同一 Agent 的私聊、群聊和个人频道共用当前原生会话。调度器按 Agent 管理连接和执行，不同 Agent 可以并行运行。重启进程时通过保存的原生会话标识恢复上下文。用户新建会话时，成员身份、聊天历史和工作文件继续保留。
+
+## 工具和技能
+
+`GET /api/capabilities` 向 Web 提供已配置的目录。Agent 通过 `list_capabilities` 查询分配给自己的工具和技能。成员记录保存 ID 列表，外部服务的命令、地址和凭据留在服务端。工具注册与执行分别按当前授权检查。
+
+- [MCP 客户端](../apps/server/src/runtime/mcp-clients.ts) 按成员和服务建立连接，同一成员的连续调用复用连接。桌面控制使用这条路径。
+- [成员浏览器](../apps/server/src/runtime/agent-browser.ts) 使用独立的 Chromium 临时环境，按成员串行处理页面操作。撤销一项工具时仅释放对应的资源。
+- [AgentService](../apps/server/src/core/agent-service.ts) 通过创建关系检查管理范围。执行查看与控制沿在用成员的创建关系向上检查。直接修改配置、删除和重置会话分别核对直接创建者。
 
 ## 从消息到执行
 
@@ -41,6 +52,8 @@ Web 创建请求与 MCP 的 `create_agent` 都进入 AgentService。它从 Harne
 | `outbound_messages`              | 外部平台是否确认发送？                      |
 
 服务启动时由 [RunRepository.recoverOnBoot](../apps/server/src/storage/runs.ts) 核对上次退出留下的执行和投递。原生结果不明的记录进入待核对状态。消息字段、图片传递和读取行为见[消息协议](message-protocol.md)。
+
+[结束通知](../apps/server/src/storage/runs.ts) 通过投递记录关联原消息与实际处理回合。实时追加可能由另一个回合消费，MCP 读取也可能在发起读取的回合结束后才完成。接收回执和执行终态均可触发核对。两者都明确后，在同一事务内向发起方的个人频道写入系统消息，按接收成员和原消息去重。
 
 ## 两类适配器
 
