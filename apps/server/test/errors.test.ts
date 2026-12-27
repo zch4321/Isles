@@ -2,6 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { Redactor } from '../src/errors.js';
 
 describe('output redaction', () => {
+  it('scrubs OAuth diagnostics without loading credentials', () => {
+    const redactor = new Redactor();
+    const value = [
+      'ya29.native-access-token_value- 1//native-refresh-token-',
+      '{"access_token":"opaque","refresh_token": "other","expires_in":3600}',
+      'id_token=opaque-id client_secret=private-value',
+    ].join('\n');
+    const expected = [
+      '[redacted] [redacted]',
+      '{"access_token":"[redacted]","refresh_token": "[redacted]","expires_in":3600}',
+      'id_token=[redacted] client_secret=[redacted]',
+    ].join('\n');
+    expect(redactor.output(value)).toBe(expected);
+    expect(redactor.error(new Error(value)).message).toBe(expected);
+  });
+
   it('preserves long execution output and scrubs credentials beyond the diagnostic limit', () => {
     const redactor = new Redactor();
     redactor.add({ nested: { api_key: 'known-private-token' } });

@@ -19,6 +19,11 @@ import { AgentWorkspace } from '../src/runtime/workspace.js';
 import type { AgentRecord } from '../src/storage/store.js';
 import { antigravityFixture } from './antigravity-fixture.js';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
+
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.reverse()) await cleanup();
@@ -139,8 +144,8 @@ describe('Antigravity CLI discovery and launch', () => {
     const binary = join(root, 'agy');
     await writeFile(binary, '#!/bin/sh\n', { mode: 0o755 });
     await expect(
-      findAntigravityExecutable({ binary }, async () => '1.5.27\n'),
-    ).resolves.toMatchObject({ path: binary, version: '1.5.27' });
+      findAntigravityExecutable({ binary }, async () => '1.6.4\n'),
+    ).resolves.toMatchObject({ path: binary, version: '1.6.4' });
     await expect(findAntigravityExecutable({ binary }, async () => 'kimi 2.9.0')).rejects.toThrow(
       'Antigravity CLI',
     );
@@ -436,7 +441,7 @@ describe('Antigravity catalog', () => {
     expect(await f.adapter.catalog.status()).toMatchObject({
       available: true,
       authenticated: true,
-      version: '1.5.27',
+      version: '1.6.4',
       error: null,
     });
     expect(
@@ -472,17 +477,20 @@ describe('Antigravity catalog', () => {
     expect(await f.frames('session/prompt')).toEqual([]);
   });
 
-  it('learns native credentials for redaction and accepts the empty files agy creates', async () => {
+  it('leaves OAuth files to agy during catalog discovery and agent startup', async () => {
     const f = await fixture();
-    await mkdir(join(f.environment.home, 'config'), { recursive: true });
-    await writeFile(join(f.environment.home, 'config', 'mcp_config.json'), '');
-    await writeFile(
-      join(f.environment.home, 'jetski-standalone-oauth-token'),
-      JSON.stringify({ token: { access_token: 'ya29.native-access-token-value' } }),
-    );
+    const { home, redactor } = f.environment;
+    await mkdir(join(home, 'config'), { recursive: true });
+    await writeFile(join(home, 'config', 'mcp_config.json'), '');
+    await writeFile(join(home, '.env'), 'GEMINI_API_KEY=fixture-api-secret');
     expect(await f.adapter.catalog.status()).toMatchObject({ available: true, error: null });
-    expect(f.environment.redactor.text('token ya29.native-access-token-value')).not.toContain(
-      'ya29.native-access-token-value',
+    await f.created();
+    const paths = vi.mocked(readFile).mock.calls.map(([path]) => path);
+    expect(paths).toContain(join(home, '.env'));
+    expect(paths).not.toContain(join(home, 'jetski-standalone-oauth-token'));
+    expect(paths).not.toContain(join(home, 'oauth_creds.json'));
+    expect(redactor.text('fixture-api-secret ya29.native-access-token-value')).toBe(
+      '[redacted] [redacted]',
     );
   });
 

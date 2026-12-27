@@ -9,12 +9,15 @@ import { AntigravityEnvironment } from '../src/harness/antigravity/environment.j
 
 // Real Antigravity CLI check through the full Isles runtime. It uses isolated Isles data and
 // the shared native login, and runs a few low-thinking model turns. Set ISLES_ANTIGRAVITY_BIN
-// to select the CLI and HTTPS_PROXY when the network needs an egress proxy.
+// to select the CLI and HTTPS_PROXY when the network needs an egress proxy. Use
+// --protocol-only to verify catalog, creation and resume without sending a prompt.
 const root = await mkdtemp(join(tmpdir(), 'isles-antigravity-check-'));
 const report: Record<string, unknown> = { root, checkedAt: new Date().toISOString() };
 const environment: NodeJS.ProcessEnv = { ISLES_DATA_DIR: join(root, 'data') };
 if (process.env.ISLES_ANTIGRAVITY_BIN)
   environment.ISLES_ANTIGRAVITY_BIN = process.env.ISLES_ANTIGRAVITY_BIN;
+if (process.env.ISLES_ANTIGRAVITY_HOME)
+  environment.ISLES_ANTIGRAVITY_HOME = process.env.ISLES_ANTIGRAVITY_HOME;
 const config = new ConfigManager({ configFilePath: join(root, 'config.toml'), environment });
 const build = () =>
   buildApp({
@@ -40,7 +43,7 @@ async function until<T>(label: string, inspect: () => T | undefined, timeout = 1
   throw new Error(`Timed out: ${label}`);
 }
 const CODEWORD = 'AGY_CODEWORD_5521';
-try {
+async function verify() {
   await app.listen({ host: '127.0.0.1', port: 0 });
   report.harness = (
     await app.inject({ method: 'GET', url: '/api/harnesses/antigravity/status' })
@@ -70,7 +73,34 @@ try {
       return current.onlineStatus === 'idle' ? current : undefined;
     })
   ).threadId!;
+  check(sessionId, 'Native session ID missing');
   report.sessionId = sessionId;
+  const restartAndResume = async () => {
+    await app.close();
+    app = await build();
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const resumed = await app.inject({
+      method: 'POST',
+      url: `/api/agents/${id}/resume`,
+      payload: {},
+    });
+    check(resumed.statusCode === 200, `Resume failed: ${resumed.body}`);
+    await until('resumed', () => (healthy().onlineStatus === 'idle' ? true : undefined));
+    check(healthy().threadId === sessionId, 'Resume changed the session');
+  };
+  if (process.argv.includes('--protocol-only')) {
+    const stopped = await app.inject({
+      method: 'POST',
+      url: `/api/agents/${id}/stop`,
+      payload: {},
+    });
+    check(stopped.statusCode === 200, `Stop failed: ${stopped.body}`);
+    await restartAndResume();
+    check(app.isles.store.views.agentDetail(id).runs.length === 0, 'Unexpected model turn');
+    report.fixedSessionResume = true;
+    report.modelTurns = 0;
+    return;
+  }
   const send = async (body: string) => {
     const sent = await app.inject({
       method: 'POST',
@@ -199,15 +229,7 @@ try {
     return run?.finishedAt ? run : undefined;
   });
   report.stop = { runId: interrupted.id, status: interrupted.status };
-  await app.close();
-  app = await build();
-  await app.listen({ host: '127.0.0.1', port: 0 });
-  await app.inject({ method: 'POST', url: `/api/agents/${id}/resume`, payload: {} });
-  await until('resumed', () => {
-    const current = healthy();
-    return current.onlineStatus === 'idle' ? current : undefined;
-  });
-  check(app.isles.store.agents.public(id).threadId === sessionId, 'Resume changed the session');
+  await restartAndResume();
   mark = lastId();
   await send('Send RESUMED_OK to this channel.');
   const resumed = await reply('resume reply', (body) => body.includes('RESUMED_OK'), mark);
@@ -227,6 +249,9 @@ try {
     status: run.status,
     items: run.items.map((item) => item.type),
   }));
+}
+try {
+  await verify();
   report.passed = true;
 } catch (error) {
   report.passed = false;

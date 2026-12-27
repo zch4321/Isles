@@ -95,15 +95,10 @@ export class AntigravityEnvironment implements AcpHarness {
       throw error;
     }
   }
-  /**
-   * Native errors and tool output may echo credentials from the shared home. They are
-   * read only to scrub them; nothing in the home is copied or written.
-   */
+  /** Only agy handles its OAuth files. Learn configured API and MCP secrets for redaction. */
   async learnSecrets() {
     this.redactor.add(process.env);
     const files: [string, (text: string) => unknown][] = [
-      [join(this.home, 'jetski-standalone-oauth-token'), JSON.parse],
-      [join(this.home, 'oauth_creds.json'), JSON.parse],
       [join(this.home, 'settings.json'), JSON.parse],
       [join(this.home, 'config', 'mcp_config.json'), JSON.parse],
       [join(this.home, '.env'), parseDotenv],

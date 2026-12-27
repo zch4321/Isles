@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-/** A real stdio process replaying the Antigravity CLI 1.5.27 ACP shapes captured in native probes. */
+/** A real stdio process replaying the Antigravity CLI 1.6.4 ACP shapes captured in native probes. */
 export async function antigravityFixture(root: string) {
   const home = join(root, 'gemini-home');
   await mkdir(home, { recursive: true });
@@ -16,7 +16,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const readline = require('node:readline');
-if (process.argv.includes('--version')) { console.log(process.env.AGY_FIXTURE_VERSION ?? '1.5.27'); process.exit(0); }
+if (process.argv.includes('--version')) { console.log(process.env.AGY_FIXTURE_VERSION ?? '1.6.4'); process.exit(0); }
 const dir = path.dirname(__filename);
 const settings = () => JSON.parse(fs.readFileSync(path.join(dir, 'agy-fixture.json'), 'utf8'));
 const record = (entry) => fs.appendFileSync(path.join(dir, 'agy-wire.jsonl'), JSON.stringify(entry) + '\n');
@@ -134,7 +134,7 @@ const steer = (frame) => {
   end('end_turn', current);
 };
 const handlers = {
-  initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: true, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {}, fork: {} }, mcpCapabilities: { http: true } }, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' }, authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }, { id: 'gemini-api-key', name: 'Gemini API key' }] }),
+  initialize: () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true, audio: true, embeddedContext: true }, sessionCapabilities: { resume: {}, close: {}, load: {}, list: {}, additionalDirectories: {}, fork: {} }, mcpCapabilities: { http: true }, auth: { logout: {} } }, agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' }, authMethods: [{ id: 'oauth-personal', name: 'Log in with Google' }, { id: 'gemini-api-key', name: 'Gemini API key' }, { id: 'agent-platform', name: 'Agent Platform' }] }),
   'session/new': ({ cwd }) => {
     if (settings().unauthenticated) throw { code: -32000, message: 'Authentication required' };
     const id = crypto.randomUUID();

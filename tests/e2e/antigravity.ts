@@ -62,7 +62,7 @@ class BrowserAgy implements AcpConnection {
           sessionCapabilities: { resume: {}, close: {}, load: {}, additionalDirectories: {} },
           mcpCapabilities: { http: true },
         },
-        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.27' },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.6.4' },
       };
     if (method === 'session/new') {
       const id = randomUUID();

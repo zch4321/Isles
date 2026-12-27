@@ -51,8 +51,9 @@ export class Redactor {
     return output
       .replace(/Bearer\s+[^\s"'\\]+/gi, 'Bearer [redacted]')
       .replace(/\b(?:sk-[\w-]+|eyJ[\w-]+\.[\w-]+\.[\w-]+)\b/g, '[redacted]')
+      .replace(/\b(?:ya29\.|1\/\/)[\w.-]+/g, '[redacted]')
       .replace(
-        /((?:access_token|refresh_token|api_key|authorization|cookie)\s*[=:]\s*)[^\s,;]+/gi,
+        /((?:access_token|refresh_token|id_token|client_secret|api_key|authorization|cookie)["']?\s*[=:]\s*["']?)[^\s,;"']+/gi,
         '$1[redacted]',
       );
   }
