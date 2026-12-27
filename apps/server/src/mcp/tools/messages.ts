@@ -56,7 +56,7 @@ export function registerMessages({
     'send_message',
     {
       description:
-        'Publish a text or image message in a channel you belong to. Pass agent:<agentId> to message another Agent directly; the chat is created on first send. Your personal channel (self) takes timer and event messages only. External channels use your bound platform account. Use replyTo for a sequence in the same channel and a stable clientId to deduplicate retries. Returns { seq, channelId, recipients }: the saved sequence, the actual channel, and the other Isles Agents in it with their status. Check read_messages for the external send result.',
+        'Publish text or images to a channel. Use agent:<agentId> for a direct chat, replyTo for a sequence in this channel, clientId to deduplicate retries, and notifyOnIdle to wake you after a recipient turn ends. Your self channel receives notices only. Returns { seq, channelId, recipients } with the saved sequence, actual channel and other Isles Agents with their status. Use read_messages for external send status.',
       inputSchema: {
         channelId: messageChannel,
         body: z.string().trim().max(32_000).default(''),

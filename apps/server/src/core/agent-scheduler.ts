@@ -148,8 +148,9 @@ export class AgentScheduler {
     const handle = this.handle(agentId);
     const revision = handle.controlRevision ?? 0;
     return () => {
-      this.running(agentId);
+      const current = this.running(agentId);
       if ((handle.controlRevision ?? 0) !== revision) throw new HttpError(409, conflict);
+      return current;
     };
   }
 
@@ -444,7 +445,7 @@ export class AgentScheduler {
     const activities = this.activities.allActivities(handle);
     const interruptions = activities.filter((active) => !active.finished && active.turnId);
     for (const active of activities)
-      this.activities.finishActivity(handle, active, 'interrupted', '用户停止了 Agent');
+      this.activities.finishActivity(handle, active, 'interrupted', 'Agent 已停止');
     if (
       client &&
       this.harnesses.get(this.store.agents.get(id).harness).descriptor.capabilities.interrupt

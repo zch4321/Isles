@@ -103,15 +103,7 @@ export class McpClients {
       .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
     return { tools, ...(page.nextCursor && { nextCursor: page.nextCursor }) };
   }
-  async call(
-    client: Client,
-    spec: McpServerConfig,
-    name: string,
-    args: Record<string, unknown>,
-    signal: AbortSignal,
-  ) {
-    if (spec.enabled_tools && !spec.enabled_tools.includes(name))
-      throw new HttpError(403, '请选择该服务已启用的工具');
+  async call(client: Client, name: string, args: Record<string, unknown>, signal: AbortSignal) {
     const value = CallToolResultSchema.parse(
       await client.callTool({ name, arguments: args }, CallToolResultSchema, {
         signal,
@@ -132,9 +124,13 @@ export class McpClients {
     return { content, isError: value.isError ?? false };
   }
 
-  async close() {
-    const opened = [...this.connections.values()];
-    this.connections.clear();
+  async closeExcept(keep: readonly string[]) {
+    const opened: Connection[] = [];
+    for (const [id, connection] of this.connections) {
+      if (keep.includes(id)) continue;
+      this.connections.delete(id);
+      opened.push(connection);
+    }
     await Promise.allSettled(
       opened.map(async ({ client, transport }) => {
         if (transport instanceof StreamableHTTPClientTransport && transport.sessionId)

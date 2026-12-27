@@ -93,6 +93,8 @@ test('member browser opens a real page, acts by ref and captures a shareable ima
     ).messages;
     expect(messages.at(-1).images[0].mimeType).toBe('image/png');
     await call(b, 'browser_snapshot', { tabId }, true);
+    await request.patch('/api/agents/' + a.id, { data: { tools: ['browser', 'preview'] } });
+    expect(await tree(a, tabId)).toContain('Only Alice');
     const other = await act(b, 'open', { url });
     expect(await tree(b, other.tabId)).toContain('No record');
     await call(a, 'browser_open', { url: 'file:///tmp/private' }, true);

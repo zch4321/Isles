@@ -25,15 +25,14 @@ export class AgentTools {
     store: Store,
   ) {
     this.unsubscribe = store.subscribe(({ type, agentId, data }) => {
+      if (type !== 'agent' || !agentId) return;
       if (
-        type === 'agent' &&
-        agentId &&
-        ('tools' in data ||
-          data.control === 'stopped' ||
-          data.lifecycle === 'deleted' ||
-          data.sessionReset === 'started')
+        data.control === 'stopped' ||
+        data.lifecycle === 'deleted' ||
+        data.sessionReset === 'started'
       )
         this.release(agentId);
+      else if ('tools' in data) this.release(agentId, store.agents.get(agentId).tools);
     });
     this.catalog = {
       tools: [
@@ -78,8 +77,7 @@ export class AgentTools {
   private access(agentId: string, key: 'tools' | 'skills', id: string) {
     const active = this.scheduler.controlGuard(agentId, '成员状态已变更，请重新查看可用能力');
     const check = () => {
-      active();
-      const member = this.scheduler.running(agentId);
+      const member = active();
       if (!member[key].includes(id) || !this.catalog[key].some((entry) => entry.id === id))
         throw new HttpError(403, '请从当前成员已启用的工具和技能中选择');
       return member;
@@ -92,13 +90,20 @@ export class AgentTools {
     this.serverPort = new URL(baseUrl).port;
   }
 
-  private release(id: string) {
-    for (const resources of [this.clients, this.browsers]) {
-      const resource = resources.get(id);
-      if (!resource) continue;
-      resources.delete(id);
-      const closing = resource.close().finally(() => this.retiring.delete(closing));
-      this.retiring.add(closing);
+  private retire(operation: Promise<void>) {
+    const closing = operation.finally(() => this.retiring.delete(closing));
+    this.retiring.add(closing);
+  }
+  private release(id: string, keep: readonly string[] = []) {
+    const mcp = this.clients.get(id);
+    if (mcp) {
+      if (!keep.length) this.clients.delete(id);
+      this.retire(mcp.closeExcept(keep));
+    }
+    const browser = this.browsers.get(id);
+    if (browser && !keep.includes('browser')) {
+      this.browsers.delete(id);
+      this.retire(browser.close());
     }
   }
   async close() {
@@ -125,18 +130,24 @@ export class AgentTools {
     return {
       list: (cursor?: string) =>
         clients.use(server, spec, workspace, check, (client) => clients.list(client, spec, cursor)),
-      call: (tool: string, args: Record<string, unknown>, signal: AbortSignal) =>
-        clients.use(server, spec, workspace, check, (client) =>
-          clients.call(client, spec, tool, args, signal),
-        ),
+      call: (tool: string, args: Record<string, unknown>, signal: AbortSignal) => {
+        if (spec.enabled_tools && !spec.enabled_tools.includes(tool))
+          throw new HttpError(403, '请选择该服务已启用的工具');
+        return clients.use(server, spec, workspace, check, (client) =>
+          clients.call(client, tool, args, signal),
+        );
+      },
     };
   }
 
   async readSkill(agentId: string, skill: string, resource?: string) {
     const check = this.access(agentId, 'skills', skill);
     const spec = this.config.skills[skill]!;
-    const directory = basename(spec.path) === 'SKILL.md' ? dirname(spec.path) : spec.path;
+    const singleFile = basename(spec.path) === 'SKILL.md';
+    const directory = singleFile ? dirname(spec.path) : spec.path;
     const file = resource ?? 'SKILL.md';
+    // Granting an entry file alone never grants its siblings (e.g. config.toml).
+    if (singleFile && file !== 'SKILL.md') throw new HttpError(403, '该技能仅授权了 SKILL.md 文件');
     if (
       isAbsolute(file) ||
       file.includes('\\') ||

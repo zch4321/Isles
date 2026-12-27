@@ -97,6 +97,15 @@ describe('managed tools and skills', () => {
     expect((await fromChild.listTools()).tools.map((x) => x.name)).not.toContain('list_mcp_tools');
     await f.api('PATCH', '/api/agents/' + agentId, { tools: ['missing'] }, 400);
   });
+  it('keeps a single skill file and its adjacent secrets separate', async () => {
+    const f = await fixture({ config: '[skills.one]\npath="SKILL.md"' });
+    await writeFile(join(f.temp.path, 'SKILL.md'), 'One file only');
+    const client = await f.connect(await f.create('Reader', { skills: ['one'] }));
+    expect(await f.ok(client, 'read_skill', { skill: 'one' })).toContain('One file only');
+    expect(
+      (await f.tool(client, 'read_skill', { skill: 'one', resource: 'config.toml' })).isError,
+    ).toBe(true);
+  });
   it('discovers and calls real stdio MCP tools in separate workspaces and releases them on stop', async () => {
     const f = await fixture({ config });
     const a = await f.create('A', { tools: ['desktop'] });
@@ -127,6 +136,8 @@ describe('managed tools and skills', () => {
       token: '[redacted]',
     });
     expect(await call(fromA)).toMatchObject({ calls: 2 });
+    await f.api('PATCH', '/api/agents/' + a.id, { tools: ['desktop', 'browser'] });
+    expect(await call(fromA)).toMatchObject({ calls: 3 });
     expect(await call(fromB)).toMatchObject({ calls: 1, cwd: b.workspace });
     await f.api('POST', '/api/agents/' + a.id + '/stop');
     expect((await f.tool(fromA, 'list_mcp_tools', service)).isError).toBe(true);
