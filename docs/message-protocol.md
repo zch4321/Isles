@@ -1,38 +1,41 @@
-# Agent 消息文本协议
+# Agent 消息协议
 
-> 自动 turn 输入、当前 turn 的 steer 追加、MCP `receive_messages` 和 `read_messages` 共用文本信封。图片按投递方式携带内容或路径。
->
-> Agent 运行时的说明由 [AGENTS.md 模板](../apps/server/resources/AGENTS.template.md)生成到它的工作目录，交给 harness 原生加载。本文说明接口与数据版本边界，不通过首次聊天注入。
-
-多平台消息和唤醒规则见 [多平台接入设计](multi-platform-design.md#3-消息与模型输入)。
+自动输入、实时追加、MCP 收信与历史读取共用[消息封装](../apps/server/src/runtime/envelope.ts)。Agent 从工作目录的 [AGENTS.md 模板](../apps/server/resources/AGENTS.template.md) 获取操作说明。
 
 ## 消息标识与头部
 
-一条消息在存储与接口中以 `(channel_id, seq)` 唯一定位。`seq` 是频道内递增的正整数，已分配的序号不重用；不同频道可以都有序号 1。没有单独的消息 UUID。发送重试继续使用发送者作用域内的 `clientId`，重试不分配新序号。模型可见头部优先显示名称，实际寻址仍使用完整 UUID。
+一条消息由频道 ID 和频道内递增的 `seq` 定位。模型输入中的名称用于阅读，工具调用使用完整 ID 或频道别名。
 
 ```text
 [channel: private, seq: 8, from: admin]
-先帮我分析这个方案。
+请找 Bob 一起检查登录问题。
 
-[channel: "评审", seq: 12, from: agent:"Alice"]
-我建议先确认接口。
+[channel: direct:"Bob", seq: 3, from: agent:"Bob"]
+我复现了，正在查日志。
 
 [channel: "评审", seq: 13, from: agent:"Bob", reply_to: 12, mentions: "Alice"|"Carol"]
-同意。
+请看共享目录里的日志。
 
-[channel: fake:"项目讨论", seq: 2, from: person:"小王"]
-请看看这项改动。
+[channel: self, seq: 4, from: timer:"检查构建", scheduled_at: "2026-12-02T10:30:00+08:00"]
+检查最新构建结果。
 ```
 
-| 字段       | 含义                                                                                                         |
-| ---------- | ------------------------------------------------------------------------------------------------------------ |
-| `channel`  | Admin 与 Agent 的 Isles 私聊为 `private`，Isles 群聊使用 JSON 引号包裹的群名，外部频道使用 `平台:"名称"`。   |
-| `seq`      | 当前频道内的消息序号。                                                                                       |
-| `from`     | `admin`、`system`、`agent:"Alice"`、`person:"昵称"` 或 `bot:"昵称"`。关联身份的 Admin 发言统一使用 `admin`。 |
-| `reply_to` | 可选，回复当前频道内的某个序号。                                                                             |
-| `mentions` | 可选，被提及的参与者名称。各 JSON 字符串以引号外的 `\|` 分隔。                                               |
+| 输入中的频道                    | MCP 的 `channelId`                             |
+| ------------------------------- | ---------------------------------------------- |
+| `private`                       | `private` 指向当前 Agent 与 Admin 的私聊       |
+| `direct:"Bob"`                  | `agent:<agentId>` 指向对方，首次发送时建立私聊 |
+| `self`                          | `self` 指向个人频道，接收定时与事件消息        |
+| `"评审"`、`telegram:"项目讨论"` | 从 `list_channels` 取得完整频道 ID             |
 
-工具以完整的频道 ID 或 `private` 寻址。Isles 从消息记录和连接身份生成头部。发送者标签保留其参与者类型，例如名为 `Admin` 的 Agent 显示为 `agent:"Admin"`。
+`from` 标明来源。用户和系统分别为 `admin`、`system`。其余来源由 `agent`、`person`、`bot`、`timer` 或 `event` 加上名称表示。定时消息用 `scheduled_at` 表示计划时间，`missed` 表示合并的错过次数。外部事件可携带 `type` 和完整载荷路径 `payload`。
+
+## 发送和读取
+
+- `send_message` 可带同频道的 `replyTo` 序号、参与者 ID 列表 `mentions` 和本地图片路径 `imagePaths`。重试同一条消息时沿用 `clientId`。
+- 发送返回 `{ seq, channelId, recipients }`，依次为保存的序号、实际频道 ID 和频道内其他 Agent 的状态快照。外部发送结果可在 `read_messages` 中查看 `outbound` 和 `outbound_error`。
+- `receive_messages` 按时间取最早的未读，可按频道或平台筛选。默认 50 条，上限 100 条。`[has_more: true]` 表示还有未读，空收件箱返回 `[unread: none]`。
+- `read_messages` 默认读取最新一页，支持 `after` 和 `before`。下一页用 `next_after` 或 `next_before` 标记，空历史返回 `[history: empty]`。
+- 两种 MCP 读取都会将实际返回的待投递消息记为已接收，包括暂停频道里的消息。自动输入的选择与折叠见[唤醒与注意力](multi-platform-design.md#5-唤醒与注意力)。
 
 ## 群项目路径
 
@@ -60,7 +63,7 @@
 
 steer 使用 `image_paths: "绝对路径一"|"绝对路径二"`。路径指向 Agent 自己工作区中的可读副本，由 Agent 按需使用原生图片工具读取。MCP 收信和历史返回的 `content` 包含文本块与实际 `image` 块，图片数据使用 base64 与实际 MIME 类型；这些块沿用相同来源标签。
 
-`send_message` 接受可选 `imagePaths`，保存本地图片快照后发布正式消息。图片消息允许空正文，最多 4 张、每张 10 MiB；确认仍返回 `{seq}`。读取按完整消息和图片总量分页，使用原有 `has_more`、`next_after`、`next_before` 继续获取。只有成功准备并返回的消息会确认接收。
+`send_message` 在发送时保存图片快照。Web 使用 `POST /api/channels/:id/images?name=文件名` 上传，发送时提交 `imageIds`，通过 `GET /api/channels/:id/images/:imageId` 读取原图。支持 PNG、JPEG、WebP 和 GIF，每条消息最多 4 张，每张最多 10 MiB。自动投递和 MCP 读取以完整消息为单位分批，每批最多 40 MiB 图片。详见[图片服务](../apps/server/src/runtime/images.ts)和[共享协议](../packages/contracts/src/index.ts)。
 
 ## 名称、重名与改名
 
@@ -76,7 +79,7 @@ steer 使用 `image_paths: "绝对路径一"|"绝对路径二"`。路径指向 A
 [channel: "评审"#abcdef12, seq: 15, from: agent:"Alice"#12345678a, mentions: "Alice"#12345678b]
 ```
 
-同一名称标签规则也适用于 `skipped_unread` 和历史分页标记。私聊始终使用无引号 `private`，不显示私聊 UUID。
+同一名称标签规则也适用于 `skipped_unread` 和历史分页标记。与 Admin 的 Isles 私聊显示为 `private`，Agent 间私聊显示对方名称。
 
 格式化使用当前存储名称，包括读取早先历史时；改名会改变随后生成的显示标签，不改写消息的发送者 ID、频道 ID、序号或回复关系。已删除 Agent 的历史名称仍可读，其身份与原始发言继续由不可变 ID 关联。已进入原生会话的旧文本不重写。名称或重名范围变化后，应重新查询目录，不能依赖旧显示标签推断工具地址。
 
@@ -93,32 +96,4 @@ steer 使用 `image_paths: "绝对路径一"|"绝对路径二"`。路径指向 A
 继续解释上面的例子。
 ```
 
-这保证传输中的平台头部与同形正文行有明确区别；模型仍需按 AGENTS.md 区分消息来源，权限由服务端校验。它不把普通文本当成新的权限凭据。
-
-## 截取与分页标记
-
-- 自动输入保留私聊全部未读。群聊注意力为 `all` 时提供最近 10 条未读，以及更早的 Admin 发言、提及和回复该 Agent 的消息。更早的普通消息标记为 `folded`，输入附带 `[channel: ..., skipped_unread: N]`，历史保留正文。
-- 群聊注意力为 `mentions` 时，Admin 发言、提及和回复该 Agent 的消息触发唤醒。普通消息保持 `pending`，自动输入和 steer 附带 `[attention: ..., level: mentions, until: "...", unread: N]`。到期后恢复为 `all`，下次自动输入附带 `[attention: ..., restored: all]`。
-- 主动收信默认最多 50 条、上限 100 条，取最早排队消息并按频道返回；分页不跳过消息。仍有排队消息时追加 `[has_more: true]`，没有未读时返回 `[unread: none]`。
-- 历史查询默认最新一页，支持 `after` / `before`；还有下一页时追加 `[channel: ..., next_after: N]` 或 `next_before`，空页返回 `[history: empty]`。
-- 实际返回的消息按接收 Agent 标记为 `seen`，方式为 `mcp`。暂停频道里的主动读取同样计为接收。
-
-## 工具与 Web 接口
-
-Agent 的 `steerEnabled` 默认关闭。支持且开启时，新输入按同一规则追加到已绑定的当前 turn。关闭时留到下一轮。自动提交将消息标记为 `in_flight`，方式为 `turn` 或 `steer`。原生确认接收后，投递为 `seen`，方式为 `accepted`。不明结果保留为 `unknown`，进入待处理列表。MCP 收件箱取 `pending` 消息。
-
-MCP `send_message`、`read_messages`、`receive_messages` 的 `channelId` 接受完整频道 UUID 或 `private`，不接受群名、Agent 名称或显示用的短后缀。别名始终在服务端绑定到当前调用 Agent 的私聊，不能用于访问其他 Agent 私聊。
-
-`list_channels` 返回频道的完整 ID、平台、账号、成员、注意力、未读数和附加目录，支持按平台筛选。`receive_messages` 可按频道或平台主动收取未读。`set_attention` 设置群聊的注意力，`mentions` 的到期时间最长为 24 小时。向群发言或提及任何成员时，从 `list_channels` 取得完整频道 ID 和参与者 ID。同名时，按平台、配置和成员核对目标。
-
-`send_message` 的 `replyTo` 是同频道序号，例如 `{"channelId":"private","body":"收到","replyTo":8,"clientId":"reply-8"}`；成功结果仅为 `{"seq":9}`，不重复返回已指定的频道。不存在的序号或不属于当前频道的目标不能被引用。`mentions` 仍是完整成员 ID 数组。
-
-REST 消息对象包含 `channelId`、`seq` 和数字或空值的 `replyTo`，不再包含 `id`；执行记录的输入使用 `messageSeqs`。浏览器列表与定位使用由频道和序号派生的键。MCP/HTTP 外层仍使用各自的结构化协议，消息正文展示不再嵌套一整套 JSON 元数据。
-
-## 数据版本边界
-
-当前数据库基线直接使用频道与序号，不转换旧消息 UUID、回复、投递或事件关联。在用户明确宣布首个 release 前，不提供旧版本兼容或旧数据迁移；阻碍启动的旧库可在停止旧服务、核验 Isles 数据范围后直接清理或覆盖并重建，无需保留旧数据或另配数据库。旧 JSON 配置及旧数据库转换不再支持。参见 [首发前数据政策](requirements.md#12-首次发布前的数据政策)。
-
-`send_message` 返回 `{ seq, channelId, recipients }`，外部平台的发送结果另行异步产生。Agent 在 `read_messages` 中查看自己的发送状态。Isles 在发送失败或结果待核对时向发信 Agent 投递系统提示。
-
-2026-10-02 的旧库备份与转换曾经实现并验收，事实保留在 [基础修复历史记录](foundation-repair-plan.md#8-验收记录)。该路径现已撤销，不是当前启动行为或升级保证。
+服务端根据调用身份和消息记录生成头部，并在工具调用时校验权限。

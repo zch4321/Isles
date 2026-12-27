@@ -5,8 +5,8 @@ const anchor = (source: string) => /<a [^>]*>/.exec(renderMarkdown(source))?.[0]
 
 describe('Agent message links', () => {
   it('opens local file citations in VS Code with their line', () => {
-    expect(anchor('[派工语义](/Users/me/Isles/docs/orchestration-design.md:57)')).toBe(
-      '<a href="vscode://file/Users/me/Isles/docs/orchestration-design.md:57" class="md-file" title="在 VS Code 中打开：/Users/me/Isles/docs/orchestration-design.md:57">',
+    expect(anchor('[图片消息](/Users/me/Isles/docs/message-protocol.md:57)')).toBe(
+      '<a href="vscode://file/Users/me/Isles/docs/message-protocol.md:57" class="md-file" title="在 VS Code 中打开：/Users/me/Isles/docs/message-protocol.md:57">',
     );
     expect(editorLink('/repo/src/app.ts#L12C3-L20')?.href).toBe(
       'vscode://file/repo/src/app.ts:12:3',
