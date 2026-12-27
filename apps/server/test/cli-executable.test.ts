@@ -149,9 +149,14 @@ describe('DSH desktop executable discovery', () => {
 
   it('runs a configured desktop launcher without searching registered installations', async () => {
     const f = await desktopFixture();
+    const version = '0.3.0-rc.4';
     expect(
-      await findDshExecutable({ ...f.options, binary: f.launcher }, f.probe(dshVersion)),
-    ).toMatchObject({ file: await realpath(f.binary), env: { ELECTRON_RUN_AS_NODE: '1' } });
+      await findDshExecutable({ ...f.options, binary: f.launcher }, f.probe(version)),
+    ).toMatchObject({
+      version,
+      file: await realpath(f.binary),
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    });
     expect(windowsInstallDirectories).not.toHaveBeenCalled();
   });
 

@@ -16,7 +16,7 @@ export function findDshExecutable(
       name: 'dsh',
       displayName: 'DeepSeek Harness',
       npmEntry: '@deepseek-ai/dsh/lib/bin.js',
-      versionPattern: /^0\.2\.\d+(?:[-+][\w.-]+)?$/,
+      versionPattern: /^0\.[23]\.\d+(?:[-+][\w.-]+)?$/,
       resolveCommand: desktopCommand,
       installDirectories: (home, environment) =>
         (options.platform ?? process.platform) === 'darwin'
