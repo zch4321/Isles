@@ -102,7 +102,7 @@ export const modelInfoSchema = z
   .passthrough();
 export type OpenCodeModel = z.infer<typeof modelInfoSchema>;
 export const modelsResponseSchema = z.object({ data: z.array(modelInfoSchema) });
-export const defaultModelResponseSchema = z.object({ data: modelInfoSchema.optional() });
+export const defaultModelResponseSchema = z.object({ data: modelInfoSchema.nullish() });
 const tokenCount = z.number().finite().nonnegative();
 export const contextResponseSchema = z.object({
   data: z.array(

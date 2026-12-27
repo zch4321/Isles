@@ -14,7 +14,7 @@ interface Request {
 }
 
 /** Scripted model responses exercise the real OpenCode CLI and tools without a remote account. */
-export async function localOpenCodeProvider() {
+export async function localOpenCodeProvider(script?: (messages: Message[]) => string | undefined) {
   let groupChannel = '';
   const completed = new Set<string>();
   const questioned = new Set<string>();
@@ -66,7 +66,14 @@ export async function localOpenCodeProvider() {
       let call: { name: string; arguments: string } | undefined;
       let content = 'Native acceptance complete.';
       let delay = 500;
-      if (prompt.includes('OPENCODE_BACKGROUND_START')) {
+      if (script) {
+        const code = script(input.messages);
+        if (code) {
+          const tool = find(/execute$/);
+          if (!tool) throw new Error('Native execute tool missing');
+          call = { name: tool.function.name, arguments: JSON.stringify({ code }) };
+        }
+      } else if (prompt.includes('OPENCODE_BACKGROUND_START')) {
         if (!backgroundLaunched) {
           const tool = find(/subagent$/);
           if (!tool) throw new Error('Native subagent tool missing');

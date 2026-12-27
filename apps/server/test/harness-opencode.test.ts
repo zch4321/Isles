@@ -965,6 +965,24 @@ describe('OpenCode v2 adapter', () => {
     expect(f.native.closed).toBe(true);
   });
 
+  it('waits for a cold catalog and accepts a null default without losing usable models', async () => {
+    const f = await fixture();
+    let snapshots = 0;
+    f.native.onRequest = ({ path }) => {
+      if (path.split('?')[0] === '/api/model')
+        return { data: ++snapshots === 1 ? [] : [fixtureModel] };
+      if (path.split('?')[0] === '/api/model/default') return { data: null };
+    };
+    expect(await f.adapter.catalog.status()).toMatchObject({
+      available: true,
+      authenticated: true,
+    });
+    expect(await f.adapter.catalog.models()).toMatchObject([
+      { model: 'fixture/fixture-model', isDefault: false },
+    ]);
+    expect(snapshots).toBe(2);
+  });
+
   it('reports an enabled CLI with no usable models as unauthenticated', async () => {
     const f = await fixture();
     f.native.onRequest = ({ path }) => {

@@ -1,6 +1,7 @@
 import type { Model } from '@isles/contracts';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { CachedCatalog, type CatalogSnapshot } from '../shared/catalog-cache.js';
 import { OpenCodeClient, type OpenCodeClientFactory, type OpenCodeConnection } from './client.js';
 import type { OpenCodeEnvironment } from './environment.js';
@@ -38,10 +39,15 @@ export class OpenCodeCatalog extends CachedCatalog {
       await client.start();
       await this.environment.learnCredentials(client);
       const query = `?location%5Bdirectory%5D=${encodeURIComponent(cwd)}`;
-      // Native integration.list waits for Plugin.awaitActivation in this exact location;
-      // model.list itself returns an early snapshot while providers are still activating.
+      // Plugin activation can still be publishing models after integration.list returns.
+      // Do not cache an empty startup snapshot for the whole catalog TTL.
       await client.request('GET', `/api/integration${query}`);
-      const catalog = modelsResponseSchema.parse(await client.request('GET', `/api/model${query}`));
+      let catalog = modelsResponseSchema.parse(await client.request('GET', `/api/model${query}`));
+      for (const delay of [50, 100, 200, 400, 800, 1000]) {
+        if (catalog.data.length) break;
+        await wait(delay);
+        catalog = modelsResponseSchema.parse(await client.request('GET', `/api/model${query}`));
+      }
       const selected = defaultModelResponseSchema.parse(
         await client.request('GET', `/api/model/default${query}`),
       ).data;
@@ -54,7 +60,7 @@ export class OpenCodeCatalog extends CachedCatalog {
           description: modelKey(model),
           supportedReasoningEfforts: ['default', ...model.variants.map((variant) => variant.id)],
           defaultReasoningEffort: 'default',
-          isDefault: selected !== undefined && modelKey(model) === modelKey(selected),
+          isDefault: selected != null && modelKey(model) === modelKey(selected),
         }));
       const authenticated = models.length > 0;
       return {
