@@ -11,7 +11,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { mkdtempDisposable, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { agentRoot } from '../src/runtime/workspace.js';
@@ -240,10 +240,11 @@ describe('event sources over MCP', () => {
     const big = JSON.stringify({ data: 'x'.repeat(40_000) });
     await f.hook(created.url, big);
     const read = await f.ok(fromAlice, 'read_messages', { channelId: 'self' });
-    const file = /payload: "([^"]+)"/.exec(read)?.[1];
-    expect(file).toContain(`/.isles/events/${created.sourceId}/`);
-    expect((await stat(file!)).mode & 0o777).toBe(0o600);
-    expect(await readFile(file!, 'utf8')).toBe(big);
+    const encoded = /payload: ("(?:[^"\\]|\\.)*")/.exec(read)?.[1];
+    const file = JSON.parse(encoded!) as string;
+    expect(file).toContain(join(sep, '.isles', 'events', created.sourceId) + sep);
+    if (process.platform !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(await readFile(file, 'utf8')).toBe(big);
     expect(read).toContain('[truncated]');
 
     await f.ok(fromAlice, 'delete_event_source', { sourceId: created.sourceId });

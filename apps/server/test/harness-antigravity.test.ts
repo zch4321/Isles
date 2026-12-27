@@ -149,7 +149,8 @@ describe('Antigravity CLI discovery and launch', () => {
     await ordinary.created();
     const full = await fixture({ dangerFullAccess: true });
     await full.created();
-    const custom = await fixture({}, '/tmp/isles-custom-gemini');
+    const home = join(tmpdir(), 'isles-custom-gemini');
+    const custom = await fixture({}, home);
     await custom.created();
     const launch = async (f: Awaited<ReturnType<typeof fixture>>) =>
       (await f.cli.records()).find((frame) => frame.type === 'launch')!.args;
@@ -159,12 +160,7 @@ describe('Antigravity CLI discovery and launch', () => {
       '--process-per-session',
       '--dangerously-skip-permissions',
     ]);
-    expect(await launch(custom)).toEqual([
-      'acp',
-      '--process-per-session',
-      '--gemini-dir',
-      '/tmp/isles-custom-gemini',
-    ]);
+    expect(await launch(custom)).toEqual(['acp', '--process-per-session', '--gemini-dir', home]);
   });
 });
 

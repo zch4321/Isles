@@ -277,8 +277,10 @@ describe('event sources', () => {
     expect(payload.startsWith(join(f.shared, '.isles', 'events', sourceId))).toBe(true);
     expect(payload).toMatch(/\d{8}T\d{9}Z-[0-9a-f-]{36}\.txt$/);
     expect(readFileSync(payload, 'utf8')).toBe(emoji);
-    expect(statSync(payload).mode & 0o777).toBe(0o600);
-    expect(statSync(join(f.shared, '.isles', 'events', sourceId)).mode & 0o777).toBe(0o700);
+    if (process.platform !== 'win32') {
+      expect(statSync(payload).mode & 0o777).toBe(0o600);
+      expect(statSync(join(f.shared, '.isles', 'events', sourceId)).mode & 0o777).toBe(0o700);
+    }
     expect(message!.sourceMeta!.type).toBe('push');
 
     const json = JSON.stringify({ items: Array.from({ length: 3000 }, (_, index) => ({ index })) });
