@@ -14,7 +14,9 @@ import {
   Workflow,
   Wrench,
 } from '@lucide/vue';
-import { computed, ref, watch, type Component } from 'vue';
+import { computed, ref, watch, inject, type Component } from 'vue';
+import { openReference } from '@/lib/collaboration';
+import { useChannels } from '@/api/queries';
 import {
   formatDuration,
   formatTime,
@@ -33,6 +35,8 @@ const props = defineProps<{
 
 // Runs still in progress start expanded so their activity is visible.
 const open = ref(props.run.status === 'active');
+const locate = inject(openReference, undefined);
+const channels = useChannels();
 watch(
   () => props.focused,
   (focused) => {
@@ -109,6 +113,20 @@ const itemStatus = (status: string) =>
     <div class="space-y-3 border-t border-line px-3 py-3">
       <p v-if="inputs" class="text-xs text-ink-3">输入：{{ inputs }}</p>
       <p v-else class="text-xs text-ink-3">原生活动</p>
+      <div v-if="open && run.inputs.length" class="flex flex-wrap gap-2">
+        <template v-for="input in run.inputs" :key="input.channelId">
+          <button
+            v-for="seq in input.messageSeqs"
+            :key="seq"
+            class="rounded bg-surface-2 px-2 py-1 text-xs text-primary-ink"
+            @click="locate?.({ channelId: input.channelId, seq })"
+          >
+            {{ channels.data.value?.channels.find((c) => c.id === input.channelId)?.name }} #{{
+              seq
+            }}
+          </button>
+        </template>
+      </div>
       <p class="font-mono text-[11px] break-all text-ink-4">
         turn {{ run.turnId ?? '等待原生接受' }}
       </p>

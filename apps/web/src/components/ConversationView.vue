@@ -2,7 +2,8 @@
 import type { Delivery, QuestionAnswer } from '@isles/contracts';
 import { useMutation, useQueryClient } from '@tanstack/vue-query';
 import { CircleAlert, Clock3, Link2, LoaderCircle, Pause, RefreshCw, X } from '@lucide/vue';
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch, provide } from 'vue';
+import { citeMessage } from '@/lib/collaboration';
 import {
   answerQuestion,
   controlAgent,
@@ -48,6 +49,7 @@ import { findMentions } from '@/lib/mentions';
 import { focusSection, type AgentFocus, type MessageFocus } from '@/lib/navigation';
 
 const props = defineProps<{
+  noticeCount: number;
   channelId: string;
   inspectorOpen: boolean;
   subscribeToMessages: SubscribeToMessages;
@@ -55,6 +57,9 @@ const props = defineProps<{
   messageFocus: MessageFocus | undefined;
 }>();
 const emit = defineEmits<{
+  home: [];
+  ask: [text: string, members: string[]];
+  group: [members: string[]];
   back: [];
   toggleInspector: [];
   openInspector: [];
@@ -192,6 +197,17 @@ const exporting = useMutation({
 });
 
 const draft = useDraft(() => props.channelId);
+provide(citeMessage, {
+  enabled: () => canSend.value,
+  reply: (message) => {
+    if (!canSend.value || message.channelId !== props.channelId) return;
+    draft.value.reply = {
+      seq: message.seq,
+      label: message.senderName + ' · ' + (message.body.slice(0, 180) || '图片'),
+    };
+    document.querySelector<HTMLTextAreaElement>('main textarea')?.focus();
+  },
+});
 async function submit() {
   if (!canSend.value) return;
   const id = props.channelId;
@@ -213,6 +229,7 @@ async function submit() {
     await sendMessage(id, { ...input, ...(mentions && { mentions }) });
     history.append();
     settle(id, input.clientId);
+    if (current.reply?.seq === input.replyTo) delete current.reply;
     // Remove only the snapshot sent; new text and images stay in this conversation's draft.
     clearSubmitted(id, body, keys);
   } catch (error) {
@@ -294,6 +311,13 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
         @toggle-inspector="emit('toggleInspector')"
         @export="exporting.mutate(channelId)"
       />
+      <button
+        v-if="noticeCount"
+        class="border-b border-line px-4 py-2 text-left text-xs text-primary-ink md:hidden"
+        @click="emit('home')"
+      >
+        协作全景 · {{ noticeCount }} 条提醒
+      </button>
       <div
         v-if="agent?.error"
         role="alert"
@@ -340,7 +364,7 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
         </div>
         <p v-if="syncError" role="status" class="text-xs text-st-error">{{ syncError }}</p>
         <section
-          v-if="questions.length && canSend"
+          v-if="questions.length"
           aria-label="等待回答的问题"
           class="max-h-[45dvh] space-y-3 overflow-y-auto pr-1"
         >
@@ -363,6 +387,17 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
           <Pause v-if="notice.held" class="size-3.5 shrink-0" aria-hidden="true" />
           <Clock3 v-else class="size-3.5 shrink-0" aria-hidden="true" />{{ notice.text }}
         </p>
+        <div
+          v-if="canSend && draft.reply"
+          class="flex items-center gap-2 rounded-lg bg-primary-soft px-3 py-2 text-xs text-primary-ink"
+        >
+          <span class="min-w-0 flex-1 truncate"
+            >回复 #{{ draft.reply.seq }} · {{ draft.reply.label }}</span
+          >
+          <button class="icon-action" aria-label="取消引用" @click="delete draft.reply">
+            <X />
+          </button>
+        </div>
         <MessageComposer
           v-if="canSend"
           v-model="draft.body"
@@ -378,10 +413,37 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
         />
         <p
           v-else-if="agentChat"
-          data-testid="agent-chat-notice"
           class="rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-ink-2 sm:px-4"
         >
-          {{ agentChatNotice }}
+          <span data-testid="agent-chat-notice">{{ agentChatNotice }}</span>
+          <button
+            v-if="!channel.deletedAt && externalMembers.length > 1"
+            class="ml-2 text-primary-ink"
+            @click="
+              emit(
+                'ask',
+                '',
+                externalMembers.map((a) => a.id),
+              )
+            "
+          >
+            分别询问
+          </button>
+          <span v-if="!channel.deletedAt" class="mt-2 flex flex-wrap gap-3 text-primary-ink">
+            <button v-for="peer in externalMembers" :key="peer.id" @click="emit('agent', peer.id)">
+              私聊 {{ peer.name }}
+            </button>
+            <button
+              @click="
+                emit(
+                  'group',
+                  externalMembers.map((a) => a.id),
+                )
+              "
+            >
+              拉群讨论
+            </button>
+          </span>
         </p>
         <p
           v-else-if="selfChat"

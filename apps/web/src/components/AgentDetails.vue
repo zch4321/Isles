@@ -14,7 +14,7 @@ import {
   Trash2,
 } from '@lucide/vue';
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
-import { controlAgent, controlAgentTree, updateAgent } from '@/api/isles';
+import { controlAgent, controlAgentTree, interruptAgent, updateAgent } from '@/api/isles';
 import {
   invalidateAll,
   useChannels,
@@ -74,6 +74,7 @@ const platformName = usePlatformName();
 const workspaceSettings = useWorkspaceSettings();
 const harnessName = useHarnessName(() => props.agent.harness);
 const supportsSteer = useHarnessCapability(() => props.agent.harness, 'steer');
+const supportsInterrupt = useHarnessCapability(() => props.agent.harness, 'interrupt');
 const editOpen = ref(false);
 const deleteOpen = ref(false);
 const contextOpen = ref(false);
@@ -90,6 +91,10 @@ const issue = computed(() =>
 const reason = computed(
   () => props.agent.error ?? (issue.value && 'error' in issue.value ? issue.value.error : null),
 );
+const interrupt = useMutation({
+  mutationFn: (runId: string) => interruptAgent(props.agent.id, runId),
+  onSettled: () => queryClient.invalidateQueries({ queryKey: ['agent', props.agent.id] }),
+});
 const resume = useMutation({
   mutationFn: () => controlAgent(props.agent.id, 'resume'),
   onSuccess: () =>
@@ -582,6 +587,25 @@ watch(
       </div>
       <ol v-else class="mt-3 space-y-2">
         <li v-for="run in visibleRuns" :key="run.id">
+          <template
+            v-if="
+              supportsInterrupt &&
+              run.status === 'active' &&
+              run.threadId === agent.threadId &&
+              run.turnId
+            "
+          >
+            <button
+              class="sub-action mb-2"
+              :disabled="interrupt.isPending.value"
+              @click="interrupt.mutate(run.id)"
+            >
+              中断本回合
+            </button>
+            <p v-if="interrupt.error.value" role="alert" class="text-xs text-st-error">
+              {{ interrupt.error.value.message }}
+            </p>
+          </template>
           <RunCard
             :run="run"
             :inputs="inputs(run)"

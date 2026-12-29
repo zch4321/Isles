@@ -9,6 +9,15 @@ import { receiptLabel } from '@/lib/format';
 const props = defineProps<{ deliveries: Delivery[]; directory: Directory }>();
 const emit = defineEmits<{ inspect: [delivery: Delivery] }>();
 const open = ref(false);
+function deliveryMode(d: Delivery) {
+  if (d.status === 'folded') return '已折叠';
+  if (d.status === 'dropped') return '已取消';
+  if (d.status === 'pending') return '排队中';
+  if (d.status === 'in_flight') return '投递中';
+  if (d.mode === 'mcp') return '主动读取';
+  if (d.steerId) return '已追加';
+  return d.status === 'seen' ? '已接收' : '';
+}
 const rows = computed(() =>
   props.deliveries.map((delivery) => ({
     delivery,
@@ -41,7 +50,14 @@ function inspect(delivery: Delivery) {
       >
         <CircleAlert class="size-3.5" aria-hidden="true" />需处理
       </button>
-      <span v-else>{{ one.label }}</span>
+      <button
+        v-else-if="one.delivery.runId && one.delivery.status !== 'folded'"
+        class="text-ink-3 hover:underline"
+        @click="inspect(one.delivery)"
+      >
+        {{ one.label }} · {{ deliveryMode(one.delivery) }} · 查看执行
+      </button>
+      <span v-else>{{ one.label }} · {{ deliveryMode(one.delivery) }}</span>
     </template>
     <PopoverRoot v-else v-model:open="open">
       <PopoverTrigger
@@ -72,8 +88,17 @@ function inspect(delivery: Delivery) {
                 >
                   需处理
                 </button>
-                <span v-else class="shrink-0 text-ink-3">{{ row.label }}</span>
+                <span v-else class="shrink-0 text-ink-3"
+                  >{{ row.label }} · {{ deliveryMode(row.delivery) }}</span
+                >
               </div>
+              <button
+                v-if="row.delivery.runId && row.delivery.status !== 'folded'"
+                class="mt-1 text-primary-ink hover:underline"
+                @click="inspect(row.delivery)"
+              >
+                查看对应执行
+              </button>
               <p
                 v-if="row.label === '需处理' && row.delivery.reason"
                 class="mt-1 break-words text-ink-3"

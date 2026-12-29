@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { messageKey, type Delivery, type Message, type MessageImage } from '@isles/contracts';
 import { AtSign, CornerDownRight } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import { computed, ref, inject } from 'vue';
+import {
+  comparisonId,
+  openComparison,
+  openReference,
+  openRun,
+  citeMessage,
+} from '@/lib/collaboration';
+import { Reply } from '@lucide/vue';
 import { imageUrl } from '@/api/isles';
 import MarkdownContent from './MarkdownContent.vue';
 import MessageOutbound from './MessageOutbound.vue';
@@ -30,6 +38,13 @@ const props = defineProps<{
 defineEmits<{ jump: [id: string]; inspect: [delivery: Delivery] }>();
 const segments = computed(() => mentionSegments(props.message.body, props.mentions));
 const selectedImage = ref<MessageImage>();
+const compare = inject(openComparison, undefined);
+const locate = inject(openReference, undefined);
+const inspect = inject(openRun, undefined);
+const cite = inject(citeMessage, undefined);
+const comparison = computed(() =>
+  props.message.senderKind === 'admin' ? comparisonId(props.message.clientId) : undefined,
+);
 </script>
 
 <template>
@@ -80,6 +95,48 @@ const selectedImage = ref<MessageImage>();
           >{{ formatTime(message.createdAt) }}</time
         >
       </div>
+      <button
+        v-if="cite?.enabled()"
+        class="message-reply icon-action absolute top-1 right-2 bg-surface shadow-1 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+        :aria-label="'引用消息 #' + message.seq"
+        @click="cite.reply(message)"
+      >
+        <Reply />
+      </button>
+      <div v-if="message.sourceMeta?.turnEnd" class="flex gap-4 text-xs text-primary-ink">
+        <button @click="locate?.(message.sourceMeta.turnEnd)">
+          原消息 #{{ message.sourceMeta.turnEnd.seq }}
+        </button>
+        <button
+          @click="inspect?.(message.sourceMeta.turnEnd.agentId, message.sourceMeta.turnEnd.runId)"
+        >
+          查看对应执行
+        </button>
+      </div>
+      <button
+        v-if="comparison && compare"
+        class="my-1 rounded-md bg-primary-soft px-2 py-1 text-xs text-primary-ink"
+        @click="compare(comparison)"
+      >
+        对照回复 ↗
+      </button>
+      <span
+        v-if="message.sourceMeta?.important"
+        class="my-1 inline-block rounded-md bg-primary-soft px-2 py-1 text-xs text-primary-ink"
+        >重要告知</span
+      >
+      <span
+        v-if="message.sourceMeta?.waitingFor"
+        class="my-1 inline-block rounded-md bg-attention-soft px-2 py-1 text-xs text-attention-ink"
+        >{{
+          message.sourceMeta.waitingFor.reason
+            ? '等待 ' +
+              (directory.get(message.sourceMeta.waitingFor.agentId)?.name ?? '成员') +
+              ' · ' +
+              message.sourceMeta.waitingFor.reason
+            : '等待结束'
+        }}</span
+      >
       <p
         v-if="message.sourceMeta?.scheduledAt"
         data-testid="source-meta"

@@ -206,6 +206,10 @@ test('refreshes shared settings and preserves directory drafts during incoming u
     await expect(settings.getByRole('button', { name: '保存目录', exact: true })).toBeDisabled();
     await settings.getByRole('button', { name: '取消', exact: true }).click();
 
+    await page
+      .getByRole('navigation', { name: 'Agents', exact: true })
+      .getByRole('button', { name: /目录刷新 Agent/ })
+      .click();
     await page.getByRole('button', { name: 'Agent 详情', exact: true }).click();
     const inspector = page.getByTestId('inspector');
     await expect(

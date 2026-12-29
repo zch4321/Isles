@@ -6,6 +6,8 @@ import {
   Clock3,
   FolderOpen,
   Inbox,
+  Network,
+  MessagesSquare,
   Link2,
   LoaderCircle,
   Plus,
@@ -39,8 +41,10 @@ import {
   isSelfChannel,
 } from '@/lib/channels';
 
-defineProps<{ selectedId: string }>();
+defineProps<{ selectedId: string; home: boolean; noticeCount: number }>();
 defineEmits<{
+  home: [];
+  ask: [];
   select: [id: string];
   create: [kind: 'agent' | 'group'];
   bulkDelete: [kind: 'agent' | 'group'];
@@ -220,6 +224,12 @@ async function refresh() {
       </Button>
     </header>
 
+    <div class="space-y-1 px-3 pb-4">
+      <button class="side-action" :aria-current="home ? 'page' : undefined" @click="$emit('home')">
+        <Network />协作全景<span v-if="noticeCount" class="side-count">{{ noticeCount }}</span>
+      </button>
+      <button class="side-action" @click="$emit('ask')"><MessagesSquare />分别私聊</button>
+    </div>
     <div class="space-y-2 px-4 pb-4">
       <div class="relative">
         <Search

@@ -5,6 +5,8 @@ import {
   adminIdentityListSchema,
   adminLinkCodeSchema,
   agentDetailSchema,
+  overviewSchema,
+  runStatusSchema,
   agentSchema,
   capabilityCatalogSchema,
   attentionListSchema,
@@ -149,6 +151,11 @@ export const fetchAgents = (includeDeleted = false) =>
     z.object({ agents: z.array(agentSchema), cursor: z.number() }),
   );
 export const fetchAgentDetail = (id: string) => api(`/agents/${id}`, agentDetailSchema);
+export const fetchOverview = (hours: number) => api(`/overview?hours=${hours}`, overviewSchema);
+export const fetchComparison = (id: string) =>
+  api(`/comparisons/${id}`, z.object({ messages: z.array(messageSchema) }));
+export const interruptAgent = (id: string, runId: string) =>
+  api(`/agents/${id}/interrupt`, z.object({ status: runStatusSchema }), { runId });
 export const createAgent = (input: CreateAgent) => api('/agents', agentSchema, input);
 export const createAgents = (input: CreateAgents) =>
   api('/agents/batch', z.object({ agents: z.array(agentSchema).min(1) }), input);
