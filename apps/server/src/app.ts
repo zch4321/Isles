@@ -211,6 +211,15 @@ export async function buildApp(options: AppOptions) {
   app.get('/api/capabilities', () => runtime.tools.list());
   app.get('/api/platforms', () => ({ platforms: platforms.list() }));
   app.get<{ Reply: PendingResponse }>('/api/pending', () => ({ items: store.views.listPending() }));
+  app.get('/api/overview', (request) => {
+    const { hours } = z
+      .object({ hours: z.coerce.number().int().min(1).max(168).default(24) })
+      .parse(request.query);
+    return store.views.overview(hours);
+  });
+  app.get<{ Params: { id: string } }>('/api/comparisons/:id', (request) => ({
+    messages: store.views.comparison(z.uuid().parse(request.params.id)),
+  }));
   app.get('/api/attention', () => ({ attention: store.attention.list() }));
   app.get('/api/workspaces', () => workspace.workspaceSettings());
   app.put('/api/workspaces', (request) =>
@@ -279,6 +288,12 @@ export async function buildApp(options: AppOptions) {
   };
   app.post('/api/agents/:id/stop', control('stopped'));
   app.post('/api/agents/:id/resume', control('running'));
+  app.post<{ Params: { id: string } }>('/api/agents/:id/interrupt', (request) =>
+    runtime.scheduler.interrupt(
+      request.params.id,
+      z.object({ runId: z.uuid() }).parse(request.body).runId,
+    ),
+  );
   app.post<{ Params: { id: string } }>('/api/agents/:id/new-session', (request) =>
     runtime.agents.newSession(request.params.id),
   );

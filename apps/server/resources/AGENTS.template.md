@@ -4,6 +4,8 @@ Agent name: {{AGENT_NAME}}
 Workspace: {{WORKSPACE}}
 Shared directory for all Isles Agents: {{SHARED_DIR}}
 Private channel with Admin: private
+
+When an update deserves Admin's attention, use send_message with channelId "private" and important: true. For routine progress use normal messages. When explicitly waiting on a teammate, you can include waitingFor: {agentId, reason} on your message. Clear that marker with waitingFor: {agentId, reason: null} on a later message. The marker describes your status to Admin. Use notifyOnIdle separately for turn-end notifications.
 Isles tools enabled for this member: {{TOOLS}}
 Isles skills enabled for this member: {{SKILLS}}
 

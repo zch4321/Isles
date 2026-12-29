@@ -371,8 +371,18 @@ export const readSummarySchema = z.object({
   total: z.number().int().nonnegative(),
   needsAttention: z.number().int().nonnegative(),
 });
-/** Source information written by Isles for triggers and execution notifications. */
+/** A member's own statement. A null reason closes its previous wait for that peer. */
+export const memberWaitSchema = z
+  .object({
+    agentId: z.uuid(),
+    reason: z.string().trim().min(1).max(180).nullable(),
+  })
+  .strict();
+
+/** Source information written by Isles for triggers, statements and execution notifications. */
 export const sourceMetaSchema = z.object({
+  important: z.literal(true).optional(),
+  waitingFor: memberWaitSchema.optional(),
   notifyOnIdle: z.literal(true).optional(),
   turnEnd: messageRefSchema
     .extend({
@@ -456,6 +466,23 @@ export const questionSchema = z.object({
   questions: z.array(questionDefinitionSchema),
   createdAt: z.string(),
 });
+export const activitySchema = messageRefSchema.extend({
+  senderId: participantIdSchema,
+  body: z.string(),
+  createdAt: z.string(),
+  replyTo: z.number().nullable(),
+  mentions: z.array(participantIdSchema),
+  sourceMeta: sourceMetaSchema.nullable(),
+});
+export const overviewSchema = z.object({
+  questions: z.array(questionSchema),
+  important: z.array(activitySchema),
+  waits: z.array(activitySchema),
+  activity: z.array(activitySchema),
+  truncated: z.boolean(),
+});
+export type CollaborationOverview = z.infer<typeof overviewSchema>;
+export type Activity = z.infer<typeof activitySchema>;
 export const answerQuestionSchema = z
   .object({
     answers: z.record(
