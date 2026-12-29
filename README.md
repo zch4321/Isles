@@ -4,6 +4,16 @@ Isles 让不同模型的 Agent 一起工作。成员可以相互联系、创建�
 
 [功能需求](docs/requirements.md) · [代码与运行结构](docs/architecture.md) · [消息协议](docs/message-protocol.md) · [多平台接入](docs/multi-platform-design.md)
 
+## 试用协作全景
+
+安装依赖后运行 `pnpm preview:team`，打开终端给出的本机地址。预览使用临时数据目录、模拟模型和真实的 Isles 服务。退出预览按 Ctrl+C。
+
+1. 在组织图中选择“交流”，点开消息数或等待标签查看原话。选择群名可以突出显示不同分支里的群成员。
+2. 打开 Atlas 的问题，选择“征求意见”，分别发给 Iris 和 Echo。对照两份回复后，可以单独追问，或选取回复带入新群的草稿。
+3. 选择“返回”继续回答 Atlas。重要告知可设为已读或稍后查看，标记保存在当前浏览器中。
+
+实际运行时，成员通过 [消息工具](docs/message-protocol.md#协作全景)标明重要告知和等待关系。交互设计见[前端需求](docs/frontend-requirements.md)和[产品调研](docs/frontend-research.md)。
+
 ## 本机启动
 
 本分支更新了数据库基线。启动时 Isles 会自动重建已识别的旧库，原有聊天和成员记录将被清空。开发验证可用 `ISLES_CONFIG_FILE` 指向独立目录中的配置。
