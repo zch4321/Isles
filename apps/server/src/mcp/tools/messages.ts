@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { MAX_MESSAGE_IMAGES, participantIdSchema, platformIdSchema } from '@isles/contracts';
+import {
+  MAX_MESSAGE_IMAGES,
+  memberWaitSchema,
+  participantIdSchema,
+  platformIdSchema,
+} from '@isles/contracts';
 import { SELF_CHANNEL_MESSAGE } from '../../storage/channels.js';
 import { takeMessagesWithinImageBudget } from '../../storage/images.js';
 import type { ClaimedChannel } from '../../storage/store.js';
@@ -76,6 +81,15 @@ export function registerMessages({
             'Participant IDs of channel members from list_channels, including admin or system when listed.',
           ),
         clientId: z.string().min(1).max(120).optional(),
+        important: z
+          .boolean()
+          .optional()
+          .describe('Mark a private message to Admin as an important in-app update.'),
+        waitingFor: memberWaitSchema
+          .optional()
+          .describe(
+            'State whom you are waiting for and why. Use the same agentId with reason null to clear this wait.',
+          ),
         notifyOnIdle: z
           .boolean()
           .default(false)
@@ -85,12 +99,27 @@ export function registerMessages({
       },
       annotations: { destructiveHint: false, openWorldHint: true },
     },
-    async ({ channelId, body, imagePaths, replyTo, mentions, clientId, notifyOnIdle }) => {
+    async ({
+      channelId,
+      body,
+      imagePaths,
+      replyTo,
+      mentions,
+      clientId,
+      notifyOnIdle,
+      important,
+      waitingFor,
+    }) => {
       if (!body && !imagePaths.length) throw new HttpError(400, '请输入文字或添加图片');
+      const sourceMeta = {
+        ...(notifyOnIdle && { notifyOnIdle: true as const }),
+        ...(important && { important: true as const }),
+        ...(waitingFor && { waitingFor }),
+      };
       const input = {
         body,
         clientId: clientId ?? randomUUID(),
-        ...(notifyOnIdle && { sourceMeta: { notifyOnIdle: true as const } }),
+        ...(Object.keys(sourceMeta).length && { sourceMeta }),
         replyTo,
         mentions,
       };

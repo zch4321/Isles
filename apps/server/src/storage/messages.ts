@@ -200,6 +200,19 @@ export class MessageRepository extends Repository {
       const senderId = sender.type === 'admin' ? ADMIN_ID : sender.id;
       if (sender.type === 'agent' && !this.store.channels.isMember(channelId, sender.id))
         throw new HttpError(403, '只能在自己所在的频道发言');
+      if (
+        input.sourceMeta?.important &&
+        (sender.type !== 'agent' || this.store.agents.get(sender.id).channelId !== channelId)
+      )
+        throw new HttpError(400, '请在与用户的私聊中发送重要告知');
+      const wait = input.sourceMeta?.waitingFor;
+      if (
+        wait &&
+        (sender.type !== 'agent' ||
+          wait.agentId === sender.id ||
+          (wait.reason !== null && this.store.agents.get(wait.agentId).lifecycle === 'deleted'))
+      )
+        throw new HttpError(400, '请选择团队中的其他在用成员');
       const members = new Set(
         this.db
           .select({ id: channelMembers.participantId })
@@ -235,6 +248,9 @@ export class MessageRepository extends Repository {
         if (
           existing.body !== input.body ||
           existing.sourceMeta?.notifyOnIdle !== input.sourceMeta?.notifyOnIdle ||
+          existing.sourceMeta?.important !== input.sourceMeta?.important ||
+          existing.sourceMeta?.waitingFor?.agentId !== wait?.agentId ||
+          existing.sourceMeta?.waitingFor?.reason !== wait?.reason ||
           existing.replyTo !== (input.replyTo ?? null) ||
           JSON.stringify(existing.mentions) !== JSON.stringify(mentions) ||
           JSON.stringify(existing.imageIds) !== JSON.stringify(imageIds)
