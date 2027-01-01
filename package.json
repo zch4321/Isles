@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "pnpm --filter @isles/config --filter @isles/contracts build && pnpm -r --parallel --stream dev",
+    "preview:team": "pnpm --filter @isles/config --filter @isles/contracts build && pnpm --filter @isles/web build && pnpm --filter @isles/server exec tsx test/preview-team.ts",
     "build": "pnpm -r build",
     "start": "pnpm --filter @isles/server start",
     "typecheck": "pnpm --filter @isles/config --filter @isles/contracts build && pnpm -r typecheck && tsc -p tests/tsconfig.json",

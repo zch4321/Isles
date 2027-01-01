@@ -21,6 +21,13 @@
 
 前端位于 [apps/web/src](../apps/web/src)，通过 HTTP 读取数据和提交操作，通过 SSE 接收变更。前后端共用 [packages/contracts](../packages/contracts) 的类型与校验规则。[packages/config](../packages/config) 解析 TOML、环境变量和各目录路径。
 
+## 协作全景与会话
+
+- [App.vue](../apps/web/src/App.vue) 管理工作区视图、选中的频道和弹窗。[WorkspaceFrame](../apps/web/src/components/WorkspaceFrame.vue) 提供组织、对话、分屏、提醒和管理入口。单独对话与分屏共用 ConversationView 和频道草稿。
+- [组织数据](../apps/web/src/lib/org-model.ts) 从成员、频道和 `/api/overview` 生成创建关系、交流、等待与提醒计数。[布局](../apps/web/src/lib/org-layout.ts) 为成员、折叠分支、并行成员和群聊计算位置。组织层级按创建顺序排列，群岛按 Harness 归类。画布与大纲共用筛选条件。
+- [ViewRepository](../apps/server/src/storage/views.ts) 从消息和待答问题生成概览。交流时段只影响近期交流，等待关系取每个有向成员对最后一次声明。收到相关事件时，[事件订阅](../apps/web/src/composables/useEventStream.ts) 更新正在查看的数据。
+- [分别私聊](../apps/web/src/components/AskMembers.vue) 在各收件人的频道里使用同一个 `compare-<UUID>` 客户端消息标识。按频道去重，失败时单独重发。历史提问和对照列从原消息、投递和回复关系中读取，选取的回复通过草稿带入新群。
+
 ## 创建和运行 Agent
 
 Web 创建请求与 MCP 的 `create_agent` 都进入 AgentService。它从 Harness 目录选择模型和推理等级，记录成员配置，交由 AgentScheduler 启动原生会话。Agent 创建的成员还会与创建者建立私聊。
