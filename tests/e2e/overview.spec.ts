@@ -178,6 +178,10 @@ test('filters the actual hierarchy with keyboard controls, finds clustered leave
     await page.keyboard.press('Escape');
     await expect(button('查看成员 ' + sibling.name)).toHaveCount(0);
     await expect(button('查看成员 ' + lead.name)).toBeVisible();
+    await expect(button('查看成员 ' + lead.name)).toHaveAttribute(
+      'title',
+      [lead.name, lead.harness, lead.model, '空闲'].join(' · '),
+    );
     const search = page.getByLabel('定位成员或群聊');
     await search.fill(target.name);
     await search.press('Enter');

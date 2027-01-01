@@ -25,7 +25,6 @@ import {
   type Team,
   type Selection,
 } from '@/lib/org-model';
-import { agentStatusLabels } from '@/lib/format';
 import AnimatedBotAvatar from './AnimatedBotAvatar.vue';
 import './canvas.css';
 
@@ -319,11 +318,13 @@ defineExpose({ fitToView, centerOn, reveal });
           :title="
             [
               node.agent.name,
-              node.agent.role || node.agent.model,
+              node.agent.role,
               node.agent.harness,
-              agentStatusLabels[node.agent.onlineStatus],
+              node.agent.model,
               node.agent.activity,
-            ].join(' · ')
+            ]
+              .filter(Boolean)
+              .join(' · ')
           "
           @focus="hovered = node.id"
           @blur="hovered = ''"
