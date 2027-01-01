@@ -10,14 +10,9 @@ import AgentPermissionsField from './AgentPermissionsField.vue';
 import ExecutionAccessSetting from './ExecutionAccessSetting.vue';
 import WorkspacePathEditor from './WorkspacePathEditor.vue';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog } from '@/components/ui/dialog';
+import AgentSettingsForm from './AgentSettingsForm.vue';
+import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -187,240 +182,231 @@ function preventBusyClose(event: Event) {
 
 <template>
   <Dialog :open="open" @update:open="updateOpen">
-    <DialogContent
-      class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
-      :class="create.isPending.value && '[&>button]:hidden'"
-      @open-auto-focus="focusName"
+    <AgentSettingsForm
+      title="新建 Agent"
+      description="每位 Agent 都有独立的会话、上下文和工作目录。"
+      :busy="create.isPending.value"
       @escape-key-down="preventBusyClose"
       @interact-outside="preventBusyClose"
+      @open-auto-focus="focusName"
+      @submit="submit"
     >
-      <DialogHeader>
-        <DialogTitle>新建 Agent</DialogTitle>
-        <DialogDescription>
-          每个 Agent 都有固定的原生会话、独立的上下文和工作目录。
-        </DialogDescription>
-      </DialogHeader>
+      <template #basic>
+        <div v-if="(harnesses.data.value?.harnesses.length ?? 0) > 1" class="grid gap-2">
+          <Label for="agent-harness">Harness</Label>
+          <NativeSelect id="agent-harness" v-model="form.harness" required>
+            <option
+              v-for="harness in harnesses.data.value?.harnesses"
+              :key="harness.id"
+              :value="harness.id"
+            >
+              {{ harness.displayName }}
+            </option>
+          </NativeSelect>
+        </div>
 
-      <div
-        class="flex items-center gap-2 rounded-md border border-line bg-surface-2 py-1.5 pr-1.5 pl-3 text-[13px]"
-      >
-        <LoaderCircle
-          v-if="checking && !status.data.value"
-          class="size-3.5 animate-spin text-ink-3"
-        />
-        <span v-else :class="cn('size-2 rounded-full', ready ? 'bg-st-idle' : 'bg-st-error')" />
-        <span class="min-w-0 flex-1 truncate">{{ statusText }}</span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          :aria-label="`重新检测 ${harnessName}`"
-          title="重新检测"
-          :disabled="checking || !selectedHarness"
-          @click="recheck"
+        <div
+          class="flex items-center gap-2 rounded-md border border-line bg-surface-2 py-1.5 pr-1.5 pl-3 text-[13px]"
         >
-          <RefreshCw :class="checking && 'animate-spin'" />
-        </Button>
-      </div>
-      <p v-if="problem" role="alert" class="notice notice-error break-words">
-        {{ problem }}
-      </p>
+          <LoaderCircle
+            v-if="checking && !status.data.value"
+            class="size-3.5 animate-spin text-ink-3"
+          />
+          <span v-else :class="cn('size-2 rounded-full', ready ? 'bg-st-idle' : 'bg-st-error')" />
+          <span class="min-w-0 flex-1 truncate">{{ statusText }}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            :aria-label="`重新检测 ${harnessName}`"
+            title="重新检测"
+            :disabled="checking || !selectedHarness"
+            @click="recheck"
+          >
+            <RefreshCw :class="checking && 'animate-spin'" />
+          </Button>
+        </div>
+        <p v-if="problem" role="alert" class="notice notice-error break-words">
+          {{ problem }}
+        </p>
 
-      <HarnessPathSettings
-        v-if="selectedHarness?.configuration"
-        :key="form.harness"
-        :harness="selectedHarness.id"
-        :name="harnessName"
-        :failed="Boolean(status.data.value && !status.data.value.available)"
-        :binary-path="status.data.value?.binaryPath ?? null"
-      />
+        <HarnessPathSettings
+          v-if="selectedHarness?.configuration"
+          :key="form.harness"
+          :harness="selectedHarness.id"
+          :name="harnessName"
+          :failed="Boolean(status.data.value && !status.data.value.available)"
+          :binary-path="status.data.value?.binaryPath ?? null"
+        />
 
-      <form @submit.prevent="submit">
-        <fieldset class="grid gap-4" :disabled="create.isPending.value">
-          <div v-if="(harnesses.data.value?.harnesses.length ?? 0) > 1" class="grid gap-2">
-            <Label for="agent-harness">Harness</Label>
-            <NativeSelect id="agent-harness" v-model="form.harness" required>
+        <div class="grid grid-cols-[minmax(0,1fr)_6rem] gap-4">
+          <div class="grid gap-2">
+            <Label for="agent-name">名称</Label>
+            <Input
+              id="agent-name"
+              v-model="form.name"
+              required
+              maxlength="80"
+              autocomplete="off"
+              aria-describedby="agent-naming"
+              :placeholder="`例如 ${form.harness || 'agent'}`"
+            />
+          </div>
+          <div class="grid gap-2">
+            <Label for="agent-count">创建数量</Label>
+            <Input
+              id="agent-count"
+              v-model="quantity"
+              type="number"
+              min="1"
+              max="50"
+              step="1"
+              required
+              inputmode="numeric"
+            />
+          </div>
+        </div>
+        <p id="agent-naming" class="-mt-1 text-xs leading-relaxed text-muted-foreground">
+          名称作为前缀，自动添加 -1、-2 等编号。已有同名前缀时接着编号。
+        </p>
+        <div class="grid gap-2">
+          <Label for="agent-role">角色</Label>
+          <Input
+            id="agent-role"
+            v-model="form.role"
+            maxlength="80"
+            autocomplete="off"
+            placeholder="例如：代码评审"
+          />
+        </div>
+        <div class="grid gap-2">
+          <Label for="agent-instructions">角色说明</Label>
+          <Textarea
+            id="agent-instructions"
+            v-model="form.instructions"
+            maxlength="8000"
+            rows="4"
+            class="min-h-24 text-base md:text-sm"
+            placeholder="职责、工作方式与协作对象"
+          />
+          <p class="text-xs leading-relaxed text-muted-foreground">
+            角色说明写入 Agent 的 AGENTS.md，之后可以在编辑中修改。
+          </p>
+        </div>
+        <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_8.5rem]">
+          <div class="grid gap-2">
+            <Label for="agent-model">模型</Label>
+            <NativeSelect
+              id="agent-model"
+              v-model="form.model"
+              required
+              :disabled="!models.data.value"
+            >
               <option
-                v-for="harness in harnesses.data.value?.harnesses"
-                :key="harness.id"
-                :value="harness.id"
+                v-for="model in models.data.value?.models"
+                :key="model.id"
+                :value="model.model"
               >
-                {{ harness.displayName }}
+                {{ model.displayName }}
               </option>
             </NativeSelect>
           </div>
-          <div class="grid grid-cols-[minmax(0,1fr)_6rem] gap-4">
-            <div class="grid gap-2">
-              <Label for="agent-name">名称</Label>
-              <Input
-                id="agent-name"
-                v-model="form.name"
-                required
-                maxlength="80"
-                autocomplete="off"
-                aria-describedby="agent-naming"
-                :placeholder="`例如 ${form.harness || 'agent'}`"
-              />
-            </div>
-            <div class="grid gap-2">
-              <Label for="agent-count">创建数量</Label>
-              <Input
-                id="agent-count"
-                v-model="quantity"
-                type="number"
-                min="1"
-                max="50"
-                step="1"
-                required
-                inputmode="numeric"
-              />
-            </div>
-          </div>
-          <p id="agent-naming" class="-mt-1 text-xs leading-relaxed text-muted-foreground">
-            名称作为前缀，自动添加 -1、-2 等编号。已有同名前缀时接着编号。
-          </p>
           <div class="grid gap-2">
-            <Label for="agent-role">角色</Label>
-            <Input
-              id="agent-role"
-              v-model="form.role"
-              maxlength="80"
-              autocomplete="off"
-              placeholder="例如：代码评审"
-            />
+            <Label for="agent-effort">推理等级</Label>
+            <NativeSelect
+              id="agent-effort"
+              v-model="form.reasoningEffort"
+              required
+              :disabled="!current"
+            >
+              <option
+                v-for="effort in current?.supportedReasoningEfforts"
+                :key="effort"
+                :value="effort"
+              >
+                {{ effort }}
+              </option>
+            </NativeSelect>
           </div>
-          <div class="grid gap-2">
-            <Label for="agent-instructions">角色说明</Label>
-            <textarea
-              id="agent-instructions"
-              v-model="form.instructions"
-              maxlength="8000"
-              rows="4"
-              class="min-h-24 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30"
-              placeholder="职责、工作方式与协作对象"
-            />
-            <p class="text-xs leading-relaxed text-muted-foreground">
-              角色说明写入 Agent 的 AGENTS.md，之后可以在编辑中修改。
+        </div>
+        <p v-if="current?.description" class="-mt-1 text-xs leading-relaxed text-muted-foreground">
+          {{ current.description }}
+        </p>
+      </template>
+      <template #access
+        ><ExecutionAccessSetting
+          id="agent-full-access"
+          v-model="form.dangerFullAccess"
+          class="rounded-md border px-3 py-2.5"
+          :disabled="create.isPending.value"
+        />
+        <WorkspacePathEditor
+          id="agent-workspaces"
+          v-model="form.workspacePaths"
+          label="额外工作目录"
+          :disabled="create.isPending.value"
+        />
+        <p class="-mt-2 text-xs leading-relaxed text-muted-foreground">
+          Agent 自动获得全局目录。这里添加的目录供本次创建的 Agent 使用。
+        </p>
+        <AgentCapabilitiesField
+          id="create-agent-capabilities"
+          v-model:tools="form.tools"
+          v-model:skills="form.skills"
+          :disabled="create.isPending.value"
+        />
+        <AgentPermissionsField
+          id="agent-permissions"
+          v-model="form.permissions"
+          :disabled="create.isPending.value"
+        >
+          <p class="text-xs leading-relaxed text-muted-foreground">之后可以在 Agent 详情中修改。</p>
+        </AgentPermissionsField>
+        <div class="flex items-start gap-3 rounded-md border px-3 py-2.5">
+          <div class="min-w-0 flex-1">
+            <p id="agent-steer" class="text-[13px] font-medium">忙碌时实时接收（steer）</p>
+            <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+              开启时，新消息追加到当前执行；关闭时，新消息排队。
+            </p>
+            <p v-if="!supportsSteer" class="mt-0.5 text-xs text-muted-foreground">
+              实时接收需要 harness 的 steer 支持。
             </p>
           </div>
-          <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_8.5rem]">
-            <div class="grid gap-2">
-              <Label for="agent-model">模型</Label>
-              <NativeSelect
-                id="agent-model"
-                v-model="form.model"
-                required
-                :disabled="!models.data.value"
-              >
-                <option
-                  v-for="model in models.data.value?.models"
-                  :key="model.id"
-                  :value="model.model"
-                >
-                  {{ model.displayName }}
-                </option>
-              </NativeSelect>
-            </div>
-            <div class="grid gap-2">
-              <Label for="agent-effort">推理等级</Label>
-              <NativeSelect
-                id="agent-effort"
-                v-model="form.reasoningEffort"
-                required
-                :disabled="!current"
-              >
-                <option
-                  v-for="effort in current?.supportedReasoningEfforts"
-                  :key="effort"
-                  :value="effort"
-                >
-                  {{ effort }}
-                </option>
-              </NativeSelect>
-            </div>
-          </div>
-          <p
-            v-if="current?.description"
-            class="-mt-1 text-xs leading-relaxed text-muted-foreground"
-          >
-            {{ current.description }}
-          </p>
-          <ExecutionAccessSetting
-            id="agent-full-access"
-            v-model="form.dangerFullAccess"
-            class="rounded-md border px-3 py-2.5"
-            :disabled="create.isPending.value"
+          <Switch
+            v-model="form.steerEnabled"
+            aria-labelledby="agent-steer"
+            :disabled="!supportsSteer || create.isPending.value"
           />
-          <WorkspacePathEditor
-            id="agent-workspaces"
-            v-model="form.workspacePaths"
-            label="额外工作目录"
-            :disabled="create.isPending.value"
-          />
-          <p class="-mt-2 text-xs leading-relaxed text-muted-foreground">
-            Agent 自动获得全局目录。这里添加的目录供本次创建的 Agent 使用。
-          </p>
-          <AgentCapabilitiesField
-            id="create-agent-capabilities"
-            v-model:tools="form.tools"
-            v-model:skills="form.skills"
-            :disabled="create.isPending.value"
-          />
-          <AgentPermissionsField
-            id="agent-permissions"
-            v-model="form.permissions"
-            :disabled="create.isPending.value"
-          >
-            <p class="text-xs leading-relaxed text-muted-foreground">
-              之后可以在 Agent 详情中修改。
-            </p>
-          </AgentPermissionsField>
-          <div class="flex items-start gap-3 rounded-md border px-3 py-2.5">
-            <div class="min-w-0 flex-1">
-              <p id="agent-steer" class="text-[13px] font-medium">忙碌时实时接收（steer）</p>
-              <p class="mt-0.5 text-xs leading-relaxed text-muted-foreground">
-                开启时，新消息追加到当前执行；关闭时，新消息排队。
-              </p>
-              <p v-if="!supportsSteer" class="mt-0.5 text-xs text-muted-foreground">
-                实时接收需要 harness 的 steer 支持。
-              </p>
-            </div>
-            <Switch
-              v-model="form.steerEnabled"
-              aria-labelledby="agent-steer"
-              :disabled="!supportsSteer || create.isPending.value"
-            />
-          </div>
-          <DialogFooter class="pt-1">
-            <Button
-              type="button"
-              variant="outline"
-              :disabled="create.isPending.value"
-              @click="open = false"
-              >取消</Button
-            >
-            <Button
-              type="submit"
-              :disabled="
-                create.isPending.value ||
-                !ready ||
-                !form.model ||
-                !form.reasoningEffort ||
-                !validCount ||
-                !form.name.trim()
-              "
-            >
-              <LoaderCircle v-if="create.isPending.value" class="animate-spin" /><Plus v-else />{{
-                create.isPending.value
-                  ? '正在创建…'
-                  : !validCount || count === 1
-                    ? '创建 Agent'
-                    : `创建 ${count} 个 Agent`
-              }}
-            </Button>
-          </DialogFooter>
-        </fieldset>
-      </form>
-    </DialogContent>
+        </div>
+      </template>
+      <template #actions>
+        <Button
+          type="button"
+          variant="outline"
+          :disabled="create.isPending.value"
+          @click="open = false"
+          >取消</Button
+        >
+        <Button
+          type="submit"
+          :disabled="
+            create.isPending.value ||
+            !ready ||
+            !form.model ||
+            !form.reasoningEffort ||
+            !validCount ||
+            !form.name.trim()
+          "
+        >
+          <LoaderCircle v-if="create.isPending.value" class="animate-spin" /><Plus v-else />{{
+            create.isPending.value
+              ? '正在创建…'
+              : !validCount || count === 1
+                ? '创建 Agent'
+                : `创建 ${count} 个 Agent`
+          }}
+        </Button>
+      </template>
+    </AgentSettingsForm>
   </Dialog>
 </template>

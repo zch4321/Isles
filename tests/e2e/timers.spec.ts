@@ -33,6 +33,7 @@ test('creates, pauses, resumes and deletes a timer from the timers page', async 
   try {
     agent = await createAgent(page, agentName);
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     await page.getByRole('button', { name: '定时与事件', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '定时与事件', exact: true });
     await dialog.getByRole('button', { name: '新建定时', exact: true }).click();
@@ -95,6 +96,7 @@ test('shows the personal channel read-only from Agent details with its timer mes
     expect(fired.status()).toBe(201);
 
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     await expect(page.getByRole('navigation', { name: 'Agents' })).not.toContainText('个人频道');
     await page
       .getByRole('button', { name: new RegExp(name) })

@@ -73,6 +73,7 @@ const held = computed(() =>
     <ParticipantAvatar
       v-if="agent"
       :name="agent.name"
+      agent
       :identity="agent.id"
       :status="agentDisplayStatus(agent)"
     />

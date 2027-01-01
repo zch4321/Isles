@@ -179,7 +179,7 @@ function onKeydown(event: KeyboardEvent) {
         @mousedown.prevent="pick(member)"
         @mousemove="active = index"
       >
-        <ParticipantAvatar :name="member.name" :identity="member.id" size="sm" />
+        <ParticipantAvatar :name="member.name" agent :identity="member.id" size="sm" />
         <span class="min-w-0 flex-1">
           <span class="block truncate font-medium">{{ member.name }}</span>
           <span class="block truncate font-mono text-[11px] text-ink-3">{{ member.model }}</span>

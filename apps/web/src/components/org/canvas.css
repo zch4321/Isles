@@ -1,0 +1,604 @@
+.org-canvas-grid {
+  touch-action: none;
+  cursor: grab;
+  background-color: var(--map-bg);
+  background-image:
+    radial-gradient(var(--map-grid) 0.9px, transparent 1px),
+    radial-gradient(ellipse at 15% 110%, #89caf51c, transparent 54%),
+    radial-gradient(ellipse at 85% 0%, #a69aff1e, transparent 60%);
+  background-position: center;
+  background-size:
+    18px 18px,
+    cover,
+    cover;
+}
+.org-canvas-grid.dragging {
+  cursor: grabbing;
+}
+.org-canvas-grid {
+  button:focus-visible {
+    outline: 3px solid var(--primary);
+    outline-offset: 3px;
+  }
+  .map-zoom,
+  .map-legend,
+  .map-legend span {
+    display: flex;
+    align-items: center;
+  }
+  .map-zoom svg {
+    width: 15px;
+    height: 15px;
+  }
+  .org-node-card:focus-within {
+    z-index: 4;
+  }
+  .org-node-card.member:has(.node-hit:focus-visible) {
+    outline: 3px solid var(--primary);
+    outline-offset: 2px;
+  }
+  .node-hit {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .node-hit:focus-visible {
+    outline: 0;
+  }
+  .member-action > span {
+    min-width: 0;
+  }
+  &.compactText .member-action:has(em) > span {
+    display: none;
+  }
+  .org-node-card .member-action em {
+    flex: none;
+  }
+  .stack-copy small {
+    display: block;
+  }
+  .room .room-copy {
+    min-width: 0;
+    flex: 1;
+  }
+  .room .room-copy b {
+    display: block;
+  }
+  .collapse-node {
+    z-index: 1;
+  }
+  .island-zone {
+    position: absolute;
+    border-radius: 22px;
+    border: 1px solid var(--line-strong);
+    background: color-mix(in srgb, var(--surface) 57%, transparent);
+    box-shadow: var(--soft-shadow);
+  }
+  .island-header {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 15px;
+    height: 44px;
+    padding-inline: 18px;
+    border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
+    background: var(--primary-soft);
+    color: var(--primary-ink);
+  }
+  .island-header strong {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    min-width: 0;
+  }
+  .island-header small {
+    font-size: 12px;
+    white-space: nowrap;
+    flex: none;
+    margin-left: auto;
+  }
+  .org-node-card {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 11px 14px;
+    text-align: left;
+    border-radius: 15px;
+    color: var(--ink);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    box-shadow:
+      0 4px 10px #2537610b,
+      0 1px 2px #2537610e;
+  }
+  .org-node-card:not(.owner) {
+    cursor: pointer;
+  }
+  .org-node-card.decide {
+    border-color: color-mix(in srgb, var(--attention) 70%, var(--line));
+  }
+  .org-node-card:is(.selected, .matched, :hover, :focus-visible) {
+    border-color: var(--primary);
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent),
+      var(--elev-2);
+    z-index: 2;
+  }
+  .org-node-card.muted {
+    opacity: 0.46;
+  }
+  .org-node-card:hover {
+    opacity: 1;
+  }
+  .org-node-card.owner {
+    gap: 10px;
+    padding: 12px;
+    box-shadow: var(--elev-2);
+    border-color: var(--map-line);
+  }
+  .owner > span,
+  .room-icon,
+  .stack-icon {
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    flex: none;
+    border-radius: 11px;
+    background: var(--primary-soft);
+    color: var(--primary-ink);
+  }
+  .owner > span {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-radius: 50%;
+  }
+  .owner svg,
+  .room-icon svg,
+  .stack-icon svg {
+    width: 18px;
+    height: 18px;
+  }
+  .owner b {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .owner small,
+  .room small,
+  .stack small {
+    display: block;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .member-copy,
+  .room > .room-copy,
+  .stack-copy {
+    min-width: 0;
+    flex: 1;
+  }
+  .member-title,
+  .member-action {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .member-title b,
+  .room b,
+  .stack-copy b {
+    font-size: 15px;
+    line-height: 20px;
+    font-weight: 650;
+    display: block;
+  }
+  .member-title b,
+  .member-role,
+  .member-action > span,
+  .room b,
+  .room small,
+  .stack-copy b,
+  .stack-copy small {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .member-title .level {
+    font-family: ui-monospace, monospace;
+    flex: none;
+    margin-left: auto;
+    font-weight: 550;
+    border-radius: 4px;
+    font-size: 10px;
+    line-height: 15px;
+    padding: 0 4px;
+    background: var(--surface-hover);
+    color: var(--ink-3);
+  }
+  .member-role,
+  .member-action {
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--ink-3);
+  }
+  .member-action {
+    color: var(--ink-2);
+    margin-top: 1px;
+  }
+  .member-action > span {
+    flex: 1;
+  }
+  .member-action em,
+  .room em {
+    font-style: normal;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    border-radius: 5px;
+    padding: 0 5px;
+    text-align: center;
+  }
+  .member-action .human {
+    background: var(--attention-soft);
+    color: var(--attention-ink);
+  }
+  .member-action .update {
+    background: var(--primary-soft);
+    color: var(--primary-ink);
+  }
+  .collapse-node {
+    position: absolute;
+    right: -12px;
+    top: calc(50% - 11px);
+    height: 22px;
+    min-width: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: 13px;
+    color: var(--ink-3);
+    font-size: 11px;
+    font-weight: 650;
+    background: var(--surface);
+    box-shadow: var(--soft-shadow);
+  }
+  .collapse-node svg {
+    width: 12px;
+    height: 12px;
+  }
+  .collapse-node.shut,
+  .collapse-node:hover {
+    color: var(--primary-ink);
+    background: var(--primary-soft);
+    border-color: var(--primary);
+  }
+  .collapse-node.shut i {
+    height: 7px;
+    width: 7px;
+    border-radius: 50%;
+    background: var(--attention);
+    margin: 0 3px;
+  }
+  .stack {
+    border-color: var(--map-line);
+    box-shadow:
+      0 4px 0 -1px var(--surface-2),
+      0 4px 0 0 var(--line-strong),
+      0 8px 0 -2px var(--surface-2),
+      0 8px 0 -1px var(--line-strong),
+      0 12px 18px #23335a09;
+  }
+  .stack .stack-body {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    width: 100%;
+  }
+  .stack-copy small {
+    margin-top: 4px;
+  }
+  .stack-total {
+    color: var(--primary-ink);
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .room {
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 12px;
+    border-style: dashed;
+    border-color: var(--map-line);
+  }
+  .room-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+  }
+  .room b {
+    font-size: 14px;
+  }
+  .room em {
+    font-size: 11px;
+    color: var(--ink-3);
+    padding: 0;
+  }
+  .room small {
+    font-size: 11px;
+  }
+  &.simple .member-role,
+  &.simple .room small,
+  &.simple .level {
+    display: none;
+  }
+  &.simple .member-title b,
+  &.simple .room b,
+  &.simple .stack-copy b {
+    font-size: 18px;
+    line-height: 24px;
+  }
+  &.simple .member-action {
+    font-size: 14px;
+  }
+  &.simple .agent-icon {
+    width: 38px;
+    height: 38px;
+  }
+  &.simple .stack-total {
+    font-size: 15px;
+  }
+  .edge-badge {
+    position: absolute;
+    display: flex;
+    gap: 3px;
+    align-items: center;
+    justify-content: center;
+    transform: translate(-50%, -50%);
+    z-index: 3;
+    white-space: nowrap;
+    font-size: 12px;
+    line-height: 20px;
+    border-radius: 7px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--primary-ink);
+    box-shadow: var(--soft-shadow);
+    padding: 0 6px;
+  }
+  .edge-badge svg {
+    width: 13px;
+    height: 13px;
+  }
+  .edge-badge.waiting {
+    color: var(--attention-ink);
+    background: var(--attention-soft);
+    border-color: color-mix(in srgb, var(--attention) 45%, var(--line));
+  }
+  .edge-badge:hover {
+    border-color: currentColor;
+  }
+  .map-legend,
+  .map-zoom {
+    position: absolute;
+    bottom: 12px;
+    gap: 12px;
+    font-size: 11px;
+    cursor: default;
+  }
+  .map-legend {
+    left: 18px;
+    padding: 5px 6px;
+    color: var(--ink-3);
+    background: var(--map-bg);
+    border-radius: 7px;
+  }
+  .map-legend span {
+    gap: 6px;
+  }
+  .map-legend i {
+    width: 19px;
+    border-top: 2px solid var(--map-line);
+  }
+  .map-legend .comm i {
+    border-top: dashed 2px var(--primary);
+  }
+  .map-legend .waiting i {
+    border-top: dashed 2px var(--attention);
+  }
+  .map-zoom {
+    right: 15px;
+    padding: 3px;
+    background: var(--surface);
+    border-radius: 10px;
+    gap: 2px;
+    box-shadow: var(--soft-shadow);
+    border: 1px solid var(--line);
+    color: var(--ink-2);
+  }
+  .map-zoom button {
+    height: 28px;
+    width: 28px;
+    padding: 0 6px;
+  }
+  .map-zoom .ratio {
+    width: 43px;
+    font-variant-numeric: tabular-nums;
+  }
+  .map-zoom button:last-child {
+    border-left: 1px solid var(--line);
+  }
+  &.simple .member {
+    padding: 5px 12px;
+    gap: 10px;
+  }
+  &.simple .member-action {
+    line-height: 18px;
+  }
+  &.simple .member-title b,
+  &.simple .stack-copy b {
+    font-size: 16px;
+    line-height: 21px;
+  }
+  &.simple .member-action em {
+    font-size: 12px;
+  }
+  &.simple .stack {
+    padding: 6px 11px;
+  }
+  &.simple .stack-icon {
+    width: 29px;
+    height: 29px;
+  }
+  &.simple .stack-copy small {
+    margin-top: 0;
+  }
+  &.simple .stack-copy b {
+    font-size: 15px;
+  }
+  &.simple .room {
+    padding: 4px 9px;
+  }
+  &.compactText .member-title b,
+  &.compactText .room b {
+    font-size: 21px;
+    line-height: 26px;
+  }
+  &.compactText .member-action,
+  &.compactText .stack-copy small,
+  &.compactText .member-action em {
+    font-size: 15px;
+    line-height: 19px;
+  }
+  &.compactText .member-action:has(em) > span {
+    display: none;
+  }
+  &.compactText .stack-copy b {
+    font-size: 17px;
+    line-height: 22px;
+  }
+  &.compactText .stack {
+    gap: 6px;
+    padding: 5px 9px;
+  }
+  &.compactText .stack-icon {
+    width: 24px;
+    height: 24px;
+  }
+  &.compactText .room em {
+    display: none;
+  }
+  &.mini .member-role,
+  &.mini .member-action,
+  &.mini .stack-copy small,
+  &.mini .room small,
+  &.mini .owner small {
+    display: none;
+  }
+  &.mini .org-node-card {
+    padding: 5px 8px;
+    gap: 6px;
+  }
+  &.mini .member-title b,
+  &.mini .stack-copy b,
+  &.mini .room b,
+  &.mini .owner b {
+    font-size: 23px;
+    line-height: 30px;
+    letter-spacing: -0.03em;
+  }
+  &.mini .stack-total,
+  &.mini .room em {
+    display: none;
+  }
+  &.mini .agent-icon {
+    width: 34px;
+    height: 34px;
+  }
+  &.mini .collapse-node {
+    height: 36px;
+    min-width: 36px;
+    right: -20px;
+    top: calc(50% - 18px);
+  }
+  &.mini .collapse-node svg {
+    width: 21px;
+    height: 21px;
+  }
+  &.mini .edge-badge {
+    font-size: 18px;
+    padding: 5px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .org-canvas-grid .edge-active {
+    animation: org-flow 2s linear infinite;
+  }
+  .org-canvas-grid .edge-recent {
+    animation: org-flow 2s linear;
+  }
+}
+@keyframes org-flow {
+  to {
+    stroke-dashoffset: -36;
+  }
+}
+
+.org-canvas-grid.vertical {
+  .member,
+  .room,
+  .stack {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .agent-icon,
+  .stack-icon {
+    width: 30px;
+    height: 30px;
+  }
+  .member-title b {
+    font-size: 19px;
+    line-height: 25px;
+  }
+  .member-action {
+    font-size: 15px;
+    line-height: 21px;
+  }
+  .collapse-node {
+    top: auto;
+    right: 50%;
+    bottom: -16px;
+    transform: translateX(50%);
+    height: 30px;
+    min-width: 30px;
+    border-radius: 18px;
+  }
+  .collapse-node svg {
+    width: 18px;
+    height: 18px;
+  }
+  .stack-body {
+    gap: 4px;
+  }
+  .stack-icon {
+    display: none;
+  }
+  .stack-copy b {
+    font-size: 17px;
+  }
+  .stack-copy small {
+    font-size: 12px;
+  }
+  .room b {
+    font-size: 16px;
+  }
+  .member-action:has(em) > span {
+    display: none;
+  }
+  .member-action em {
+    font-size: 14px;
+  }
+}

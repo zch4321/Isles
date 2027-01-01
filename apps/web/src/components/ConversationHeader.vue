@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ChartPie,
   Download,
+  LocateFixed,
   Ellipsis,
   LoaderCircle,
   PanelRight,
@@ -11,6 +12,7 @@ import {
   Play,
   Square,
 } from '@lucide/vue';
+import { useWorkspace } from '@/lib/collaboration';
 import { computed, ref } from 'vue';
 import {
   DropdownMenuContent,
@@ -25,7 +27,7 @@ import ParticipantAvatar from './ParticipantAvatar.vue';
 import StatusBadge from './StatusBadge.vue';
 import AgentContextDialog from './AgentContextDialog.vue';
 import { Button } from '@/components/ui/button';
-import { channelDetailsTitle, channelLabel, workingIn } from '@/lib/channels';
+import { channelDetailsTitle, channelLabel, workingIn, isIslesGroup } from '@/lib/channels';
 import { agentDisplayStatus } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
@@ -48,6 +50,7 @@ defineEmits<{
   export: [];
 }>();
 
+const actions = useWorkspace();
 const canResume = computed(
   () => props.agent?.control === 'stopped' || props.agent?.health === 'error',
 );
@@ -78,7 +81,7 @@ const contextOpen = ref(false);
       <ArrowLeft />
     </Button>
     <template v-if="agent">
-      <ParticipantAvatar :name="agent.name" :identity="agent.id" size="md" />
+      <ParticipantAvatar :name="agent.name" agent :identity="agent.id" size="md" />
       <div class="min-w-0 flex-1">
         <div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <h1 class="truncate text-base font-semibold tracking-tight lg:text-[17px]">
@@ -173,6 +176,7 @@ const contextOpen = ref(false);
           v-for="{ participant } in channel.members.slice(0, 4)"
           :key="participant.id"
           :name="participant.displayName"
+          :agent="participant.kind === 'agent'"
           :identity="participant.kind === 'admin' ? undefined : participant.id"
           size="sm"
           class="ring-2 ring-surface"
@@ -229,6 +233,15 @@ const contextOpen = ref(false);
           :side-offset="6"
           class="z-50 min-w-44 rounded-lg border border-line bg-popover p-1.5 text-popover-foreground shadow-3"
         >
+          <DropdownMenuItem
+            v-if="
+              (agent && agent.lifecycle !== 'deleted') ||
+              (!channel.deletedAt && isIslesGroup(channel))
+            "
+            class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-[13px] outline-none data-highlighted:bg-surface-hover"
+            @select="actions.locate(agent?.id ?? channel.id, agent ? 'agent' : 'group')"
+            ><LocateFixed class="size-4" />在组织图中定位</DropdownMenuItem
+          >
           <DropdownMenuItem
             v-if="agent && agent.lifecycle !== 'deleted'"
             class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-[13px] outline-none data-highlighted:bg-surface-hover"

@@ -6,14 +6,9 @@ import { computed, ref, watch } from 'vue';
 import { fetchModels, updateAgent } from '@/api/isles';
 import { invalidateAll, useHarnessCapability } from '@/api/queries';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog } from '@/components/ui/dialog';
+import AgentSettingsForm from './AgentSettingsForm.vue';
+import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -161,27 +156,24 @@ function focusName(event: Event) {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent
-      class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
+    <AgentSettingsForm
+      title="编辑 Agent"
+      description="保留当前会话和工作目录，模型和推理等级在下一次执行时生效。"
+      :busy="save.isPending.value"
       @open-auto-focus="focusName"
+      @submit="submit"
     >
-      <DialogHeader>
-        <DialogTitle>编辑 Agent</DialogTitle>
-        <DialogDescription>
-          模型和推理等级在下一次执行时生效，继续使用原有会话和工作目录。
-        </DialogDescription>
-      </DialogHeader>
-      <p
-        v-if="validationError || save.error.value"
-        role="alert"
-        class="notice notice-error break-words"
-      >
-        {{ validationError || save.error.value?.message }}
-      </p>
-      <p v-if="models.error.value" class="text-xs leading-relaxed text-muted-foreground">
-        模型列表加载失败，可以继续修改名称、协作权限和收信设置。
-      </p>
-      <form class="grid gap-4" @submit.prevent="submit">
+      <template #basic>
+        <p
+          v-if="validationError || save.error.value"
+          role="alert"
+          class="notice notice-error break-words"
+        >
+          {{ validationError || save.error.value?.message }}
+        </p>
+        <p v-if="models.error.value" class="text-xs leading-relaxed text-muted-foreground">
+          模型列表加载失败，可以继续修改名称、协作权限和收信设置。
+        </p>
         <div class="grid gap-2">
           <Label for="edit-agent-name">名称</Label>
           <Input
@@ -206,12 +198,12 @@ function focusName(event: Event) {
         </div>
         <div class="grid gap-2">
           <Label for="edit-agent-instructions">角色说明</Label>
-          <textarea
+          <Textarea
             id="edit-agent-instructions"
             v-model="form.instructions"
             maxlength="8000"
             rows="4"
-            class="min-h-24 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm dark:bg-input/30"
+            class="min-h-24 text-base md:text-sm"
             placeholder="职责、工作方式与协作对象"
             :disabled="save.isPending.value"
           />
@@ -256,7 +248,9 @@ function focusName(event: Event) {
         <p v-if="current?.description" class="-mt-1 text-xs leading-relaxed text-muted-foreground">
           {{ current.description }}
         </p>
-        <ExecutionAccessSetting
+      </template>
+      <template #access
+        ><ExecutionAccessSetting
           id="edit-agent-full-access"
           v-model="form.dangerFullAccess"
           class="rounded-md border px-3 py-2.5"
@@ -298,23 +292,20 @@ function focusName(event: Event) {
             :disabled="save.isPending.value || (!supportsSteer && !form.steerEnabled)"
           />
         </div>
-        <DialogFooter class="pt-1">
-          <Button
-            type="button"
-            variant="outline"
-            :disabled="save.isPending.value"
-            @click="open = false"
-          >
-            取消
-          </Button>
-          <Button
-            type="submit"
-            :disabled="save.isPending.value || !form.name.trim() || !hasChanges"
-          >
-            <LoaderCircle v-if="save.isPending.value" class="animate-spin" /><Save v-else />保存修改
-          </Button>
-        </DialogFooter>
-      </form>
-    </DialogContent>
+      </template>
+      <template #actions>
+        <Button
+          type="button"
+          variant="outline"
+          :disabled="save.isPending.value"
+          @click="open = false"
+        >
+          取消
+        </Button>
+        <Button type="submit" :disabled="save.isPending.value || !form.name.trim() || !hasChanges">
+          <LoaderCircle v-if="save.isPending.value" class="animate-spin" /><Save v-else />保存修改
+        </Button>
+      </template>
+    </AgentSettingsForm>
   </Dialog>
 </template>

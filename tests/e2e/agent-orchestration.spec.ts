@@ -139,6 +139,7 @@ test('shows creators and created Agents, nests the sidebar and controls a whole 
     expect([child.createdBy, grandchild.createdBy]).toEqual([root.id, child.id]);
 
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     const nav = page.getByRole('navigation', { name: 'Agents', exact: true });
     const entry = (name: string) =>
       nav.getByRole('button', { name: new RegExp(`${name}(?!-)`) }).first();

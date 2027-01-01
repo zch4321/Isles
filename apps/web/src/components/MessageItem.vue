@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { messageKey, type Delivery, type Message, type MessageImage } from '@isles/contracts';
 import { AtSign, CornerDownRight } from '@lucide/vue';
-import { computed, ref } from 'vue';
+import { computed, ref, inject } from 'vue';
+import {
+  comparisonId,
+  openComparison,
+  openReference,
+  openRun,
+  citeMessage,
+} from '@/lib/collaboration';
+import { Button } from '@/components/ui/button';
+import { Reply } from '@lucide/vue';
 import { imageUrl } from '@/api/isles';
 import MarkdownContent from './MarkdownContent.vue';
 import MessageOutbound from './MessageOutbound.vue';
@@ -30,6 +39,13 @@ const props = defineProps<{
 defineEmits<{ jump: [id: string]; inspect: [delivery: Delivery] }>();
 const segments = computed(() => mentionSegments(props.message.body, props.mentions));
 const selectedImage = ref<MessageImage>();
+const compare = inject(openComparison, undefined);
+const locate = inject(openReference, undefined);
+const inspect = inject(openRun, undefined);
+const cite = inject(citeMessage, undefined);
+const comparison = computed(() =>
+  props.message.senderKind === 'admin' ? comparisonId(props.message.clientId) : undefined,
+);
 </script>
 
 <template>
@@ -48,7 +64,12 @@ const selectedImage = ref<MessageImage>();
     "
   >
     <div class="w-8 shrink-0">
-      <ParticipantAvatar v-if="!continued" :name="senderName" :identity="senderIdentity" />
+      <ParticipantAvatar
+        v-if="!continued"
+        :name="senderName"
+        :agent="message.senderKind === 'agent'"
+        :identity="senderIdentity"
+      />
       <time
         v-else
         :datetime="message.createdAt"
@@ -80,6 +101,54 @@ const selectedImage = ref<MessageImage>();
           >{{ formatTime(message.createdAt) }}</time
         >
       </div>
+      <Button
+        v-if="cite?.enabled()"
+        variant="outline"
+        size="icon-xs"
+        class="message-reply absolute top-1 right-2 bg-surface shadow-1 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+        :aria-label="'引用消息 #' + message.seq"
+        @click="cite.reply(message)"
+      >
+        <Reply />
+      </Button>
+      <div v-if="message.sourceMeta?.turnEnd" class="flex gap-4 text-xs text-primary-ink">
+        <Button variant="link" size="inline" @click="locate?.(message.sourceMeta.turnEnd)">
+          原消息 #{{ message.sourceMeta.turnEnd.seq }}
+        </Button>
+        <Button
+          variant="link"
+          size="inline"
+          @click="inspect?.(message.sourceMeta.turnEnd.agentId, message.sourceMeta.turnEnd.runId)"
+        >
+          查看对应执行
+        </Button>
+      </div>
+      <Button
+        v-if="comparison && compare"
+        size="xs"
+        variant="secondary"
+        class="my-1 rounded-md bg-primary-soft px-2 py-1 text-xs text-primary-ink"
+        @click="compare(comparison)"
+      >
+        对照回复 ↗
+      </Button>
+      <span
+        v-if="message.sourceMeta?.important"
+        class="my-1 inline-block rounded-md bg-primary-soft px-2 py-1 text-xs text-primary-ink"
+        >重要告知</span
+      >
+      <span
+        v-if="message.sourceMeta?.waitingFor"
+        class="my-1 inline-block rounded-md bg-attention-soft px-2 py-1 text-xs text-attention-ink"
+        >{{
+          message.sourceMeta.waitingFor.reason
+            ? '等待 ' +
+              (directory.get(message.sourceMeta.waitingFor.agentId)?.name ?? '成员') +
+              ' · ' +
+              message.sourceMeta.waitingFor.reason
+            : '等待结束'
+        }}</span
+      >
       <p
         v-if="message.sourceMeta?.scheduledAt"
         data-testid="source-meta"
@@ -97,16 +166,18 @@ const selectedImage = ref<MessageImage>();
       >
         事件类型 {{ message.sourceMeta.type }}
       </p>
-      <button
+      <Button
         v-if="reply"
+        variant="link"
+        size="inline"
         type="button"
-        class="my-0.5 flex max-w-full items-center gap-1.5 border-l-2 border-(--blue-300) pl-2 text-xs text-ink-3 enabled:hover:text-ink"
+        class="my-0.5 flex max-w-full rounded-none items-center gap-1.5 border-l-2 border-(--blue-300) pl-2 text-xs text-ink-3 enabled:hover:text-ink"
         :disabled="!reply.targetId"
         @click="reply.targetId && $emit('jump', reply.targetId)"
       >
         <CornerDownRight class="size-3 shrink-0" aria-hidden="true" />
         <span class="truncate">回复 {{ reply.label }}</span>
-      </button>
+      </Button>
       <template v-if="message.senderKind === 'agent'">
         <p v-if="mentions.length" class="mt-0.5 flex flex-wrap items-center gap-1 text-xs">
           <AtSign class="size-3 text-ink-3" aria-label="提及" />

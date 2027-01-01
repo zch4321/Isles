@@ -12,6 +12,7 @@ export type DraftImage = {
   error?: string;
 };
 type Draft = {
+  reply?: { seq: number; label: string };
   body: string;
   images: DraftImage[];
   feedback: string;
@@ -21,7 +22,10 @@ type Draft = {
 
 // Drafts and in-flight uploads survive switching conversations, but not a page reload.
 const drafts = reactive(new Map<string, Draft>());
-const pending = new Map<string, { body: string; imageIds: string[]; clientId: string }>();
+const pending = new Map<
+  string,
+  { body: string; imageIds: string[]; clientId: string; replyTo?: number }
+>();
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function draftFor(channelId: string) {
@@ -104,13 +108,15 @@ export function retryImage(channelId: string, key: string) {
 /** Reuses the client ID while the same text and images are retried. */
 export function outgoing(channelId: string, body: string, imageIds: string[]) {
   const current = pending.get(channelId);
+  const replyTo = draftFor(channelId).reply?.seq;
   if (
     current?.body === body &&
+    current.replyTo === replyTo &&
     current.imageIds.length === imageIds.length &&
     current.imageIds.every((id, index) => id === imageIds[index])
   )
     return current;
-  const next = { body, imageIds, clientId: crypto.randomUUID() };
+  const next = { body, imageIds, clientId: crypto.randomUUID(), ...(replyTo && { replyTo }) };
   pending.set(channelId, next);
   return next;
 }

@@ -63,6 +63,7 @@ const save = useMutation({
           autocomplete="off"
           placeholder="留空自动发现，或填写完整路径"
           :disabled="configuration.isPending.value || save.isPending.value"
+          @keydown.enter.prevent
         />
         <p class="text-xs leading-relaxed text-muted-foreground">
           此设置供本机所有 {{ name }} Agent 使用，保存后重新检测。留空恢复自动发现。

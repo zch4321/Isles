@@ -81,6 +81,7 @@ test('bulk Agent deletion confirms fixed selections, reports partial failures an
   try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     const open = page.getByRole('button', { name: '批量删除 Agents', exact: true });
     await open.click();
     const dialog = page.getByRole('dialog', { name: '批量删除 Agents', exact: true });
@@ -161,6 +162,7 @@ test('bulk group deletion selects filtered groups and preserves unselected group
   try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     await page.getByRole('button', { name: '批量删除群聊', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '批量删除群聊', exact: true });
     await dialog.getByRole('textbox', { name: '搜索群聊', exact: true }).fill(`${prefix} 删除群聊`);

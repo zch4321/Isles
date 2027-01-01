@@ -1,47 +1,53 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
 :root {
+  --map-bg: #f8f9fe;
+  --map-grid: #d9dded;
+  --map-line: #afb9d1;
+  --soft-shadow: 0 3px 8px #3444780a, 0 1px 2px #3444780a;
   color-scheme: light;
-  /* Surfaces, warm sand. Mirrors shared/isles-design/tokens.css (v2). */
-  --bg: #f7f5f0;
-  --sidebar: #efece4;
-  --surface: #fffefb;
-  --surface-2: #f9f7f2;
-  --surface-hover: #f1eee6;
-  --surface-active: #e8e4d9;
-  --ink: #17262a;
-  --ink-2: #4c5c60;
-  --ink-3: #5c6b6e;
-  --ink-4: #a9b1b2;
-  --line: #e4dfd3;
-  --line-strong: #d3ccbc;
+  /* Shared workspace and map palette. */
+  --glyph-lightness: 0.52;
+  --bg: #f7f8fb;
+  --sidebar: #f5f6fa;
+  --surface: #fff;
+  --surface-2: #f8f9fc;
+  --surface-hover: #ebeef6;
+  --surface-active: #e4e7f0;
+  --ink: #20263a;
+  --ink-2: #48546c;
+  --ink-3: #68758c;
+  --ink-4: #adb5c7;
+  --line: #e3e7ef;
+  --line-strong: #d1d7e4;
   --overlay: rgb(20 32 35 / 0.36);
 
-  --blue-300: #93b4f6;
-  --primary: #2459d6;
-  --primary-hover: #1c47b0;
+  --blue-300: #aca7ff;
+  --primary: #564ede;
+  --primary-hover: #4338ca;
   --primary-foreground: #ffffff;
-  --primary-soft: #eef3fe;
-  --primary-ink: #1c47b0;
+  --primary-soft: #ebeaff;
+  --primary-ink: #4941c8;
 
   /* Attention: only for things the user should act on (@ you, needs checking, waiting for an answer). */
-  --attention: #d9772b;
-  --attention-soft: #fdf0e4;
-  --attention-ink: #a6551a;
+  --attention: #d2841e;
+  --attention-soft: #fff4dd;
+  --attention-ink: #995510;
 
-  --st-idle: #2d7a53;
-  --st-running: #0b7285;
+  --st-idle: #2d9978;
+  --st-running: #4f66e7;
   --st-queued: #896516;
   --st-steering: #7159c0;
-  --st-waiting: #d9772b;
+  --st-waiting: #c47816;
   --st-paused: #788386;
   --st-error: #b83f35;
   --st-idle-soft: #e6f3ec;
-  --st-running-soft: #e3f4f6;
+  --st-running-soft: #eaf0ff;
   --st-queued-soft: #f8f0dc;
   --st-steering-soft: #efebfa;
-  --st-waiting-soft: #fdf0e4;
+  --st-waiting-soft: #fff4dd;
   --st-paused-soft: #eceeee;
   --st-error-soft: #f9e6e4;
 
@@ -50,8 +56,8 @@
   --avatar-fl: 0.42;
   --avatar-fc: 0.11;
 
-  --elev-1: 0 1px 2px rgb(60 48 20 / 0.06);
-  --elev-2: 0 2px 8px rgb(60 48 20 / 0.07), 0 1px 2px rgb(60 48 20 / 0.05);
+  --elev-1: 0 1px 2px rgb(50 62 107 / 0.06);
+  --elev-2: 0 2px 8px rgb(50 62 107 / 0.07), 0 1px 2px rgb(50 62 107 / 0.05);
   --elev-3: 0 12px 32px rgb(40 36 20 / 0.14), 0 2px 6px rgb(40 36 20 / 0.06);
 
   /* shadcn-vue names used by components/ui and existing utilities. */
@@ -79,59 +85,61 @@
   --avatar-ring: var(--background);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    /* Graphite: neutral greys, blue reserved for actions, selection and mentions. */
-    --bg: #141416;
-    --sidebar: #111113;
-    --surface: #18181b;
-    --surface-2: #1f1f23;
-    --surface-hover: #232327;
-    --surface-active: #2a2a2f;
-    --ink: #ececee;
-    --ink-2: #a8a8b0;
-    --ink-3: #868690;
-    --ink-4: #56565d;
-    --line: rgb(255 255 255 / 0.07);
-    --line-strong: rgb(255 255 255 / 0.12);
-    --overlay: rgb(0 0 0 / 0.6);
+:root[data-theme='dark'] {
+  --map-bg: #191d29;
+  --map-grid: #343b50;
+  --map-line: #586586;
+  --soft-shadow: 0 4px 12px #0002;
+  color-scheme: dark;
+  --glyph-lightness: 0.77;
+  --bg: #13151c;
+  --sidebar: #151720;
+  --surface: #1e212d;
+  --surface-2: #222635;
+  --surface-hover: #292e3f;
+  --surface-active: #303548;
+  --ink: #f2f3fd;
+  --ink-2: #c0c6dd;
+  --ink-3: #9ba6c0;
+  --ink-4: #7b8195;
+  --line: #313747;
+  --line-strong: #424961;
+  --overlay: rgb(0 0 0 / 0.6);
 
-    --blue-300: #4f74c4;
-    --primary: #7ea6ff;
-    --primary-hover: #a9c3ff;
-    --primary-foreground: #0b1733;
-    --primary-soft: rgb(111 155 255 / 0.14);
-    --primary-ink: #a9c3ff;
+  --blue-300: #8a80ec;
+  --primary: #a09aff;
+  --primary-hover: #cbc8ff;
+  --primary-foreground: #14122e;
+  --primary-soft: #302d55;
+  --primary-ink: #b0abff;
 
-    --attention: #f0a160;
-    --attention-soft: rgb(240 161 96 / 0.13);
-    --attention-ink: #f5bd8a;
+  --attention: #f5b757;
+  --attention-soft: #433329;
+  --attention-ink: #ffcc81;
 
-    --st-idle: #5cc48c;
-    --st-running: #4cc4d6;
-    --st-queued: #e3b44a;
-    --st-steering: #a48ff0;
-    --st-waiting: #f0a160;
-    --st-paused: #8a9396;
-    --st-error: #ec6f63;
-    --st-idle-soft: rgb(92 196 140 / 0.14);
-    --st-running-soft: rgb(76 196 214 / 0.14);
-    --st-queued-soft: rgb(227 180 74 / 0.14);
-    --st-steering-soft: rgb(164 143 240 / 0.15);
-    --st-waiting-soft: rgb(240 161 96 / 0.13);
-    --st-paused-soft: rgb(160 170 180 / 0.12);
-    --st-error-soft: rgb(236 111 99 / 0.14);
+  --st-idle: #5cc48c;
+  --st-running: #849bff;
+  --st-queued: #e3b44a;
+  --st-steering: #a48ff0;
+  --st-waiting: #f0a160;
+  --st-paused: #8a9396;
+  --st-error: #ec6f63;
+  --st-idle-soft: rgb(92 196 140 / 0.14);
+  --st-running-soft: rgb(125 146 255 / 0.15);
+  --st-queued-soft: rgb(227 180 74 / 0.14);
+  --st-steering-soft: rgb(164 143 240 / 0.15);
+  --st-waiting-soft: rgb(240 161 96 / 0.13);
+  --st-paused-soft: rgb(160 170 180 / 0.12);
+  --st-error-soft: rgb(236 111 99 / 0.14);
 
-    --avatar-l: 0.31;
-    --avatar-c: 0.035;
-    --avatar-fl: 0.86;
-    --avatar-fc: 0.09;
+  --avatar-l: 0.31;
+  --avatar-c: 0.035;
+  --avatar-fl: 0.86;
+  --avatar-fc: 0.09;
 
-    --elev-1: 0 1px 2px rgb(0 0 0 / 0.4);
-    --elev-2: 0 4px 14px rgb(0 0 0 / 0.4);
-    --elev-3: 0 18px 44px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.06);
-  }
+  --elev-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --elev-2: 0 4px 14px rgb(0 0 0 / 0.4);
+  --elev-3: 0 18px 44px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.06);
 }
 
 @theme inline {
@@ -216,6 +224,10 @@
   body {
     @apply bg-background font-sans text-foreground antialiased;
     min-width: 320px;
+  }
+  :where(button, a, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   button:not(:disabled),
   summary {

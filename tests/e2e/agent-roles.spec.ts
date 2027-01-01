@@ -104,6 +104,7 @@ test('lists Agent chats read-only with a hint and lets Admin pause and resume th
     expect(channel.peerAgentId).not.toBeNull();
 
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     const section = page.getByRole('navigation', { name: 'Agent 私聊' });
     const item = section.getByRole('button', { name: new RegExp(channel.name) });
     await expect(item).toBeVisible();

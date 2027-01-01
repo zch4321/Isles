@@ -63,6 +63,14 @@ export function useEventStream(cursor: MaybeRefOrGetter<number | undefined>) {
 
     for (const { id, type, agentId, channelId, data } of batch.splice(0)) {
       const status = data.status;
+      if (
+        type === 'question' ||
+        type === 'message' ||
+        type === 'group_deleted' ||
+        (type === 'agent' && data.lifecycle === 'deleted')
+      )
+        invalidate('overview');
+      if (type === 'message' && channelId) invalidate('comparison', channelId);
       switch (type) {
         case 'agent':
           if (!('contextUsage' in data)) invalidate('agents');
@@ -145,7 +153,12 @@ export function useEventStream(cursor: MaybeRefOrGetter<number | undefined>) {
     }
 
     if (keys.has('agents')) invalidate('agents', 'directory');
-    for (const queryKey of keys.values()) refresh(queryKey);
+    for (const queryKey of keys.values()) {
+      if (queryKey[0] === 'overview' || queryKey[0] === 'comparison') {
+        for (const entry of client.getQueryCache().findAll({ queryKey, type: 'active' }))
+          refresh(entry.queryKey);
+      } else refresh(queryKey);
+    }
     for (const [id, change] of changes) listeners.get(id)?.(change);
   }
 

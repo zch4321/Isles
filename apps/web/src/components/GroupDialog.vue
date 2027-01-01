@@ -20,7 +20,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 /** Creates a group, or adds members to `channel` when it is given. */
-const props = defineProps<{ channel?: Channel | undefined }>();
+const props = defineProps<{ channel?: Channel | undefined; initialMembers?: string[] }>();
 const open = defineModel<boolean>('open', { required: true });
 const emit = defineEmits<{ done: [channelId: string] }>();
 
@@ -32,7 +32,7 @@ const candidates = computed(() => {
 });
 
 const name = ref('');
-const selected = ref<string[]>([]);
+const selected = ref<string[]>([...(props.initialMembers ?? [])]);
 const workspacePaths = ref<string[]>([]);
 const save = useMutation({
   mutationFn: () =>
@@ -53,7 +53,7 @@ watch(open, (value) => {
   if (!value) return;
   save.reset();
   name.value = '';
-  selected.value = [];
+  selected.value = [...(props.initialMembers ?? [])];
   workspacePaths.value = [];
 });
 

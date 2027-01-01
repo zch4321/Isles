@@ -200,7 +200,7 @@ const workingNames = computed(() => props.working.map((a) => a.name).join('、')
           v-if="agent && !messages.length"
           class="m-auto flex max-w-sm flex-col items-center py-12 text-center"
         >
-          <ParticipantAvatar :name="agent.name" :identity="agent.id" size="lg" />
+          <ParticipantAvatar :name="agent.name" agent :identity="agent.id" size="lg" />
           <h2 class="mt-4 text-base font-semibold">与 {{ agent.name }} 开始对话</h2>
           <p class="mt-1.5 text-[13px] leading-relaxed text-ink-3">
             {{ agent.name }}
@@ -278,6 +278,7 @@ const workingNames = computed(() => props.working.map((a) => a.name).join('、')
               v-for="member in working.slice(0, 3)"
               :key="member.id"
               :name="member.name"
+              agent
               :identity="member.id"
               size="sm"
               class="ring-2 ring-surface-2"

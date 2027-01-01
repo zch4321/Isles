@@ -177,6 +177,8 @@ export function useResolvePending() {
 export const invalidateAll = (client: QueryClient) =>
   Promise.all(
     [
+      'overview',
+      'comparison',
       'agents',
       'channels',
       'channel',

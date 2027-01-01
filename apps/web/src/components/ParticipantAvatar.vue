@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AgentGlyph from './AgentGlyph.vue';
 import { computed } from 'vue';
 import { agentStatusTone, type AgentDisplayStatus } from '@/lib/format';
 import { cn, hueOf } from '@/lib/utils';
@@ -8,10 +9,11 @@ const props = withDefaults(
     name: string;
     /** Stable ID that picks the tint; omitted for the human user. */
     identity?: string | undefined;
+    agent?: boolean;
     status?: AgentDisplayStatus | undefined;
     size?: 'sm' | 'md' | 'lg';
   }>(),
-  { identity: undefined, status: undefined, size: 'md' },
+  { identity: undefined, agent: false, status: undefined, size: 'md' },
 );
 
 const hue = computed(() => (props.identity ? hueOf(props.identity) : undefined));
@@ -31,12 +33,18 @@ const sizes = { sm: 'size-7 text-xs', md: 'size-8 text-[13px]', lg: 'size-12 tex
         'relative inline-flex shrink-0 items-center justify-center font-semibold tracking-tight select-none',
         sizes[size],
         // Agents are rounded squares with their own tint; the human is a dark circle.
-        hue === undefined ? 'rounded-full bg-ink text-bg' : 'avatar-tint rounded-[30%]',
+        hue === undefined
+          ? 'rounded-full bg-ink text-bg'
+          : agent
+            ? 'rounded-[30%]'
+            : 'avatar-tint rounded-[30%]',
       )
     "
     :style="hue === undefined ? undefined : { '--hue': hue }"
   >
-    {{ initial }}
+    <AgentGlyph v-if="agent && identity" :id="identity" class="size-full" /><template v-else>{{
+      initial
+    }}</template>
     <span
       v-if="status"
       :class="

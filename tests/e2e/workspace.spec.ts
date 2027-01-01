@@ -562,6 +562,7 @@ test('navigates mobile chats, searches contacts and keeps drafts and IME input i
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
+  await page.getByRole('button', { name: '打开聊天列表' }).click();
   const contacts = page.getByRole('navigation', { name: 'Agents', exact: true });
   await expect(page.getByRole('heading', { name: 'Agents', exact: true })).toBeVisible();
   await contacts.getByRole('button').filter({ hasText: '浏览器 Agent-1' }).click();

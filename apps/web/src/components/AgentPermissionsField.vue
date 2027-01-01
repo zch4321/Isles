@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox } from '@/components/ui/checkbox';
 import type { AgentPermissions } from '@isles/contracts';
 
 defineProps<{ id: string; disabled?: boolean }>();
@@ -31,14 +32,13 @@ function toggle(key: keyof AgentPermissions, checked: boolean) {
   <fieldset class="grid gap-2.5 rounded-md border px-3 py-2.5">
     <legend class="px-1 text-[13px] font-medium">权限</legend>
     <div v-for="option in options" :key="option.key" class="flex items-start gap-2.5">
-      <input
+      <Checkbox
         :id="`${id}-${option.key}`"
-        type="checkbox"
-        class="mt-0.5 size-4 shrink-0 accent-primary"
-        :checked="permissions[option.key]"
+        class="mt-0.5 size-4 shrink-0"
+        :model-value="permissions[option.key]"
         :disabled="disabled"
         :aria-describedby="`${id}-${option.key}-hint`"
-        @change="toggle(option.key, ($event.target as HTMLInputElement).checked)"
+        @update:model-value="toggle(option.key, $event === true)"
       />
       <div class="min-w-0 flex-1">
         <label :for="`${id}-${option.key}`" class="text-[13px] font-medium">{{

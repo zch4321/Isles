@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox } from '@/components/ui/checkbox';
 import { useQueryClient } from '@tanstack/vue-query';
 import { Check, CircleAlert, LoaderCircle, Search, Trash2 } from '@lucide/vue';
 import { computed, ref, watch } from 'vue';
@@ -201,14 +202,13 @@ async function execute(retry = false) {
           <label
             v-for="item in visible"
             :key="item.id"
-            class="flex min-h-12 cursor-pointer items-center gap-3 border-b border-line px-3 py-2 last:border-b-0 hover:bg-surface-hover has-checked:bg-primary-soft"
+            class="flex min-h-12 cursor-pointer items-center gap-3 border-b border-line px-3 py-2 last:border-b-0 hover:bg-surface-hover has-[[aria-checked=true]]:bg-primary-soft"
           >
-            <input
-              type="checkbox"
+            <Checkbox
               :aria-label="`选择 ${item.name}`"
-              :checked="selectedIds.has(item.id)"
-              class="size-4 shrink-0 accent-primary focus-visible:ring-2 focus-visible:ring-ring/50"
-              @change="toggle(item.id)"
+              :model-value="selectedIds.has(item.id)"
+              class="size-4 shrink-0 focus-visible:ring-2 focus-visible:ring-ring/50"
+              @update:model-value="toggle(item.id)"
             />
             <span class="min-w-0 flex-1">
               <span class="block text-[13px] font-medium break-words">{{ item.name }}</span>

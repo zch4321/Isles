@@ -229,6 +229,7 @@ const error = computed(() => rename.error.value?.message ?? remove.error.value?.
             >
               <ParticipantAvatar
                 :name="participant.displayName"
+                :agent="participant.kind === 'agent'"
                 :identity="participant.kind === 'admin' ? undefined : participant.id"
                 :status="agent && agentDisplayStatus(agent)"
               />

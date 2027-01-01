@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox } from '@/components/ui/checkbox';
 import { computed } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
 import { fetchCapabilities } from '@/api/isles';
@@ -52,15 +53,14 @@ function toggle(key: keyof typeof fields, id: string, selected: boolean) {
         :key="entry.key + ':' + entry.id"
         class="flex items-start gap-2.5"
       >
-        <input
+        <Checkbox
           :id="id + '-' + entry.key + '-' + entry.id"
-          type="checkbox"
-          class="mt-0.5 size-4 shrink-0 accent-primary"
-          :checked="fields[entry.key].value.includes(entry.id)"
+          class="mt-0.5 size-4 shrink-0"
+          :model-value="fields[entry.key].value.includes(entry.id)"
           :aria-describedby="
             entry.description ? id + '-' + entry.key + '-' + entry.id + '-hint' : undefined
           "
-          @change="toggle(entry.key, entry.id, ($event.target as HTMLInputElement).checked)"
+          @update:model-value="toggle(entry.key, entry.id, $event === true)"
         />
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">

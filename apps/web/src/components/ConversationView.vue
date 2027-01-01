@@ -2,7 +2,8 @@
 import type { Delivery, QuestionAnswer } from '@isles/contracts';
 import { useMutation, useQueryClient } from '@tanstack/vue-query';
 import { CircleAlert, Clock3, Link2, LoaderCircle, Pause, RefreshCw, X } from '@lucide/vue';
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch, provide } from 'vue';
+import { citeMessage } from '@/lib/collaboration';
 import {
   answerQuestion,
   controlAgent,
@@ -22,6 +23,8 @@ import ConversationHeader from './ConversationHeader.vue';
 import MessageComposer from './MessageComposer.vue';
 import MessageFeed from './MessageFeed.vue';
 import QuestionForm from './QuestionForm.vue';
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { MessageCircleQuestionMark } from '@lucide/vue';
 import { Button } from '@/components/ui/button';
 import {
   addImages,
@@ -47,7 +50,9 @@ import { errorMessage } from '@/lib/format';
 import { findMentions } from '@/lib/mentions';
 import { focusSection, type AgentFocus, type MessageFocus } from '@/lib/navigation';
 
+const questionOpen = ref(false);
 const props = defineProps<{
+  split: boolean;
   channelId: string;
   inspectorOpen: boolean;
   subscribeToMessages: SubscribeToMessages;
@@ -55,6 +60,8 @@ const props = defineProps<{
   messageFocus: MessageFocus | undefined;
 }>();
 const emit = defineEmits<{
+  ask: [text: string, members: string[]];
+  group: [members: string[]];
   back: [];
   toggleInspector: [];
   openInspector: [];
@@ -96,6 +103,9 @@ const canSend = computed(
     agent.value?.lifecycle !== 'deleted',
 );
 const questions = computed(() => detail.data.value?.questions ?? []);
+watch(questions, (items) => {
+  if (!items.length) questionOpen.value = false;
+});
 const working = computed(() =>
   members.value.filter((member) => workingIn(member, props.channelId)),
 );
@@ -183,7 +193,10 @@ const answer = useMutation({
   mutationFn: (input: { agentId: string; questionId: string; answers: QuestionAnswer }) =>
     answerQuestion(input.agentId, input.questionId, input.answers),
   ...mutationHandlers,
-  onSuccess: () => detail.refetch(),
+  onSuccess: () => {
+    void queryClient.invalidateQueries({ queryKey: ['overview'] });
+    return detail.refetch();
+  },
 });
 const exporting = useMutation({
   mutationFn: (channelId: string) => downloadChat(channelId),
@@ -192,6 +205,17 @@ const exporting = useMutation({
 });
 
 const draft = useDraft(() => props.channelId);
+provide(citeMessage, {
+  enabled: () => canSend.value,
+  reply: (message) => {
+    if (!canSend.value || message.channelId !== props.channelId) return;
+    draft.value.reply = {
+      seq: message.seq,
+      label: message.senderName + ' · ' + (message.body.slice(0, 180) || '图片'),
+    };
+    document.querySelector<HTMLTextAreaElement>('main textarea')?.focus();
+  },
+});
 async function submit() {
   if (!canSend.value) return;
   const id = props.channelId;
@@ -213,6 +237,7 @@ async function submit() {
     await sendMessage(id, { ...input, ...(mentions && { mentions }) });
     history.append();
     settle(id, input.clientId);
+    if (current.reply?.seq === input.replyTo) delete current.reply;
     // Remove only the snapshot sent; new text and images stay in this conversation's draft.
     clearSubmitted(id, body, keys);
   } catch (error) {
@@ -277,7 +302,7 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col bg-surface">
+  <div class="conversation flex h-full min-h-0 flex-col bg-surface">
     <template v-if="channel && ready">
       <ConversationHeader
         :channel="channel"
@@ -320,7 +345,7 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
         @inspect-receipt="inspectReceipt"
       />
       <div
-        class="mx-auto w-full max-w-[816px] shrink-0 space-y-3 px-3 pt-2 pb-4 sm:px-6 lg:px-7 lg:pb-5"
+        class="conversation-inputs mx-auto w-full max-w-[816px] shrink-0 space-y-3 px-3 pt-2 pb-4 sm:px-6 lg:px-7 lg:pb-5"
       >
         <div v-if="actionError || draft.sendError" role="alert" class="notice notice-error pr-1.5">
           <CircleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -339,23 +364,44 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
           </Button>
         </div>
         <p v-if="syncError" role="status" class="text-xs text-st-error">{{ syncError }}</p>
-        <section
-          v-if="questions.length && canSend"
-          aria-label="等待回答的问题"
-          class="max-h-[45dvh] space-y-3 overflow-y-auto pr-1"
-        >
-          <QuestionForm
-            v-for="question in questions"
-            :key="question.id"
-            :question="question"
-            :agent-name="nameOf(question.agentId)"
-            :pending="answer.isPending.value"
-            @submit="
-              (answers) =>
-                answer.mutate({ agentId: question.agentId, questionId: question.id, answers })
+        <Dialog v-if="questions.length" v-model:open="questionOpen">
+          <Button
+            v-if="split"
+            class="w-full min-w-0 justify-start bg-attention-soft text-xs text-attention-ink"
+            variant="ghost"
+            size="sm"
+            @click="questionOpen = true"
+          >
+            <MessageCircleQuestionMark class="shrink-0" />等待回答 {{ questions.length
+            }}<span class="ml-1 truncate">{{ questions[0]?.questions[0]?.question }}</span>
+          </Button>
+          <component
+            :is="split ? DialogContent : 'section'"
+            aria-label="等待回答的问题"
+            :class="
+              split
+                ? 'max-h-[85dvh] overflow-y-auto'
+                : 'max-h-[min(45dvh,420px)] space-y-3 overflow-y-auto pr-1'
             "
-          />
-        </section>
+          >
+            <template v-if="split"
+              ><DialogTitle>等待回答的问题</DialogTitle>
+              <DialogDescription class="sr-only"
+                >提交后成员可以继续当前执行</DialogDescription
+              ></template
+            >
+            <QuestionForm
+              v-for="question in questions"
+              :key="question.id"
+              :question="question"
+              :agent-name="nameOf(question.agentId)"
+              :pending="answer.isPending.value"
+              @submit="
+                (answers) =>
+                  answer.mutate({ agentId: question.agentId, questionId: question.id, answers })
+              "
+            /> </component
+        ></Dialog>
         <p
           v-if="notice"
           class="flex items-start gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-ink-2"
@@ -363,6 +409,17 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
           <Pause v-if="notice.held" class="size-3.5 shrink-0" aria-hidden="true" />
           <Clock3 v-else class="size-3.5 shrink-0" aria-hidden="true" />{{ notice.text }}
         </p>
+        <div
+          v-if="canSend && draft.reply"
+          class="flex items-center gap-2 rounded-lg bg-primary-soft px-3 py-2 text-xs text-primary-ink"
+        >
+          <span class="min-w-0 flex-1 truncate"
+            >回复 #{{ draft.reply.seq }} · {{ draft.reply.label }}</span
+          >
+          <Button variant="ghost" size="icon-xs" aria-label="取消引用" @click="delete draft.reply">
+            <X />
+          </Button>
+        </div>
         <MessageComposer
           v-if="canSend"
           v-model="draft.body"
@@ -378,10 +435,47 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
         />
         <p
           v-else-if="agentChat"
-          data-testid="agent-chat-notice"
           class="rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-xs leading-relaxed text-ink-2 sm:px-4"
         >
-          {{ agentChatNotice }}
+          <span data-testid="agent-chat-notice">{{ agentChatNotice }}</span>
+          <Button
+            v-if="!channel.deletedAt && externalMembers.length > 1"
+            variant="link"
+            size="inline"
+            class="ml-2 text-primary-ink"
+            @click="
+              emit(
+                'ask',
+                '',
+                externalMembers.map((a) => a.id),
+              )
+            "
+          >
+            分别询问
+          </Button>
+          <span v-if="!channel.deletedAt" class="mt-2 flex flex-wrap gap-3 text-primary-ink">
+            <Button
+              v-for="peer in externalMembers"
+              :key="peer.id"
+              variant="link"
+              size="inline"
+              @click="emit('agent', peer.id)"
+            >
+              私聊 {{ peer.name }}
+            </Button>
+            <Button
+              variant="link"
+              size="inline"
+              @click="
+                emit(
+                  'group',
+                  externalMembers.map((a) => a.id),
+                )
+              "
+            >
+              拉群讨论
+            </Button>
+          </span>
         </p>
         <p
           v-else-if="selfChat"
@@ -401,14 +495,16 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
               >，或在私聊中交代
               <template v-for="(member, index) in externalMembers" :key="member.id"
                 ><template v-if="index">、</template
-                ><button
+                ><Button
+                  variant="link"
+                  size="inline"
                   type="button"
                   :aria-label="`与 ${member.name} 在 Isles 私聊`"
                   class="font-medium text-primary-ink underline-offset-2 hover:underline focus-visible:underline"
                   @click="emit('agent', member.id)"
                 >
                   {{ member.name }}
-                </button></template
+                </Button></template
               ></template
             >。
           </p>
@@ -447,3 +543,25 @@ const nameOf = (agentId: string) => directory.value.get(agentId)?.name ?? 'Agent
     </div>
   </div>
 </template>
+<style scoped>
+.conversation {
+  container: conversation / size;
+}
+@container conversation (max-height: 510px) {
+  .conversation-inputs {
+    padding: 5px 10px 8px;
+    max-height: 54%;
+    overflow: auto;
+  }
+  .conversation-inputs > * {
+    margin-block-end: 5px;
+  }
+  .conversation-inputs :deep(textarea) {
+    max-height: 66px;
+    padding-top: 6px;
+  }
+  .conversation-inputs :deep([aria-label='草稿图片']) {
+    max-height: 100px;
+  }
+}
+</style>

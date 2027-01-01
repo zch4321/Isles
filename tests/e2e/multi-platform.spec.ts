@@ -92,6 +92,7 @@ test('manages Telegram Bot credentials, locates a duplicate and reconnects from 
   const rotated = '201:browser-rotated-token';
   await telegramProfile(request, token, 201, '验收 Bot', 'browser_account_bot');
   await page.goto('/');
+  await page.getByRole('button', { name: '打开聊天列表' }).click();
   await openAgentDetails(page, owner.name);
 
   async function submitAccount() {
@@ -203,6 +204,7 @@ test('links Admin live and operates Telegram chats, receipts, outbound retry and
   ]);
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto('/');
+  await page.getByRole('button', { name: '打开聊天列表' }).click();
   await selectExternal(page, group.title);
   await page.getByRole('button', { name: '关联我的账号' }).click();
   let identities = page.getByRole('dialog', { name: '关联外部账号' });
@@ -342,6 +344,7 @@ test('shows six Agent states, opens pending questions and filters one session ti
   await startup(true);
   const agent = await createAgent(name);
   await page.goto('/');
+  await page.getByRole('button', { name: '打开聊天列表' }).click();
   await selectAgent(page, name);
   const status = page.getByTestId('agent-status');
   await expect(status).toHaveText('启动中');

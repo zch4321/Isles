@@ -14,6 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Textarea } from '@/components/ui/textarea';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect } from '@/components/ui/native-select';
@@ -162,13 +163,13 @@ const error = computed(
           </div>
           <div class="grid gap-1.5">
             <Label for="timer-body">正文</Label>
-            <textarea
+            <Textarea
               id="timer-body"
               v-model="form.body"
               required
               maxlength="32000"
               rows="3"
-              class="min-h-16 w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/30 md:text-sm dark:bg-input/30"
+              class="min-h-16 text-base md:text-sm"
               placeholder="到点时写入频道的消息"
             />
           </div>

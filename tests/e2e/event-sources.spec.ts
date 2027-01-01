@@ -43,6 +43,7 @@ test('creates an event source, receives a request, then disables, rotates and de
   try {
     agent = await createAgent(page, agentName);
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     await page.getByRole('button', { name: '定时与事件', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '定时与事件', exact: true });
     await expect(dialog.getByTestId('events-disabled')).toHaveCount(0);
@@ -117,6 +118,7 @@ test('shows how to turn on event reception when it is off', async ({ page }) => 
       : route.continue(),
   );
   await page.goto('/');
+  await page.getByRole('button', { name: '打开聊天列表' }).click();
   await page.getByRole('button', { name: '定时与事件', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '定时与事件', exact: true });
   await expect(dialog.getByTestId('events-disabled')).toContainText(
@@ -141,6 +143,7 @@ test('lists the event sources an Agent created in its details', async ({ page })
     });
     expect(created.ok()).toBe(true);
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     await page
       .getByRole('button', { name: new RegExp(agentName) })
       .first()

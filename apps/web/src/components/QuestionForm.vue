@@ -1,21 +1,15 @@
 <script setup lang="ts">
 import type { QuestionAnswer, UserQuestion } from '@isles/contracts';
 import { LoaderCircle, MessageCircleQuestionMark } from '@lucide/vue';
-import { computed, reactive } from 'vue';
+import { computed } from 'vue';
+import { OTHER, useQuestionDraft } from '@/composables/useQuestionDraft';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
 const props = defineProps<{ question: UserQuestion; agentName: string; pending: boolean }>();
 const emit = defineEmits<{ submit: [answers: QuestionAnswer] }>();
 
-// Choosing OTHER switches a question with options to a free-text answer.
-const OTHER = Symbol('other');
-const choices = reactive<Record<string, string | typeof OTHER>>({});
-const selections = reactive<Record<string, string[]>>(
-  Object.fromEntries(props.question.questions.map((q) => [q.id, []])),
-);
-const otherSelections = reactive<Record<string, boolean>>({});
-const typed = reactive<Record<string, string>>({});
+const { choices, selections, otherSelections, typed } = useQuestionDraft(props.question);
 const unansweredMultiple = computed(() =>
   props.question.questions.some(
     (q) => q.multiSelect && q.options && !selections[q.id]?.length && !otherSelections[q.id],

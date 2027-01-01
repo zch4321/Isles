@@ -39,6 +39,7 @@ test('edits global, Agent and group directories and preserves inherited Agent pa
     const existing = (await existingResponse.json()) as Agent;
     agents.push(existing);
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     await page.getByRole('button', { name: '共享工作目录', exact: true }).click();
     let settings = page.getByRole('dialog', { name: '共享工作目录', exact: true });
     await expect(settings).toContainText(original.defaultSharedDir);
@@ -174,6 +175,7 @@ test('refreshes shared settings and preserves directory drafts during incoming u
     expect(createdResponse.ok()).toBe(true);
     agent = (await createdResponse.json()) as Agent;
     await page.goto('/');
+    await page.getByRole('button', { name: '打开聊天列表' }).click();
     await page.getByRole('button', { name: '共享工作目录', exact: true }).click();
     const settings = page.getByRole('dialog', { name: '共享工作目录', exact: true });
     await expect(settings.getByRole('textbox', { name: '全局目录', exact: true })).toBeVisible();
