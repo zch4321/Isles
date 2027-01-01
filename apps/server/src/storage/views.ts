@@ -113,6 +113,32 @@ export class ViewRepository extends Repository {
     };
   }
 
+  /** The original private messages are the durable record of a consultation. */
+  recentComparisons() {
+    return this.db
+      .select({
+        id: sql<string>`substr(${messages.clientId}, 9)`,
+        title: sql<string>`substr(${messages.body}, 1, 90)`,
+        createdAt: sql<string>`min(${messages.createdAt})`,
+        count: sql<number>`count(*)`,
+      })
+      .from(messages)
+      .innerJoin(channels, eq(channels.id, messages.channelId))
+      .where(
+        and(
+          eq(messages.senderId, ADMIN_ID),
+          eq(channels.platform, 'isles'),
+          eq(channels.kind, 'direct'),
+          isNull(channels.peerAgentId),
+          sql`${messages.clientId} glob 'compare-????????-????-????-????-????????????'`,
+        ),
+      )
+      .groupBy(messages.clientId)
+      .orderBy(desc(sql`min(${messages}.rowid)`))
+      .limit(40)
+      .all();
+  }
+
   comparison(id: string) {
     const rows = this.db
       .select()

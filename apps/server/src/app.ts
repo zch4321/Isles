@@ -217,6 +217,9 @@ export async function buildApp(options: AppOptions) {
       .parse(request.query);
     return store.views.overview(hours);
   });
+  app.get('/api/comparisons', () => ({
+    items: store.views.recentComparisons().filter(({ id }) => z.uuid().safeParse(id).success),
+  }));
   app.get<{ Params: { id: string } }>('/api/comparisons/:id', (request) => ({
     messages: store.views.comparison(z.uuid().parse(request.params.id)),
   }));

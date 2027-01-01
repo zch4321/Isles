@@ -100,6 +100,8 @@ it('groups only the separately addressed original messages and deduplicates retr
     { ...input, clientId: randomUUID() },
     201,
   );
+  const recent = await f.api('GET', '/api/comparisons');
+  expect(recent.items).toMatchObject([{ id, title: input.body, count: 2 }]);
   const messages = messageSchema
     .array()
     .parse((await f.api('GET', '/api/comparisons/' + id)).messages);
